@@ -35,6 +35,11 @@ pub struct CacheEntry {
     /// The cached response body (binary-safe via base64 in JSON).
     #[serde(with = "barbacane_plugin_sdk::types::base64_body")]
     pub body: Option<Vec<u8>>,
+    /// The stored request's value of each header the response's `Vary` names,
+    /// `None` where it had none. The cache plugin serves the entry only to
+    /// requests with the same values.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub selecting: HashMap<String, Option<String>>,
     /// Cache metadata for debugging.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<CacheMetadata>,
@@ -61,14 +66,20 @@ struct InternalEntry {
     size: usize,
 }
 
-/// The bytes an entry holds: its key, header names and values, and body.
+/// The bytes an entry holds: its key, header names and values, body, and the
+/// request values its `Vary` names.
 fn entry_size(key: &str, entry: &CacheEntry) -> usize {
     let headers: usize = entry
         .headers
         .iter()
         .map(|(k, values)| k.len() + values.iter().map(String::len).sum::<usize>())
         .sum();
-    key.len() + headers + entry.body.as_ref().map_or(0, Vec::len)
+    let selecting: usize = entry
+        .selecting
+        .iter()
+        .map(|(k, v)| k.len() + v.as_ref().map_or(0, String::len))
+        .sum();
+    key.len() + headers + selecting + entry.body.as_ref().map_or(0, Vec::len)
 }
 
 /// How much the cache holds.
@@ -306,6 +317,7 @@ mod tests {
             status: 200,
             headers: Default::default(),
             body: Some(vec![b'x'; bytes]),
+            selecting: HashMap::new(),
             metadata: None,
         }
     }
@@ -360,6 +372,7 @@ mod tests {
             status: 200,
             headers: Default::default(),
             body: Some(b"test body".to_vec()),
+            selecting: HashMap::new(),
             metadata: None,
         };
 
@@ -380,6 +393,7 @@ mod tests {
             status: 200,
             headers: Default::default(),
             body: None,
+            selecting: HashMap::new(),
             metadata: None,
         };
         // Write more distinct keys than the cap, all with a live TTL.
@@ -401,6 +415,7 @@ mod tests {
             status: 200,
             headers: Default::default(),
             body: None,
+            selecting: HashMap::new(),
             metadata: None,
         };
 
@@ -419,6 +434,7 @@ mod tests {
             status: 200,
             headers: Default::default(),
             body: None,
+            selecting: HashMap::new(),
             metadata: None,
         };
 
@@ -443,6 +459,7 @@ mod tests {
                 vec!["image/png".to_string()],
             )]),
             body: Some(binary_body.clone()),
+            selecting: HashMap::new(),
             metadata: None,
         };
 
@@ -458,6 +475,7 @@ mod tests {
             status: 200,
             headers: Default::default(),
             body: Some(vec![0x00, 0xFF, 0x80]),
+            selecting: HashMap::new(),
             metadata: None,
         };
         let json = serde_json::to_string(&entry).unwrap();
@@ -471,10 +489,31 @@ mod tests {
             status: 204,
             headers: Default::default(),
             body: None,
+            selecting: HashMap::new(),
             metadata: None,
         };
         let json = serde_json::to_string(&entry).unwrap();
         let decoded: CacheEntry = serde_json::from_str(&json).unwrap();
         assert!(decoded.body.is_none());
+    }
+
+    /// The request values the cache plugin stores beside a response, for the
+    /// headers its `Vary` names, come back from `get` as they were set.
+    #[test]
+    fn an_entry_keeps_the_request_values_its_vary_names() {
+        let cache = ResponseCache::new();
+        let selecting = serde_json::json!({"cookie": "session=alice", "accept-language": null});
+        let entry: CacheEntry = serde_json::from_value(serde_json::json!({
+            "status": 200,
+            "headers": {"vary": ["Cookie, Accept-Language"]},
+            "body": null,
+            "selecting": selecting,
+        }))
+        .unwrap();
+
+        cache.set("GET:/page", entry, 60);
+
+        let got = serde_json::to_value(cache.get("GET:/page")).unwrap();
+        assert_eq!(got["entry"]["selecting"], selecting, "{got}");
     }
 }

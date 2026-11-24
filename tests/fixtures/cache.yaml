@@ -69,3 +69,28 @@ paths:
       responses:
         "200":
           description: Success
+
+  /cached-session-page:
+    get:
+      operationId: cachedSessionPage
+      summary: The backend's response varies on the session cookie
+      parameters:
+        - name: session
+          in: cookie
+          required: false
+          schema:
+            type: string
+      x-barbacane-middlewares:
+        - name: cache
+          config:
+            ttl: 60
+      x-barbacane-dispatch:
+        name: mock
+        config:
+          status: 200
+          headers:
+            Vary: Cookie
+          body: '{"message":"session page"}'
+      responses:
+        "200":
+          description: Success
