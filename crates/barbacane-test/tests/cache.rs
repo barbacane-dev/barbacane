@@ -136,3 +136,43 @@ async fn test_uncached_endpoint() {
     let body: serde_json::Value = resp.json().await.unwrap();
     assert_eq!(body["message"], "not cached");
 }
+
+/// A stored response is served only to requests that carry the same values for
+/// the headers its `Vary` names.
+#[tokio::test]
+async fn a_response_varying_on_cookie_is_served_only_to_its_session() {
+    let gateway = TestGateway::from_spec(&fixture("cache.yaml"))
+        .await
+        .expect("failed to start gateway");
+
+    async fn x_cache(gateway: &TestGateway, cookie: Option<&str>) -> Option<String> {
+        let mut req = gateway.request_builder(reqwest::Method::GET, "/cached-session-page");
+        if let Some(cookie) = cookie {
+            req = req.header("cookie", cookie);
+        }
+        let resp = req.send().await.unwrap();
+        assert_eq!(resp.status(), 200);
+        resp.headers()
+            .get("x-cache")
+            .map(|v| v.to_str().unwrap().to_string())
+    }
+
+    assert_eq!(
+        x_cache(&gateway, Some("session=alice")).await.as_deref(),
+        Some("MISS")
+    );
+    assert_eq!(
+        x_cache(&gateway, Some("session=alice")).await.as_deref(),
+        Some("HIT")
+    );
+    assert_eq!(
+        x_cache(&gateway, Some("session=bob")).await.as_deref(),
+        Some("MISS"),
+        "alice's page was served to bob"
+    );
+    assert_ne!(
+        x_cache(&gateway, None).await.as_deref(),
+        Some("HIT"),
+        "a session page was served to a client without a session"
+    );
+}

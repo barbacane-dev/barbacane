@@ -7,6 +7,7 @@ use barbacane_plugin_sdk::log::log as log_message;
 use barbacane_plugin_sdk::log::Level;
 use barbacane_plugin_sdk::prelude::*;
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 /// Cache middleware configuration.
 #[barbacane_middleware]
@@ -40,6 +41,10 @@ pub struct Cache {
     /// Whether the current request carried an `authorization` header.
     #[serde(skip)]
     request_authorized: bool,
+
+    /// The current request's headers, matched against the response's `Vary`.
+    #[serde(skip)]
+    request_headers: BTreeMap<String, String>,
 }
 
 fn default_ttl() -> u32 {
@@ -68,6 +73,11 @@ struct CacheEntry {
     headers: ResponseHeaders,
     #[serde(with = "barbacane_plugin_sdk::types::base64_body")]
     body: Option<Vec<u8>>,
+    /// The stored request's value of each header the response's `Vary` names,
+    /// `None` where it had none. A request is served this entry only if it
+    /// carries the same values (RFC 9111 §4.1).
+    #[serde(default)]
+    selecting: BTreeMap<String, Option<String>>,
 }
 
 impl Cache {
@@ -91,31 +101,28 @@ impl Cache {
         // Store for on_response
         self.current_cache_key = Some(cache_key.clone());
         self.is_cacheable = true;
+        self.request_headers = req.headers.clone();
 
-        // Check cache
-        match self.check_cache(&cache_key) {
-            Some(result) if result.hit => {
-                // Cache hit - return cached response
-                if let Some(entry) = result.entry {
-                    log_message(Level::Debug, &format!("cache hit: {}", cache_key));
+        let entry = self
+            .check_cache(&cache_key)
+            .filter(|result| result.hit)
+            .and_then(|result| result.entry)
+            .filter(|entry| request_selects(&entry.selecting, &req.headers));
 
-                    // Build response with cache headers
-                    let mut headers = entry.headers;
-                    headers.insert("x-cache".to_string(), vec!["HIT".to_string()]);
+        if let Some(entry) = entry {
+            log_message(Level::Debug, &format!("cache hit: {}", cache_key));
 
-                    return Action::ShortCircuit({
-                        let mut resp = Response::new(entry.status).with_headers(headers);
-                        resp.body = entry.body;
-                        resp
-                    });
-                }
-            }
-            _ => {
-                // Cache miss - continue to dispatcher
-                log_message(Level::Debug, &format!("cache miss: {}", cache_key));
-            }
+            let mut headers = entry.headers;
+            headers.insert("x-cache".to_string(), vec!["HIT".to_string()]);
+
+            return Action::ShortCircuit({
+                let mut resp = Response::new(entry.status).with_headers(headers);
+                resp.body = entry.body;
+                resp
+            });
         }
 
+        log_message(Level::Debug, &format!("cache miss: {}", cache_key));
         Action::Continue(req)
     }
 
@@ -167,11 +174,25 @@ impl Cache {
             return resp;
         }
 
-        // Store in cache
+        // RFC 9111 §4.1: the entry serves only requests that match this one on
+        // every header the response's `Vary` names, and `*` matches none.
+        let vary = response_vary(&resp.headers);
+        if vary.iter().any(|name| name == "*") {
+            return resp;
+        }
+        let selecting = vary
+            .into_iter()
+            .map(|name| {
+                let value = header_value(&self.request_headers, &name).cloned();
+                (name, value)
+            })
+            .collect();
+
         let entry = CacheEntry {
             status: resp.status,
             headers: resp.headers.clone(),
             body: resp.body.clone(),
+            selecting,
         };
 
         if self.store_in_cache(&cache_key, &entry) {
@@ -247,6 +268,38 @@ fn key_part(part: &str) -> String {
     part.replace('%', "%25")
         .replace('?', "%3F")
         .replace('|', "%7C")
+}
+
+/// Lowercased header names the response's `Vary` fields list.
+fn response_vary(headers: &ResponseHeaders) -> Vec<String> {
+    headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("vary"))
+        .flat_map(|(_, values)| values.iter().flat_map(|value| value.split(',')))
+        .map(|name| name.trim().to_ascii_lowercase())
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
+/// A request header's value, its name matched case-insensitively.
+fn header_value<'a>(headers: &'a BTreeMap<String, String>, name: &str) -> Option<&'a String> {
+    headers.get(name).or_else(|| {
+        headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value)
+    })
+}
+
+/// Whether a request carries the stored request's value for every header the
+/// stored response's `Vary` names.
+fn request_selects(
+    selecting: &BTreeMap<String, Option<String>>,
+    headers: &BTreeMap<String, String>,
+) -> bool {
+    selecting
+        .iter()
+        .all(|(name, value)| header_value(headers, name) == value.as_ref())
 }
 
 /// Lowercased directive names of the `Cache-Control` fields, without their
@@ -425,6 +478,7 @@ mod tests {
             current_cache_key: None,
             is_cacheable: false,
             request_authorized: false,
+            request_headers: BTreeMap::new(),
         };
 
         let req = create_test_request("GET", "/api/users");
@@ -466,6 +520,7 @@ mod tests {
             current_cache_key: None,
             is_cacheable: false,
             request_authorized: false,
+            request_headers: BTreeMap::new(),
         };
 
         let mut req = create_test_request("GET", "/api/users");
@@ -485,6 +540,7 @@ mod tests {
             current_cache_key: None,
             is_cacheable: false,
             request_authorized: false,
+            request_headers: BTreeMap::new(),
         };
 
         let mut req = create_test_request("GET", "/api/users");
@@ -523,6 +579,7 @@ mod tests {
             current_cache_key: None,
             is_cacheable: false,
             request_authorized: false,
+            request_headers: BTreeMap::new(),
         };
 
         let req = create_test_request("POST", "/api/users");
@@ -551,6 +608,7 @@ mod tests {
             current_cache_key: None,
             is_cacheable: false,
             request_authorized: false,
+            request_headers: BTreeMap::new(),
         };
 
         let req = create_test_request("GET", "/api/users");
@@ -584,6 +642,7 @@ mod tests {
                 h
             },
             body: Some(br#"{"users":[]}"#.to_vec()),
+            selecting: BTreeMap::new(),
         };
         let entry_json = serde_json::to_string(&entry).unwrap();
         call_cache_set("GET:/api/users", &entry_json, 300);
@@ -596,6 +655,7 @@ mod tests {
             current_cache_key: None,
             is_cacheable: false,
             request_authorized: false,
+            request_headers: BTreeMap::new(),
         };
 
         let req = create_test_request("GET", "/api/users");
@@ -623,6 +683,7 @@ mod tests {
             current_cache_key: Some("GET:/api/users".to_string()),
             is_cacheable: true,
             request_authorized: false,
+            request_headers: BTreeMap::new(),
         };
 
         let resp = Response::new(200)
@@ -657,6 +718,7 @@ mod tests {
             current_cache_key: Some("GET:/api/users".to_string()),
             is_cacheable: true,
             request_authorized: false,
+            request_headers: BTreeMap::new(),
         };
 
         let resp = Response::new(500).with_body(b"Internal Server Error".to_vec());
@@ -685,6 +747,7 @@ mod tests {
             current_cache_key: Some("GET:/api/users".to_string()),
             is_cacheable: true,
             request_authorized: false,
+            request_headers: BTreeMap::new(),
         };
 
         let resp = Response::new(200)
@@ -725,6 +788,7 @@ mod tests {
                 current_cache_key: Some("GET:/api/me".to_string()),
                 is_cacheable: true,
                 request_authorized: false,
+                request_headers: BTreeMap::new(),
             };
             let resp = Response::new(200)
                 .with_header(name, value)
@@ -752,6 +816,7 @@ mod tests {
             current_cache_key: Some("GET:/api/users".to_string()),
             is_cacheable: true,
             request_authorized: false,
+            request_headers: BTreeMap::new(),
         };
 
         let resp = Response::new(200)
@@ -782,6 +847,7 @@ mod tests {
             current_cache_key: Some("POST:/api/users".to_string()),
             is_cacheable: false,
             request_authorized: false,
+            request_headers: BTreeMap::new(),
         };
 
         let resp = Response::new(200).with_body(br#"{"created":true}"#.to_vec());
@@ -810,6 +876,7 @@ mod tests {
             current_cache_key: None,
             is_cacheable: true,
             request_authorized: false,
+            request_headers: BTreeMap::new(),
         };
 
         let resp = Response::new(200)
@@ -858,6 +925,7 @@ mod tests {
                 current_cache_key: Some(format!("GET:/api/test/{}", status)),
                 is_cacheable: true,
                 request_authorized: false,
+                request_headers: BTreeMap::new(),
             };
 
             let resp = Response::new(status).with_body(b"test".to_vec());
@@ -898,6 +966,7 @@ mod tests {
             current_cache_key: None,
             is_cacheable: false,
             request_authorized: false,
+            request_headers: BTreeMap::new(),
         }
     }
 
@@ -986,5 +1055,107 @@ mod tests {
             vec!["public", "max-age", "s-maxage", "x-private-hint"]
         );
         assert!(cache_control_directives(&[]).is_empty());
+    }
+
+    fn request_with(headers: &[(&str, &str)]) -> Request {
+        let mut req = create_test_request("GET", "/api/page");
+        for (name, value) in headers {
+            req.headers.insert(name.to_string(), value.to_string());
+        }
+        req
+    }
+
+    fn response_varying_on(vary: &str) -> Response {
+        Response::new(200)
+            .with_header("vary", vary)
+            .with_body(b"page".to_vec())
+    }
+
+    #[test]
+    fn a_response_varying_on_cookie_is_not_served_to_another_session() {
+        setup();
+        let mut cache = cache_varying_on(&[]);
+
+        assert!(!is_hit(
+            &mut cache,
+            request_with(&[("cookie", "session=alice")])
+        ));
+        cache.on_response(response_varying_on("Cookie"));
+
+        assert!(
+            !is_hit(&mut cache, request_with(&[("cookie", "session=bob")])),
+            "alice's page was served to bob"
+        );
+        assert!(
+            !is_hit(&mut cache, request_with(&[])),
+            "alice's page was served to a client without a session"
+        );
+        assert!(is_hit(
+            &mut cache,
+            request_with(&[("cookie", "session=alice")])
+        ));
+    }
+
+    #[test]
+    fn every_header_the_vary_fields_name_must_match() {
+        setup();
+        let mut cache = cache_varying_on(&[]);
+        let alice_fr = [("cookie", "session=alice"), ("accept-language", "fr")];
+
+        assert!(!is_hit(&mut cache, request_with(&alice_fr)));
+        let mut resp = response_varying_on("accept-language ");
+        resp.append_header("vary", " COOKIE");
+        cache.on_response(resp);
+
+        assert!(!is_hit(
+            &mut cache,
+            request_with(&[("cookie", "session=bob"), ("accept-language", "fr")])
+        ));
+        assert!(!is_hit(
+            &mut cache,
+            request_with(&[("cookie", "session=alice"), ("accept-language", "en")])
+        ));
+        assert!(is_hit(&mut cache, request_with(&alice_fr)));
+    }
+
+    #[test]
+    fn the_variant_answered_last_replaces_the_stored_one() {
+        setup();
+        let mut cache = cache_varying_on(&[]);
+
+        assert!(!is_hit(
+            &mut cache,
+            request_with(&[("accept-encoding", "gzip")])
+        ));
+        cache.on_response(response_varying_on("Accept-Encoding"));
+
+        assert!(
+            !is_hit(&mut cache, request_with(&[])),
+            "a gzip variant was served to a client that did not accept gzip"
+        );
+        cache.on_response(response_varying_on("Accept-Encoding"));
+
+        assert!(is_hit(&mut cache, request_with(&[])));
+        assert!(!is_hit(
+            &mut cache,
+            request_with(&[("accept-encoding", "gzip")])
+        ));
+    }
+
+    #[test]
+    fn a_response_varying_on_everything_is_not_stored() {
+        for vary in ["*", "Accept, *"] {
+            setup();
+            let mut cache = cache_varying_on(&[]);
+
+            assert!(!is_hit(&mut cache, request_with(&[])));
+            let resp = cache.on_response(response_varying_on(vary));
+
+            assert!(!resp.headers.contains_key("x-cache"), "Vary: {vary}");
+            assert!(
+                !is_hit(&mut cache, request_with(&[])),
+                "a response with Vary: {vary} was reused"
+            );
+        }
     }
 }
