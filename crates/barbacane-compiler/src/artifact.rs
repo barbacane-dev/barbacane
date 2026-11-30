@@ -1511,6 +1511,34 @@ fn compile_inner(
                 }
             }
 
+            // A requirement's scopes are enforced only through a middleware's
+            // `required_scopes`; scopes it names for a scheme the chain reads,
+            // which no middleware checks, admit a token without them (E1074).
+            let unchecked = unchecked_scopes(op, spec, &middlewares, &authentication_plugins);
+            if !unchecked.is_empty() {
+                warnings.push(CompileWarning {
+                    code: "E1074".to_string(),
+                    message: format!(
+                        "the security requirement names {}, but no middleware in the chain \
+                         checks them, so a token without them is admitted. List them in the \
+                         `required_scopes` of the middleware that verifies the token",
+                        unchecked
+                            .iter()
+                            .map(|(scheme, scopes)| format!(
+                                "{} for '{scheme}'",
+                                scopes
+                                    .iter()
+                                    .map(|s| format!("'{s}'"))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            ))
+                            .collect::<Vec<_>>()
+                            .join(" and ")
+                    ),
+                    location: Some(location.clone()),
+                });
+            }
+
             // The headers this operation accepts: what the spec declares, plus
             // what the chain's own configuration tells a plugin to read, which
             // is not in the spec's vocabulary and nothing else would admit.
@@ -2817,6 +2845,56 @@ fn required_scheme_tokens(op: &crate::spec_parser::Operation, spec: &ApiSpec) ->
         .filter(|scheme| scheme_carries_a_credential(scheme))
         .map(scheme_token)
         .collect()
+}
+
+/// The scopes `op`'s security requirement names, per scheme, that no middleware
+/// of `middlewares` lists in its `required_scopes`. Only schemes an
+/// authentication middleware in the chain declares it reads count: a plugin
+/// declaring no `implements` list is exempt, as in E1032.
+fn unchecked_scopes(
+    op: &crate::spec_parser::Operation,
+    spec: &ApiSpec,
+    middlewares: &[crate::spec_parser::MiddlewareConfig],
+    authentication_plugins: &HashMap<&str, &[String]>,
+) -> BTreeMap<String, BTreeSet<String>> {
+    let Some(requirements) = op.security.as_ref().or(spec.security.as_ref()) else {
+        return BTreeMap::new();
+    };
+    let read: BTreeSet<String> = middlewares
+        .iter()
+        .filter_map(|m| {
+            authentication_plugins.get(crate::manifest::normalize_plugin_name(&m.name).as_str())
+        })
+        .flat_map(|implements| implements.iter().map(|t| t.to_ascii_lowercase()))
+        .collect();
+    let checked: BTreeSet<&str> = middlewares
+        .iter()
+        .filter_map(|m| m.config.get("required_scopes"))
+        .flat_map(|scopes| match scopes {
+            serde_json::Value::String(list) => list.split_whitespace().collect(),
+            serde_json::Value::Array(items) => items.iter().filter_map(|s| s.as_str()).collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+
+    let mut unchecked: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (name, scopes) in requirements.iter().flatten() {
+        let Some(scheme) = spec.security_schemes.get(name) else {
+            continue;
+        };
+        if !read.contains(&scheme_token(scheme).to_ascii_lowercase()) {
+            continue;
+        }
+        for scope in scopes {
+            if !checked.contains(scope.as_str()) {
+                unchecked
+                    .entry(name.clone())
+                    .or_default()
+                    .insert(scope.clone());
+            }
+        }
+    }
+    unchecked
 }
 
 /// Render scheme tokens for an error message.
@@ -4520,6 +4598,103 @@ paths:
             "got: {:?}",
             result.warnings
         );
+    }
+
+    /// Scopes a security requirement names for a scheme the chain reads are
+    /// enforced only through a middleware's `required_scopes`; those none
+    /// lists draw a warning (E1074).
+    #[test]
+    fn compile_warns_about_scopes_no_middleware_checks() {
+        let auth = |implements: &[&str]| PluginBundle {
+            name: "token-auth".to_string(),
+            version: "1.0.0".to_string(),
+            plugin_type: "middleware".to_string(),
+            category: Some(AUTHENTICATION_CATEGORY.to_string()),
+            implements: implements.iter().map(|t| t.to_string()).collect(),
+            wasm_bytes: crate::abi::test_module("middleware"),
+            body_access: false,
+            host_functions: vec![],
+            limits: DeclaredLimits::default(),
+            secret_fields: vec![],
+            config_schema: None,
+        };
+        let mock = || PluginBundle {
+            name: "mock".to_string(),
+            plugin_type: "dispatcher".to_string(),
+            category: None,
+            implements: vec![],
+            wasm_bytes: crate::abi::test_module("dispatcher"),
+            ..auth(&[])
+        };
+        let e1074 = |requirement: &str, config: &str, implements: &[&str]| {
+            let temp = TempDir::new().unwrap();
+            let spec = format!(
+                r#"openapi: "3.1.0"
+info: {{ title: T, version: "1" }}
+components:
+  securitySchemes:
+    oidc:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: https://idp.example.com/token
+          scopes: {{ read: Read, write: Write }}
+paths:
+  /thing:
+    post:
+      security:
+        - {requirement}
+      x-barbacane-middlewares:
+        - name: token-auth
+          config: {config}
+      x-barbacane-dispatch:
+        name: mock
+"#
+            );
+            let spec_path = create_test_spec(temp.path(), "test.yaml", &spec);
+            compile(
+                &[spec_path.as_path()],
+                &[auth(implements), mock()],
+                &temp.path().join("artifact.bca"),
+                &CompileOptions::default(),
+            )
+            .expect("a warning, not a refusal")
+            .warnings
+            .into_iter()
+            .filter(|w| w.code == "E1074")
+            .map(|w| w.message)
+            .collect::<Vec<_>>()
+        };
+        let reads = ["http:bearer", "oauth2", "openIdConnect"];
+
+        let warned = e1074("oidc: [read, write]", "{}", &reads);
+        assert_eq!(warned.len(), 1, "{warned:?}");
+        assert!(
+            warned[0].contains("'read', 'write' for 'oidc'"),
+            "{}",
+            warned[0]
+        );
+
+        let warned = e1074("oidc: [read, write]", "{ required_scopes: read }", &reads);
+        assert_eq!(warned.len(), 1, "{warned:?}");
+        assert!(warned[0].contains("'write' for 'oidc'"), "{}", warned[0]);
+        assert!(!warned[0].contains("'read'"), "{}", warned[0]);
+
+        for (requirement, config, implements) in [
+            (
+                "oidc: [read, write]",
+                "{ required_scopes: \"write read\" }",
+                &reads[..],
+            ),
+            ("oidc: []", "{}", &reads[..]),
+            // A plugin declaring no scheme it reads is exempt, as in E1032.
+            ("oidc: [read, write]", "{}", &[][..]),
+        ] {
+            assert!(
+                e1074(requirement, config, implements).is_empty(),
+                "{requirement} with {config}"
+            );
+        }
     }
 
     #[test]

@@ -8,6 +8,19 @@ All authentication middlewares set the standard [consumer identity headers](inde
 - [`oidc-auth`](#oidc-auth): OpenID Connect discovery + JWKS
 - [`basic-auth`](#basic-auth) — HTTP Basic per RFC 7617
 
+The scopes an operation's `security` requirement names are not checked by themselves: list them in the `required_scopes` of the middleware that verifies the token (`oauth2-auth`, `oidc-auth`). An operation whose requirement names scopes that no middleware in its chain checks compiles with a warning (`E1074`), since a token without them is admitted.
+
+```yaml
+security:
+  - oidc: [orders:write]
+x-barbacane-middlewares:
+  - name: oidc-auth
+    config:
+      issuer_url: https://auth.example.com
+      audience: orders-api
+      required_scopes: "orders:write"
+```
+
 ---
 
 ## jwt-auth

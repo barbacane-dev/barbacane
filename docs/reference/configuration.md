@@ -91,6 +91,9 @@ be one the middleware reads: pairing `jwt-auth` with an `apiKey` scheme is an
 error too (`E1032`). The other way round, an operation requiring a credential
 with no authentication middleware in its chain compiles with a warning
 (`E1033`), since the upstream may be the one checking it.
+Scopes the requirement names are enforced only through a middleware's
+`required_scopes`: when no middleware in the chain lists them, the operation
+compiles with a warning (`E1074`).
 
 The `x-auth-*` namespace is never accepted from a client. It carries what an
 auth plugin tells `acl` and the upstream about the caller, and declaring one in
