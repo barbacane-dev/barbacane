@@ -78,11 +78,11 @@ pub async fn disconnect_data_plane(
         )));
     }
 
-    // Remove from connection manager (will close WebSocket)
-    state.connection_manager.remove(dp_id);
-
-    // Delete the record
+    // The record goes before the session is ended: a session registering
+    // meanwhile is either ended here or finds its record gone on its first
+    // recheck.
     repo.delete(dp_id).await?;
+    state.connection_manager.remove(dp_id);
 
     Ok(StatusCode::NO_CONTENT)
 }

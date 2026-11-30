@@ -10,20 +10,21 @@ use tokio_tungstenite::tungstenite::Message;
 use uuid::Uuid;
 
 use crate::api::{create_router, AdminAuth, ConnectionManager};
-use crate::db::{ApiKeysRepository, NewApiKey, NewProject, ProjectsRepository};
+use crate::db::{
+    ApiKeysRepository, DataPlanesRepository, NewApiKey, NewProject, ProjectsRepository,
+};
 
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 /// The pool and the base URL of a control plane served on loopback.
 async fn serve() -> Option<(PgPool, String)> {
+    serve_with(ConnectionManager::new()).await
+}
+
+async fn serve_with(manager: ConnectionManager) -> Option<(PgPool, String)> {
     let pool = crate::api::test_pool().await?;
-    let app = create_router(
-        pool.clone(),
-        None,
-        Arc::new(ConnectionManager::new()),
-        AdminAuth::Disabled,
-    );
+    let app = create_router(pool.clone(), None, Arc::new(manager), AdminAuth::Disabled);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.ok()?;
     let addr = listener.local_addr().ok()?;
     tokio::spawn(async move {
@@ -32,7 +33,15 @@ async fn serve() -> Option<(PgPool, String)> {
     Some((pool, format!("http://{addr}")))
 }
 
-async fn registered_session(pool: &PgPool, base: &str) -> (Uuid, Uuid, Socket) {
+/// A data plane registered over the WebSocket.
+struct Session {
+    project: Uuid,
+    key_id: Uuid,
+    data_plane_id: Uuid,
+    ws: Socket,
+}
+
+async fn registered_session(pool: &PgPool, base: &str) -> Session {
     let project = ProjectsRepository::new(pool.clone())
         .create(NewProject {
             name: format!("ws-{}", Uuid::new_v4().simple()),
@@ -51,11 +60,13 @@ async fn registered_session(pool: &PgPool, base: &str) -> (Uuid, Uuid, Socket) {
             },
         )
         .await
-        .expect("key")
-        .key;
+        .expect("key");
     let ws_url = format!("{}/ws/data-plane", base.replacen("http://", "ws://", 1));
-    let mut ws = super::connect(&ws_url, Some(&key)).await.expect("connect");
-    let register = serde_json::json!({"type": "register", "project_id": project, "api_key": key});
+    let mut ws = super::connect(&ws_url, Some(&key.key))
+        .await
+        .expect("connect");
+    let register =
+        serde_json::json!({"type": "register", "project_id": project, "api_key": key.key});
     ws.send(Message::Text(register.to_string().into()))
         .await
         .expect("send");
@@ -72,7 +83,12 @@ async fn registered_session(pool: &PgPool, base: &str) -> (Uuid, Uuid, Socket) {
         .unwrap()
         .parse()
         .unwrap();
-    (project, data_plane_id, ws)
+    Session {
+        project,
+        key_id: key.id,
+        data_plane_id,
+        ws,
+    }
 }
 
 /// Deleting a data plane's record ends its session, telling the data plane
@@ -83,7 +99,12 @@ async fn deleting_a_data_plane_ends_its_session() {
         eprintln!("skip: database not available");
         return;
     };
-    let (project, data_plane_id, mut ws) = registered_session(&pool, &base).await;
+    let Session {
+        project,
+        data_plane_id,
+        mut ws,
+        ..
+    } = registered_session(&pool, &base).await;
 
     let deleted = reqwest::Client::new()
         .delete(format!(
@@ -94,6 +115,66 @@ async fn deleting_a_data_plane_ends_its_session() {
         .expect("delete");
     assert_eq!(deleted.status(), 204);
 
+    let notice = disconnect_notice(&mut ws).await;
+    assert_eq!(notice["reason"], "data plane removed", "{notice}");
+    assert_eq!(notice["reconnect"], false, "{notice}");
+}
+
+/// A record deleted where this control plane does not see it, as through
+/// another instance, ends the session at the next recheck.
+#[tokio::test]
+async fn a_data_plane_deleted_elsewhere_ends_its_session() {
+    let Some((pool, base)) = serve_with(ConnectionManager::with_recheck_period(
+        Duration::from_millis(200),
+    ))
+    .await
+    else {
+        eprintln!("skip: database not available");
+        return;
+    };
+    let Session {
+        data_plane_id,
+        mut ws,
+        ..
+    } = registered_session(&pool, &base).await;
+
+    assert!(DataPlanesRepository::new(pool.clone())
+        .delete(data_plane_id)
+        .await
+        .expect("delete"));
+
+    let notice = disconnect_notice(&mut ws).await;
+    assert_eq!(notice["reason"], "data plane removed", "{notice}");
+    assert_eq!(notice["reconnect"], false, "{notice}");
+}
+
+/// A key revoked where this control plane does not see it, as through
+/// another instance, ends the session at the next recheck.
+#[tokio::test]
+async fn a_key_revoked_elsewhere_ends_its_session() {
+    let Some((pool, base)) = serve_with(ConnectionManager::with_recheck_period(
+        Duration::from_millis(200),
+    ))
+    .await
+    else {
+        eprintln!("skip: database not available");
+        return;
+    };
+    let Session { key_id, mut ws, .. } = registered_session(&pool, &base).await;
+
+    ApiKeysRepository::new(pool.clone())
+        .revoke(key_id)
+        .await
+        .expect("revoke")
+        .expect("the key");
+
+    let notice = disconnect_notice(&mut ws).await;
+    assert_eq!(notice["reason"], "API key revoked or expired", "{notice}");
+}
+
+/// The `disconnect` message of a session the control plane ends; the session
+/// must end within five seconds.
+async fn disconnect_notice(ws: &mut Socket) -> serde_json::Value {
     let mut notice = None;
     let ended = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -110,11 +191,6 @@ async fn deleting_a_data_plane_ends_its_session() {
         }
     })
     .await;
-    assert!(
-        ended.is_ok(),
-        "the session must end once the record is deleted"
-    );
-    let notice = notice.expect("a disconnect notice");
-    assert_eq!(notice["reason"], "data plane removed", "{notice}");
-    assert_eq!(notice["reconnect"], false, "{notice}");
+    assert!(ended.is_ok(), "the session was not ended");
+    notice.expect("a disconnect notice")
 }

@@ -170,6 +170,13 @@ async fn handle_socket(
     let data_plane_id = data_plane.id;
     let project_id = data_plane.project_id;
 
+    // Registered before the data plane learns its id, so a delete or a
+    // revocation that follows the confirmation reaches this session.
+    let (tx, mut rx) = mpsc::channel::<ControlPlaneMessage>(32);
+    let mut close = state
+        .connection_manager
+        .register(data_plane_id, project_id, api_key.id, tx);
+
     // Send registration confirmation
     let confirm_msg = ControlPlaneMessage::Registered {
         data_plane_id,
@@ -177,6 +184,7 @@ async fn handle_socket(
     };
     if let Err(e) = sender.send(to_ws_message(&confirm_msg)).await {
         tracing::error!(error = %e, "Failed to send registration confirmation");
+        state.connection_manager.unregister(data_plane_id);
         let _ = data_planes_repo.delete(data_plane_id).await;
         return;
     }
@@ -190,6 +198,7 @@ async fn handle_socket(
             let _ = data_planes_repo.mark_one_deploying(data_plane_id).await;
             if let Err(e) = sender.send(to_ws_message(&available)).await {
                 tracing::error!(error = %e, "Failed to send the project's deployment");
+                state.connection_manager.unregister(data_plane_id);
                 let _ = data_planes_repo.mark_offline(data_plane_id).await;
                 return;
             }
@@ -198,22 +207,11 @@ async fn handle_socket(
         Err(e) => tracing::error!(error = %e, "Failed to read the project's deployment"),
     }
 
-    // Create channel for sending messages to this data plane
-    let (tx, mut rx) = mpsc::channel::<ControlPlaneMessage>(32);
-
-    // Register in connection manager
-    let mut close = state
-        .connection_manager
-        .register(data_plane_id, project_id, api_key.id, tx);
-
-    // The key is rechecked on this period, so its expiry, or a revocation made
-    // through another control-plane instance, also ends the session.
-    let key_check_period =
-        std::time::Duration::from_secs(u64::from(DEFAULT_HEARTBEAT_INTERVAL_SECS));
-    let mut key_check = tokio::time::interval_at(
-        tokio::time::Instant::now() + key_check_period,
-        key_check_period,
-    );
+    // The key and the record are rechecked on this period, so an expiry, or a
+    // revocation or deletion made through another control-plane instance, also
+    // ends the session. The first check runs at once: it catches a revocation
+    // or deletion that ran before `register`.
+    let mut recheck = tokio::time::interval(state.connection_manager.recheck_period());
 
     tracing::info!(
         data_plane_id = %data_plane_id,
@@ -246,14 +244,14 @@ async fn handle_socket(
                 break;
             }
 
-            _ = key_check.tick() => {
-                match api_keys_repo.is_active(api_key.id).await {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        end_session(&mut sender, SessionEnd::KeyInactive).await;
+            _ = recheck.tick() => {
+                match session_end(&api_keys_repo, &data_planes_repo, api_key.id, data_plane_id).await {
+                    Ok(None) => {}
+                    Ok(Some(end)) => {
+                        end_session(&mut sender, end).await;
                         break;
                     }
-                    Err(e) => tracing::warn!(error = %e, "Failed to recheck the API key"),
+                    Err(e) => tracing::warn!(error = %e, "Failed to recheck the session"),
                 }
             }
 
@@ -356,6 +354,23 @@ async fn owned_artifact(
 
 /// Tell the data plane why its session ends, and whether to register again,
 /// then close the socket.
+/// Why the session of `data_plane_id` must end, if it must: its API key is no
+/// longer active, or its record is gone.
+async fn session_end(
+    api_keys: &ApiKeysRepository,
+    data_planes: &DataPlanesRepository,
+    key_id: Uuid,
+    data_plane_id: Uuid,
+) -> Result<Option<SessionEnd>, sqlx::Error> {
+    if !api_keys.is_active(key_id).await? {
+        return Ok(Some(SessionEnd::KeyInactive));
+    }
+    if data_planes.get(data_plane_id).await?.is_none() {
+        return Ok(Some(SessionEnd::Removed));
+    }
+    Ok(None)
+}
+
 async fn end_session(
     sender: &mut futures_util::stream::SplitSink<WebSocket, Message>,
     end: SessionEnd,
