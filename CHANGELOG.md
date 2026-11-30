@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.4] - 2026-11-30
+
+The pre-release review's other findings, fixed: request validation, connected mode and the control plane, OpenTelemetry tracing, metrics and logs, the data plane and the plugin runtime, the official plugins, release and CI, tests and docs; and a cache fix published as a security advisory with this release. Nine changes are breaking; each has an **Upgrade note (breaking)** below, and the [migration guide](docs/guide/migrating-to-1.0.md) gathers them. The plugin ABI is version 2: rebuild plugins with SDK 1.0, and recompile artifacts compiled by an earlier release candidate.
+
 ### Added
 
 - **ci**: a failed scheduled run, or a failed `CI`, `Coverage (full)` or docs deploy on `main`, opens an issue labelled `ci` (or comments on the one open for that workflow).
@@ -1185,7 +1189,8 @@ Headline: AI gateway extensions land — caller-owned model, glob-based dynamic 
 - Comprehensive documentation
 - GitHub Actions CI
 
-[Unreleased]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.3...HEAD
+[Unreleased]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.4...HEAD
+[1.0.0-rc.4]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.3...v1.0.0-rc.4
 [1.0.0-rc.3]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.2...v1.0.0-rc.3
 [1.0.0-rc.2]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.1...v1.0.0-rc.2
 [1.0.0-rc.1]: https://github.com/barbacane-dev/barbacane/compare/v0.12.4...v1.0.0-rc.1

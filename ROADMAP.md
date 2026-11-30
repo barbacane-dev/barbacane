@@ -35,15 +35,17 @@ Released on 2026-11-19.
 - [x] **Plugin instances from Wasmtime's pooling allocator**: 2.0x the requests on a mock route and 1.5x on a proxied one under load (1.7x and 1.4x on kernels before Linux 6.7), with a soak run watching memory and tests that a cancelled request gives its slot back ([#422](https://github.com/barbacane-dev/barbacane/issues/422)).
 - [x] **Security fixes from the pre-release review**: the whole repository read crate by crate; the vulnerabilities it found are fixed in this release and published as security advisories.
 
+Released on 2026-11-24.
+
+### 1.0.0-rc.4
+
+- [x] **The pre-release review's other findings** ([milestone](https://github.com/barbacane-dev/barbacane/milestone/2)): request validation ([#431](https://github.com/barbacane-dev/barbacane/issues/431)), connected mode and the control plane ([#432](https://github.com/barbacane-dev/barbacane/issues/432)), OpenTelemetry tracing, metrics and logs ([#433](https://github.com/barbacane-dev/barbacane/issues/433)), the data plane and the plugin runtime ([#434](https://github.com/barbacane-dev/barbacane/issues/434)), the official plugins and plugin ABI 2 ([#435](https://github.com/barbacane-dev/barbacane/issues/435)), release and CI ([#436](https://github.com/barbacane-dev/barbacane/issues/436)), tests ([#437](https://github.com/barbacane-dev/barbacane/issues/437)) and docs ([#438](https://github.com/barbacane-dev/barbacane/issues/438)).
+
+Released on 2026-11-30.
+
 ### 1.0.0
 
-Between the release candidates and 1.0.0 ([milestone](https://github.com/barbacane-dev/barbacane/milestone/2)), the pre-release review's other findings:
-
-- [ ] Request validation: arrays, `nullable`, spec constructs compiled without effect ([#431](https://github.com/barbacane-dev/barbacane/issues/431))
-- [ ] Connected mode and the control plane: bootstrap, stored deployments, drift ([#432](https://github.com/barbacane-dev/barbacane/issues/432))
-- [ ] Observability: tracing export, the metrics documented but not recorded ([#433](https://github.com/barbacane-dev/barbacane/issues/433))
-- [ ] The data plane and the plugin runtime ([#434](https://github.com/barbacane-dev/barbacane/issues/434)), and the official plugins ([#435](https://github.com/barbacane-dev/barbacane/issues/435))
-- [ ] Release and CI before tagging 1.0.0 ([#436](https://github.com/barbacane-dev/barbacane/issues/436)), tests that cannot fail ([#437](https://github.com/barbacane-dev/barbacane/issues/437)), docs that do not match 1.0 ([#438](https://github.com/barbacane-dev/barbacane/issues/438))
+- [ ] 1.0.0 once 1.0.0-rc.4 has run without new findings: `latest` moves to 1.0, and the [stability policy](docs/reference/stability.md) applies.
 
 ---
 
