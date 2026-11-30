@@ -6594,6 +6594,7 @@ mod reload_tests {
             headers: Default::default(),
             body: Some(b"cached".to_vec()),
             metadata: None,
+            selecting: Default::default(),
         };
         first.response_cache.set("key", entry, 60);
 
