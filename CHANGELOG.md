@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **ci**: a failed scheduled run, or a failed `CI`, `Coverage (full)` or docs deploy on `main`, opens an issue labelled `ci` (or comments on the one open for that workflow).
+- **compiler**: an operation whose `security` requirement names scopes that no middleware in its chain lists in `required_scopes` compiles with a warning (`E1074`): the gateway enforces scopes only through `required_scopes`, so a token without them is admitted (#497).
 
 ### Changed
 

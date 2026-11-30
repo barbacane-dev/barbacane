@@ -281,6 +281,7 @@ plugins and builds an artifact.
 | E1071 | Manifest | A plugin was bundled without its manifest or config schema, so its configured headers are not admitted (warning) |
 | E1072 | Security | A security scheme and an authentication plugin's configuration name different credential headers (warning) |
 | E1073 | Schema | A request body schema the gateway does not apply: one for a content type other than JSON and form bodies, or an AsyncAPI message payload in a format other than JSON Schema (warning) |
+| E1074 | Security | An operation's `security` requirement names scopes for a scheme an authentication middleware in its chain reads, and no middleware lists them in `required_scopes`, so a token without them is admitted (warning) |
 | E1080 | WAF | `x-barbacane-waf` cannot be enforced: no `ruleset`, a rule set that is missing or unreadable, a rule it cannot run, or a key or value it does not read |
 | W1080 | WAF | A rule of the WAF rule set is skipped, as `unsupported_rules` allows (warning) |
 
