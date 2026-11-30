@@ -379,10 +379,11 @@ pub static KNOWN: &[KnownDivergence] = &[
         reason: "YAML 1.2 starts a plain scalar with `:` when a character it can hold \
                  follows, so `{!t :a}` and `{? :a}` have the key `:a`; after an empty key, \
                  libyaml takes the `:` for the value indicator, reading `{\"\": \"a\"}`. That \
-                 value can replace another empty key's (`{\"\": 1, ! :a}`), and a quote after \
-                 the `:` that the plain scalar takes in can leave the quotes unpaired, so that \
-                 the module refuses the document. With a space after each such `:`, the module \
-                 reads the document as libyaml does",
+                 value can replace another empty key's (`{\"\": 1, ! :a}`), also when another \
+                 class keeps the module from reading it (`{\"\": 1, ! :!!! a}`), and a quote \
+                 after the `:` that the plain scalar takes in can leave the quotes unpaired, so \
+                 that the module refuses the document. With a space after each such `:`, the \
+                 module reads the document as libyaml does",
         example: "{!t :a}\n",
         matches: |input, d| {
             input.contains(['{', '['])
@@ -457,7 +458,42 @@ pub static KNOWN: &[KnownDivergence] = &[
                 }
         },
     },
+    KnownDivergence {
+        name: "an empty explicit key before `]`",
+        reason: "in a flow sequence, libyaml reads a `?` followed by nothing but whitespace and \
+                 `]` as a pair with an empty key, and takes that `]` for the end of the pair: \
+                 `[? ]]` reads as `[{\"\": null}]` and `[? ]` is refused. YAML 1.2 ends the \
+                 sequence at the first `]`, so the module reads `[? ]` and refuses `[? ]]`",
+        example: "[? ]]\n",
+        matches: |input, d| {
+            matches!(d, Difference::OnlyOursFailed { error }
+                if error.contains("misplaced bracket") || error.contains("mismatched bracket"))
+                && empty_explicit_key_before_bracket(input)
+        },
+    },
+    KnownDivergence {
+        name: "aliases past the expansion budget",
+        reason: "the module refuses a document whose aliases expand it to a value that costs \
+                 more than 16 times its length plus 1 MiB, so a short document cannot stand for \
+                 a huge value (`measure`); libyaml expands it",
+        example: "a: &a [x,x,x,x,x,x,x,x,x,x]\nb: &b [*a,*a,*a,*a,*a,*a,*a,*a]\n\
+                  c: &c [*b,*b,*b,*b,*b,*b,*b,*b]\nd: &d [*c,*c,*c,*c,*c,*c,*c,*c]\n\
+                  e: [*d,*d,*d,*d,*d,*d,*d,*d]\n",
+        matches: |_, d| {
+            matches!(d, Difference::OnlyOursFailed { error }
+                if error.contains("its aliases repeat too much"))
+        },
+    },
 ];
+
+/// Whether `input` has a `?` starting an entry of a flow sequence with nothing
+/// but whitespace between it and a `]`.
+fn empty_explicit_key_before_bracket(input: &str) -> bool {
+    input.match_indices('?').any(|(at, _)| {
+        input[..at].trim_end().ends_with(['[', ','])
+            && input[at + 1..].trim_start().starts_with(']')
+    })
+}
 
 /// Whether `input` gives the same anchor name to more than one node.
 fn has_reused_anchor(input: &str) -> bool {
@@ -485,18 +521,25 @@ enum Scan {
     AfterNode,
 }
 
-/// The byte offset just past each `?` or `:` in `input` that starts a node and is
-/// directly followed by a character other than whitespace, with the indicator.
-/// A `:` right after such a `?` starts a node too. Inside a plain or quoted
-/// scalar, `?` and `:` are content.
+/// The byte offset just past each `?` or `:` in `input` that starts a node in a
+/// flow collection and is directly followed by a character other than
+/// whitespace, with the indicator. A `:` right after such a `?` starts a node
+/// too. Inside a plain or quoted scalar, `?` and `:` are content; outside flow
+/// collections, both parsers read them alike.
 fn unspaced_indicators(input: &str) -> Vec<(usize, char)> {
     let chars: Vec<(usize, char)> = input.char_indices().collect();
     let mut found = Vec::new();
     let mut scan = Scan::NodeStart;
+    let mut depth = 0usize;
     let mut i = 0;
     while let Some(&(at, c)) = chars.get(i) {
         let next = chars.get(i + 1).map(|&(_, n)| n);
         let spaced = next.is_none_or(char::is_whitespace);
+        match c {
+            '[' | '{' if !matches!(scan, Scan::Quoted(_) | Scan::Property) => depth += 1,
+            ']' | '}' if !matches!(scan, Scan::Quoted(_)) => depth = depth.saturating_sub(1),
+            _ => {}
+        }
         scan = match scan {
             Scan::Quoted(quote) => {
                 if (quote == '"' && c == '\\') || (quote == '\'' && c == '\'' && next == Some('\''))
@@ -512,7 +555,9 @@ fn unspaced_indicators(input: &str) -> Vec<(usize, char)> {
             }
             Scan::NodeStart => match c {
                 '?' | ':' if !spaced => {
-                    found.push((at + 1, c));
+                    if depth > 0 {
+                        found.push((at + 1, c));
+                    }
                     Scan::NodeStart
                 }
                 '?' | ':' | '-' if spaced => Scan::NodeStart,
@@ -610,8 +655,9 @@ fn explained_by_unspaced_indicators(input: &str, difference: &Difference) -> boo
 }
 
 /// Whether, in the module's reading of `input`, the mapping at `parent` has a
-/// key `:` or `?:` followed by text that reads as `value`: an entry libyaml
-/// reads as an empty key with that value.
+/// key `:` or `?:` followed by text that reads as `value`, or that the module
+/// refuses for a reason of another known class: an entry libyaml reads as an
+/// empty key with that value.
 fn has_indicator_key_reading_as(input: &str, parent: &str, value: &Value) -> bool {
     let Ok(ours) = crate::yaml::from_str::<Value>(input) else {
         return false;
@@ -625,7 +671,12 @@ fn has_indicator_key_reading_as(input: &str, parent: &str, value: &Value) -> boo
                     .strip_prefix(':')
                     .is_some_and(|text| {
                         text.starts_with(|c: char| !c.is_whitespace())
-                            && crate::yaml::from_str::<Value>(text).ok().as_ref() == Some(value)
+                            && match crate::yaml::from_str::<Value>(text) {
+                                Ok(read) => read == *value,
+                                Err(error) => {
+                                    classify(text, &Difference::OnlyOursFailed { error }).is_some()
+                                }
+                            }
                     })
             })
         })
