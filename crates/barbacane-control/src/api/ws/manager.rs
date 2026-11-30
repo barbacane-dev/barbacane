@@ -69,6 +69,8 @@ pub struct ConnectionManager {
     session_slots: Arc<Semaphore>,
     /// How long a registered session may receive nothing before it is ended.
     silence_limit: std::time::Duration,
+    /// How often a session rechecks its API key and its record.
+    recheck_period: std::time::Duration,
 }
 
 impl Default for ConnectionManager {
@@ -87,6 +89,9 @@ impl ConnectionManager {
             silence_limit: std::time::Duration::from_secs(
                 3 * u64::from(super::protocol::DEFAULT_HEARTBEAT_INTERVAL_SECS),
             ),
+            recheck_period: std::time::Duration::from_secs(u64::from(
+                super::protocol::DEFAULT_HEARTBEAT_INTERVAL_SECS,
+            )),
         }
     }
 
@@ -103,6 +108,21 @@ impl ConnectionManager {
     /// three heartbeat intervals.
     pub fn silence_limit(&self) -> std::time::Duration {
         self.silence_limit
+    }
+
+    /// A manager whose sessions recheck their key and record every `period`.
+    #[cfg(test)]
+    pub fn with_recheck_period(period: std::time::Duration) -> Self {
+        Self {
+            recheck_period: period,
+            ..Self::new()
+        }
+    }
+
+    /// How often a registered session rechecks its API key and its record:
+    /// one heartbeat interval.
+    pub fn recheck_period(&self) -> std::time::Duration {
+        self.recheck_period
     }
 
     /// Try to reserve a slot for a new (as-yet-unauthenticated) WebSocket
