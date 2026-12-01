@@ -114,6 +114,98 @@ pub fn check_artifact_hash(artifact_hash: Option<&str>) -> Result<(), &'static s
 mod tests {
     use super::*;
 
+    /// A new message type fails to compile here: add it to the contract's
+    /// `/ws/data-plane` description and to the instances below.
+    fn every_variant(dp: DataPlaneMessage, cp: ControlPlaneMessage) {
+        match dp {
+            DataPlaneMessage::Register { .. }
+            | DataPlaneMessage::Heartbeat { .. }
+            | DataPlaneMessage::ArtifactDownloaded { .. } => {}
+        }
+        match cp {
+            ControlPlaneMessage::Registered { .. }
+            | ControlPlaneMessage::RegistrationFailed { .. }
+            | ControlPlaneMessage::ArtifactAvailable { .. }
+            | ControlPlaneMessage::HeartbeatAck { .. }
+            | ControlPlaneMessage::Disconnect { .. }
+            | ControlPlaneMessage::Error { .. } => {}
+        }
+    }
+
+    /// The contract's `/ws/data-plane` description lists every message type
+    /// of the protocol, and only those.
+    #[test]
+    fn the_contract_lists_every_message_type() {
+        let _ = every_variant;
+        let id = Uuid::nil();
+        let messages = [
+            serde_json::to_value(DataPlaneMessage::Register {
+                project_id: id,
+                api_key: String::new(),
+                name: None,
+                artifact_id: None,
+                metadata: serde_json::Value::Null,
+            }),
+            serde_json::to_value(DataPlaneMessage::Heartbeat {
+                artifact_id: None,
+                artifact_hash: None,
+                uptime_secs: 0,
+                requests_total: 0,
+            }),
+            serde_json::to_value(DataPlaneMessage::ArtifactDownloaded {
+                artifact_id: id,
+                success: true,
+                error: None,
+            }),
+            serde_json::to_value(ControlPlaneMessage::Registered {
+                data_plane_id: id,
+                heartbeat_interval_secs: 30,
+            }),
+            serde_json::to_value(ControlPlaneMessage::RegistrationFailed {
+                reason: String::new(),
+            }),
+            serde_json::to_value(ControlPlaneMessage::ArtifactAvailable {
+                artifact_id: id,
+                download_url: String::new(),
+                sha256: String::new(),
+            }),
+            serde_json::to_value(ControlPlaneMessage::HeartbeatAck {
+                drift_detected: false,
+            }),
+            serde_json::to_value(ControlPlaneMessage::Disconnect {
+                reason: String::new(),
+                reconnect: true,
+            }),
+            serde_json::to_value(ControlPlaneMessage::Error {
+                message: String::new(),
+            }),
+        ];
+        let types: std::collections::BTreeSet<String> = messages
+            .into_iter()
+            .map(|m| {
+                m.expect("JSON")["type"]
+                    .as_str()
+                    .expect("a type")
+                    .to_string()
+            })
+            .collect();
+
+        let contract: serde_json::Value =
+            barbacane_compiler::yaml::from_str(include_str!("../../../openapi.yaml"))
+                .expect("the contract");
+        let description = contract["paths"]["/ws/data-plane"]["get"]["description"]
+            .as_str()
+            .expect("a description");
+        let listed: std::collections::BTreeSet<String> = description
+            .match_indices("\"type\": \"")
+            .map(|(at, marker)| {
+                let rest = &description[at + marker.len()..];
+                rest[..rest.find('"').expect("a closing quote")].to_string()
+            })
+            .collect();
+        assert_eq!(listed, types);
+    }
+
     #[test]
     fn heartbeat_with_artifact_hash_deserialization() {
         let json = r#"{
