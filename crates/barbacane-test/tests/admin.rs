@@ -70,7 +70,7 @@ async fn test_admin_provenance_returns_artifact_hash() {
 }
 
 #[tokio::test]
-async fn test_admin_metrics_returns_prometheus_format() {
+async fn test_admin_metrics_returns_openmetrics_format() {
     let gateway = TestGateway::from_spec(&fixture("minimal.yaml"))
         .await
         .expect("failed to start gateway");
@@ -83,11 +83,12 @@ async fn test_admin_metrics_returns_prometheus_format() {
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    assert!(
-        content_type.contains("text/plain"),
-        "Expected Prometheus text format, got: {}",
+    assert_eq!(
         content_type,
+        "application/openmetrics-text; version=1.0.0; charset=utf-8"
     );
+    let body = resp.text().await.unwrap();
+    assert!(body.ends_with("# EOF\n"), "{body}");
 }
 
 #[tokio::test]
