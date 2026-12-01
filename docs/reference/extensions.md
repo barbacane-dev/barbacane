@@ -499,7 +499,7 @@ See [Middlewares Guide](../guide/middlewares/transformation.md#response-transfor
 
 ### observability
 
-Per-operation observability middleware for SLO monitoring, detailed logging, and custom metrics.
+Observability middleware for SLO monitoring, detailed logging, and a latency histogram, configured where it is used (an operation, or the document root). Its series are labelled by `slo_ms` and `status`, not by operation: operations that share a configuration share series. Per-route latency is `barbacane_request_duration_seconds`, labelled by route template ([metrics](../guide/observability.md#available-metrics)).
 
 ```yaml
 - name: observability
@@ -507,7 +507,7 @@ Per-operation observability middleware for SLO monitoring, detailed logging, and
     latency_slo_ms: 200           # Emit SLO violation metric if exceeded
     detailed_request_logs: true   # Log request details (method, path, headers, body size)
     detailed_response_logs: true  # Log response details (status, duration, body size)
-    emit_latency_histogram: true  # Emit per-operation latency histogram
+    emit_latency_histogram: true  # Emit a latency histogram, by status
 ```
 
 | Option | Type | Default | Description |

@@ -1,9 +1,9 @@
 //! Observability middleware plugin for Barbacane API gateway.
 //!
-//! Provides per-operation observability features:
+//! Provides, where it is configured:
 //! - Latency SLO monitoring with metric emission
 //! - Detailed request/response logging
-//! - Custom latency histogram per operation
+//! - A latency histogram, by status
 
 use barbacane_plugin_sdk::context;
 use barbacane_plugin_sdk::log::Level;
