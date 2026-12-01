@@ -956,6 +956,7 @@ $ echo $?
 | `RUST_LOG` | Override log level (e.g., `RUST_LOG=debug`) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Alternative to `--otlp-endpoint` flag |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | Alternative to `--otlp-protocol` flag |
+| `OTEL_EXPORTER_OTLP_HEADERS` | Headers sent with every OTLP export, `key1=value1,key2=value2` with URL-decoded values, such as a collector's credentials |
 
 ---
 

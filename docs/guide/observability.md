@@ -148,6 +148,8 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317 barbacane serve --artifac
 
 Spans go over OTLP/gRPC by default. `--otlp-protocol http/protobuf` (or `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`) sends them over OTLP/HTTP, to the endpoint with `/v1/traces` after it, typically on port 4318. They leave in batches; the OpenTelemetry `OTEL_BSP_*` variables (`OTEL_BSP_SCHEDULE_DELAY`, `OTEL_BSP_MAX_QUEUE_SIZE`, ...) tune the batching. Spans still buffered are exported when the gateway shuts down. Without an endpoint no span is exported, and requests still carry trace context.
 
+An `https://` endpoint is reached over TLS, on either protocol, trusting the system's CA store: add a private collector's CA there. A collector that wants credentials gets them from `OTEL_EXPORTER_OTLP_HEADERS` (`key1=value1,key2=value2`, values URL-decoded), such as `OTEL_EXPORTER_OTLP_HEADERS=authorization=Bearer%20<token>`.
+
 ### Sampling
 
 `--trace-sampling` is the share of the traces the gateway starts that are recorded, from `0.0` to `1.0` (default). A request whose `traceparent` says its trace is sampled, or not, keeps that decision, so a trace is recorded whole or not at all.

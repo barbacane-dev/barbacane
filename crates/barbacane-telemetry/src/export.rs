@@ -99,6 +99,90 @@ pub fn shutdown() {
 mod tests {
     use super::*;
 
+    /// A loopback port, and the first byte a client sends to it.
+    fn first_byte_received() -> (u16, std::sync::mpsc::Receiver<u8>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut byte = [0u8; 1];
+                if std::io::Read::read_exact(&mut stream, &mut byte).is_ok() {
+                    let _ = tx.send(byte[0]);
+                }
+            }
+        });
+        (port, rx)
+    }
+
+    /// The TLS record type of a handshake: the first byte of a ClientHello.
+    const TLS_HANDSHAKE: u8 = 0x16;
+
+    /// An `https://` collector is reached over TLS with OTLP/gRPC.
+    #[tokio::test]
+    async fn the_grpc_exporter_speaks_tls_to_an_https_collector() {
+        use opentelemetry::trace::{SpanContext, SpanKind, Status, TraceFlags, TraceState};
+        use opentelemetry_sdk::trace::{SpanData, SpanEvents, SpanExporter as _, SpanLinks};
+
+        let (port, first_byte) = first_byte_received();
+        let exporter = opentelemetry_otlp::SpanExporter::builder()
+            .with_tonic()
+            .with_endpoint(format!("https://127.0.0.1:{port}"))
+            .build()
+            .expect("an https endpoint is accepted");
+        let span = SpanData {
+            span_context: SpanContext::new(
+                opentelemetry::trace::TraceId::from(1),
+                opentelemetry::trace::SpanId::from(1),
+                TraceFlags::SAMPLED,
+                false,
+                TraceState::default(),
+            ),
+            parent_span_id: opentelemetry::trace::SpanId::INVALID,
+            parent_span_is_remote: false,
+            span_kind: SpanKind::Server,
+            name: "test".into(),
+            start_time: std::time::SystemTime::now(),
+            end_time: std::time::SystemTime::now(),
+            attributes: vec![],
+            dropped_attributes_count: 0,
+            events: SpanEvents::default(),
+            links: SpanLinks::default(),
+            status: Status::Unset,
+            instrumentation_scope: Default::default(),
+        };
+        tokio::spawn(async move {
+            let _ = exporter.export(vec![span]).await;
+        });
+        let byte = tokio::task::spawn_blocking(move || {
+            first_byte.recv_timeout(std::time::Duration::from_secs(5))
+        })
+        .await
+        .unwrap();
+        assert_eq!(byte, Ok(TLS_HANDSHAKE));
+    }
+
+    /// An `https://` collector is reached over TLS with OTLP/HTTP.
+    #[test]
+    fn the_http_exporter_speaks_tls_to_an_https_collector() {
+        use opentelemetry::trace::{Tracer as _, TracerProvider as _};
+
+        let (port, first_byte) = first_byte_received();
+        let exporter = opentelemetry_otlp::SpanExporter::builder()
+            .with_http()
+            .with_endpoint(format!("https://127.0.0.1:{port}/v1/traces"))
+            .build()
+            .expect("an https endpoint is accepted");
+        let provider = SdkTracerProvider::builder()
+            .with_simple_exporter(exporter)
+            .build();
+        drop(provider.tracer("test").start("test"));
+        assert_eq!(
+            first_byte.recv_timeout(std::time::Duration::from_secs(5)),
+            Ok(TLS_HANDSHAKE)
+        );
+    }
+
     #[test]
     fn the_http_endpoint_gets_the_traces_path_once() {
         assert_eq!(

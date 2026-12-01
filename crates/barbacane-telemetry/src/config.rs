@@ -61,9 +61,6 @@ pub struct TelemetryConfig {
     /// OTLP protocol to use.
     pub otlp_protocol: OtlpProtocol,
 
-    /// Additional OTLP headers (e.g., for authentication).
-    pub otlp_headers: Vec<(String, String)>,
-
     /// Global trace sampling rate (0.0 to 1.0, default: 1.0).
     pub trace_sampling: f64,
 
@@ -79,7 +76,6 @@ impl Default for TelemetryConfig {
             log_format: LogFormat::Json,
             otlp_endpoint: None,
             otlp_protocol: OtlpProtocol::Grpc,
-            otlp_headers: Vec::new(),
             trace_sampling: 1.0,
             artifact_hash: None,
         }
