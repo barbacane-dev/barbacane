@@ -34,7 +34,7 @@ An artifact compiled without a manifest, with `barbacane_compiler::compile` from
 
 ### What the gateway discloses changed
 
-- The `Server` header is `barbacane`, with no version.
+- The gateway sets `Server: barbacane`, with no version, on a response that has no `Server` header. An upstream's `Server` reaches the client: remove it with `response-transformer` to keep the upstream's software out of responses. `X-Content-Type-Options` and `X-Frame-Options` are also set only where the response has none, so an upstream's `X-Frame-Options: SAMEORIGIN` is kept.
 - `/__barbacane/health` answers `{"status":"healthy"}` and nothing else. The artifact version, the compiler version and the route count are on the admin API's `/health` (`--admin-bind`, loopback by default). A probe that read those fields from the public endpoint reads them there.
 - `--no-introspection` makes every `/__barbacane/specs*` path answer 404, if you do not want the embedded specs served.
 
@@ -90,7 +90,7 @@ A parameter without `name` or `in`, with an `in` other than `path`, `query`, `he
 
 ### Extensions are checked where they are set
 
-`x-barbacane-dispatch` outside an operation, `x-barbacane-middlewares` on a path item, and `x-barbacane-waf` anywhere but the document root fail compilation with `E1017`; they had no effect. Every `x-barbacane-waf` key is checked (`E1080`): an unknown key or a value of the wrong type or out of range is refused, where it fell back to a default. An `x-sunset` that is not a date fails with `E1018`; a valid one is sent as a `Sunset` header even on an operation that is not deprecated.
+`x-barbacane-dispatch` outside an operation, `x-barbacane-middlewares` anywhere but the document root and operations, and `x-barbacane-waf` anywhere but the document root fail compilation with `E1017`, on servers, webhooks and AsyncAPI channels, servers and messages as on path items; they had no effect. An unknown `x-barbacane-*` extension in any of those places warns with `E1015`. Every `x-barbacane-waf` key is checked (`E1080`): an unknown key or a value of the wrong type or out of range is refused, where it fell back to a default. An `x-sunset` that is not a date fails with `E1018`; a valid one is sent as a `Sunset` header even on an operation that is not deprecated.
 
 ### The Deprecation header is a date
 
@@ -132,19 +132,25 @@ Rebuild every plugin against `barbacane-plugin-sdk` 1.0 and check these.
 - **Metrics** emitted through the `telemetry` capability are their own Prometheus families, `barbacane_plugin_<plugin>_<metric>`, with the plugin's labels as labels (see [Observability](#observability)).
 - **Response headers are lists.** `Response.headers` and `HttpResponse.headers` map each name to its values (`BTreeMap<String, Vec<String>>`), one per header field, so an upstream's repeated `set-cookie`, `link` or `www-authenticate` fields reach the client as they were sent. Read with `header(name)` or `header_values(name)`; write with `with_header`, `set_header` or `append_header`. Request headers keep one value per name. The plugin ABI is version 2: a plugin built with an earlier SDK, release candidates included, is refused with `E1045` until it is rebuilt.
 - **`resolve_client_ip`** is gone from the SDK. `req.client_ip` is the address the gateway attributes the request to, already resolved behind its `--trusted-proxies`; read it instead.
+- **Response header names are case-insensitive.** The header methods take a name in any case and keep it lower-case, and names that differ only in case are one field: a plugin that set `Content-Type` next to a `content-type` it already had now replaces it instead of sending two fields.
 
 ### Official plugins
 
-- `cors` lets a request from an origin outside `allowed_origins` through, without CORS headers, where it answered `403`; the browser then withholds the response from the page. A same-origin `POST` from an application served next to the API no longer needs the API's own origin listed. A preflight from such an origin is still refused with `403`.
+- `cors` lets a request from an origin outside `allowed_origins` through, without CORS headers (an upstream's included), where it answered `403`; the browser then withholds the response from the page. A same-origin `POST` from an application served next to the API no longer needs the API's own origin listed. A preflight from such an origin is still refused with `403`. A preflight is judged by the `cors` configuration of the operation for the method it asks about: where `GET` and `POST` on one path configure `cors` differently, check that each allows the origins and headers its clients send.
+- `jwt-auth` takes a string `groups_claim` value as one group, as `oidc-auth` does: `"admin editor"` and `"CN=Ops,OU=Groups,DC=corp"` are one group each, where they were split on spaces or commas. A token whose string claim lists several groups needs `groups_claim_separator` (`" "` or `","`); an array claim is unchanged. `groups_claim_separator` must not be empty, in both plugins.
+- `cel` evaluates expressions as the CEL specification defines them. `in` takes a list or a map, and `&&`, `||` and `!` take booleans: `'admin' in request.claims.roles` with a string `roles` claim, or `!request.claims.email_verified` with a string claim, is an evaluation error that refuses the request with `500`, where it ran a substring test or read the string as a boolean. Check expressions against the claim types your identity provider sends.
 - `oauth2-auth` answers `503` (`urn:barbacane:error:introspection-unavailable`) when the introspection endpoint cannot be reached or answers something it cannot read, where it answered `401`. A token the endpoint rejects is still `401`. A client that retried only on `5xx` now retries these.
 - `ws-upstream` follows the plaintext rules of `http-upstream`: a `ws://` URL needs `--allow-plaintext` to compile and `--allow-plaintext-upstream` to connect. The handshake sends the upstream URL's host as `Host`, not the client's.
-- A plugin's outbound HTTP call waits at most 60 seconds. A `timeout` above 60 in `http-upstream`, `lambda`, `s3`, `oidc-auth`, `oauth2-auth` or `opa-authz`, a `fire-and-forget` `timeout_ms` above 60000, or a `ws-upstream` `connect_timeout` above 30 fails compilation with `E1023`.
+- A plugin's outbound HTTP call waits at most 60 seconds. A `timeout` above 60 in `http-upstream`, `lambda`, `s3`, `oidc-auth`, `oauth2-auth` or `opa-authz`, a `fire-and-forget` `timeout_ms` above 60000, or a `ws-upstream` `connect_timeout` above 30 fails compilation with `E1023`, and so does a `timeout` of `0` in `http-upstream`, `s3`, `ldap-auth`, `oauth2-auth`, `oidc-auth` or `opa-authz`.
 - `jwt-auth` refuses `public_key_pem` and `jwks_url`, which it never used. Supply `public_key_jwk`, or use `oidc-auth` for JWKS. ES512 is not accepted (the host verifies ES256 and ES384).
 - `cache`, `opa-authz`, `http-log` and `observability` now receive bodies, so a cache hit carries the body, `include_body` works, and body sizes are reported.
 - `ldap-auth` refuses a user in none of the `required_groups` with `urn:barbacane:error:authorization-failed` (see [Observability](#observability)).
 - `kafka` refuses a broker named by an IPv6 address while the plugin egress guard is on (`BARBACANE_ALLOW_INTERNAL_EGRESS` unset): name the broker by a host name.
 - `ip-restriction` and `rate-limit` no longer take `trusted_proxies`; a configuration that sets it fails compilation with `E1023`. Remove the key and list the proxies on the data plane with `--trusted-proxies` (`BARBACANE_TRUSTED_PROXIES`), which accepts CIDR ranges and applies to every plugin, the WAF and the audit records ([client address](../reference/cli.md#client-address)).
-- `redirect`'s `prefix` matches whole path segments: a rule whose prefix ends inside a segment (`/api/v` meant to match `/api/v1` and `/api/v2`) matches neither; write one rule per segment.
+- `redirect`'s `prefix` matches whole path segments: a rule whose prefix ends inside a segment (`/api/v` meant to match `/api/v1` and `/api/v2`) matches neither; write one rule per segment. `request-transformer`'s `strip_prefix` likewise removes whole segments only: `/api/v1` strips `/api/v1/users`, not `/api/v10/users`.
+- `rate-limit`'s `RateLimit` header gives `reset` as the seconds until a request is admitted again, as the IETF draft defines it, where it gave a Unix timestamp. `X-RateLimit-Reset` stays a Unix timestamp.
+- `kafka` sends a record with a key to the partition Kafka's default partitioner picks for it (murmur2 of the key), and records without a key to the topic's partitions in turn, where every record went to partition 0. Consumers that relied on one partition read every partition; records with the same key keep their order.
+- `kafka`, `nats` and `oauth2-auth` answer a failed publish or an unavailable introspection endpoint with a fixed `detail`; the cause is in the data plane's log, as a warning.
 - `s3` forwards a client's query parameters only when its `query_params` lists them, and drops the others. A route whose clients send `versionId`, `response-content-type` or another S3 query parameter lists it. A bucket taken from a path parameter must follow S3's naming rules, and a key with a `.` or `..` segment answers `400`.
 
 ## Control plane
@@ -165,6 +171,7 @@ Rebuild every plugin against `barbacane-plugin-sdk` 1.0 and check these.
 - A project plugin is the registry version a project's specs may use, with its `limits`: `project-plugins add` and `update` no longer take `config` or `priority`, and a request that sends them is refused with `400`. Put the configuration in the specs.
 - A plugin registration refuses a name outside lower-case letters, digits and `-`, a version that is not semantic, or a file that is not a WebAssembly module. An API key refuses an unknown scope or an expiry in the past.
 - `GET /specs/{id}/content` answers `application/json` for a JSON spec.
+- `DELETE /artifacts/{id}` answers `409` for an artifact a project has deployed; deploy another artifact first. Deleting the project still deletes its artifacts.
 - The `application/vnd.barbacane.v1+json` content type, which only bodyless responses carried, is gone.
 - A list returns at most 100 items unless the request names a `limit` (up to 1000); read longer lists with `limit` and `offset` ([lists](control-plane.md#lists)).
 
@@ -177,7 +184,7 @@ Rebuild every plugin against `barbacane-plugin-sdk` 1.0 and check these.
 - A data-plane registration is refused with one reason, `registration refused`; the cause is in the control plane's log.
 - A registration's `name` is at most 128 characters, its `metadata` 4 KiB; a WebSocket message at most 64 KiB.
 - An artifact id a data plane reports is recorded only when the artifact belongs to its project.
-- Deleting a data plane ends its session at once.
+- Deleting a data plane ends its session at once. Deleting a project ends its data planes' sessions with `project deleted`, and they do not reconnect.
 - A deployment reaches the data planes connected to the control plane instance that received it. Run one control plane instance, or have every data plane connect to the same one.
 
 ## Observability
@@ -200,6 +207,7 @@ A request whose body did not arrive in time answers `urn:barbacane:error:request
 - A plugin's metrics are their own families: a query on `barbacane_plugin_counter_total{plugin="observability",metric="slo_violation"}` reads `barbacane_plugin_observability_slo_violation_total{slo_ms="..."}`; `barbacane_plugin_histogram` becomes the plugin's own histogram, such as `barbacane_plugin_observability_latency_seconds`, observed in seconds.
 - `barbacane_upstream_endpoint_requests_total`, `barbacane_upstream_endpoint_retries_total` and `barbacane_upstream_endpoint_circuit_state` describe `endpoints` pools.
 - `barbacane_plugin_metrics_dropped_total` counts metrics a plugin emitted that could not be exported, with the reason.
+- `/metrics`, on the gateway's admin API and on the control plane, is served as `application/openmetrics-text; version=1.0.0`, the format of its body. Prometheus reads it; a scraper that accepts only the 0.0.4 text format needs OpenMetrics support.
 
 ### Logs
 
@@ -207,6 +215,8 @@ A request whose body did not arrive in time answers `urn:barbacane:error:request
 - A plugin's log line cut at 4 KiB carries `truncated=true`.
 - A JSON log line carries `request_id` and `trace_id` at the top level, where 0.12 nested them in `span`; a log pipeline that read `span.request_id` reads `request_id`.
 - Each request ends with a `request completed` line at `info` (target `barbacane::access`) with method, path, status and duration; `RUST_LOG=info,barbacane::access=off` leaves it out.
+- `--log-format` takes `json` or `pretty`, and `--log-level` `error`, `warn`, `info`, `debug` or `trace`; another value stops the gateway with a usage error, where it fell back to a default or silenced the logs.
+- A WAF block is logged as `WAF blocked request` or `WAF blocked response`, with the rule's message in `rule_message`.
 
 ## Removed features
 
@@ -223,7 +233,8 @@ A request whose body did not arrive in time answers `urn:barbacane:error:request
 | signing | every compiler and the control plane have `BARBACANE_SIGNING_KEY`; every data plane has `BARBACANE_TRUSTED_PUBKEY` and starts without `--allow-unsigned` |
 | artifacts | every artifact recompiled with the 1.0 compiler and loaded by a 1.0 data plane |
 | `barbacane.yaml` and specs | compile without errors; middleware entries checked for `@version`; YAML constructs from the table checked |
-| custom plugins | rebuilt on SDK 1.0 (plugin ABI 2); response header code reads and writes lists; `E1043` clean; `body_access` declared where a body is read; `HttpRequest` literals use `Default`; `resolve_client_ip` calls replaced by `req.client_ip` |
+| custom plugins | rebuilt on SDK 1.0 (plugin ABI 2); response header code reads and writes lists; `E1043` clean; `body_access` declared where a body is read; `HttpRequest` literals use `Default`; `resolve_client_ip` calls replaced by `req.client_ip`; `fill_path_template` passes `req.wildcard_params` |
+| official plugins | `jwt-auth` string group claims that list several groups set `groups_claim_separator`; `cel` expressions checked against the claim types sent; `strip_prefix` and `redirect` prefixes end at a segment boundary |
 | proxies | `trusted_proxies` removed from `ip-restriction` and `rate-limit`; the proxies listed in the data plane's `--trusted-proxies` |
 | control plane | port 9090; token of 32 bytes or more; clients regenerated from `/openapi`; probes on `/health` and `/ready`; data planes use `BARBACANE_CONTROL_API_KEY` and `wss://` |
 | observability | dashboards and alerts updated for the problem types, the `method` label and the plugin metric families; probes parse `/__barbacane/health` for `status` only |
