@@ -359,92 +359,50 @@ mod tests {
         assert!(!sent.contains_key("forwarded"));
     }
 
-    #[test]
-    fn test_header_filtering_disabled() {
-        let mut config = LambdaDispatcher {
+    fn dispatcher(pass_through_headers: bool) -> LambdaDispatcher {
+        LambdaDispatcher {
             url: "https://example.lambda-url.us-east-1.on.aws/".to_string(),
             timeout: 30.0,
-            pass_through_headers: false,
-        };
+            pass_through_headers,
+        }
+    }
 
-        let mut headers = BTreeMap::new();
-        headers.insert("x-custom-header".to_string(), "custom-value".to_string());
-        headers.insert("authorization".to_string(), "Bearer token".to_string());
-
+    /// Without `pass_through_headers` the function gets none of the client's
+    /// headers.
+    #[test]
+    fn without_pass_through_the_client_headers_stay_behind() {
         let req = Request::new("POST", "/test")
             .with_body(br#"{"key": "value"}"#.to_vec())
             .with_client_ip("127.0.0.1")
-            .with_headers(headers);
-
-        let response = config.dispatch(req);
-
-        // Response will be 502 due to native stub
-        assert_eq!(response.status, 502);
-
-        // The fact that dispatch succeeds means headers were properly handled
-        // (not passed through when pass_through_headers is false)
+            .with_header("x-custom-header", "custom-value")
+            .with_header("authorization", "Bearer token");
+        let sent = dispatcher(false).lambda_headers(&req);
+        let names: Vec<&str> = sent.keys().map(String::as_str).collect();
+        assert_eq!(names, ["content-type"]);
     }
 
+    /// A body is sent as JSON unless the request names its content type; no
+    /// body, no content type.
     #[test]
-    fn test_content_type_auto_set_when_body_present() {
-        let mut config = LambdaDispatcher {
-            url: "https://example.lambda-url.us-east-1.on.aws/".to_string(),
-            timeout: 30.0,
-            pass_through_headers: false,
-        };
+    fn the_content_type_is_json_unless_the_request_names_one() {
+        let json = Request::new("POST", "/test").with_body(b"{}".to_vec());
+        assert_eq!(
+            dispatcher(false).lambda_headers(&json)["content-type"],
+            "application/json"
+        );
 
-        let req = Request::new("POST", "/test")
-            .with_body(br#"{"key": "value"}"#.to_vec())
-            .with_client_ip("127.0.0.1");
-
-        let response = config.dispatch(req);
-
-        // Response will be 502 due to native stub
-        assert_eq!(response.status, 502);
-
-        // The logic for auto-setting content-type is verified by successful execution
-    }
-
-    #[test]
-    fn test_content_type_not_overridden_when_present() {
-        let mut config = LambdaDispatcher {
-            url: "https://example.lambda-url.us-east-1.on.aws/".to_string(),
-            timeout: 30.0,
-            pass_through_headers: true,
-        };
-
-        let mut headers = BTreeMap::new();
-        headers.insert("content-type".to_string(), "text/plain".to_string());
-
-        let req = Request::new("POST", "/test")
+        let text = Request::new("POST", "/test")
             .with_body(b"plain text body".to_vec())
-            .with_client_ip("127.0.0.1")
-            .with_headers(headers);
+            .with_header("content-type", "text/plain");
+        assert_eq!(
+            dispatcher(true).lambda_headers(&text)["content-type"],
+            "text/plain"
+        );
 
-        let response = config.dispatch(req);
-
-        // Response will be 502 due to native stub
-        assert_eq!(response.status, 502);
-
-        // The logic preserves existing content-type header
-    }
-
-    #[test]
-    fn test_content_type_not_set_when_no_body() {
-        let mut config = LambdaDispatcher {
-            url: "https://example.lambda-url.us-east-1.on.aws/".to_string(),
-            timeout: 30.0,
-            pass_through_headers: false,
-        };
-
-        let req = Request::new("GET", "/test").with_client_ip("127.0.0.1");
-
-        let response = config.dispatch(req);
-
-        // Response will be 502 due to native stub
-        assert_eq!(response.status, 502);
-
-        // The logic doesn't set content-type when there's no body
+        let empty = Request::new("GET", "/test");
+        assert!(!dispatcher(false)
+            .lambda_headers(&empty)
+            .contains_key("content-type"));
     }
 
     #[test]
