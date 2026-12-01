@@ -112,7 +112,7 @@ host_functions = ["log", "context_get"]
 | `rate_limit` | `host_rate_limit_check`, `host_rate_limit_read_result` |
 | `cache` | `host_cache_get`, `host_cache_set`, `host_cache_read_result` |
 
-Every plugin may import, without a capability, `host_set_output` and the body side-channel (`host_body_len`, `host_body_read`, `host_body_set`, `host_body_clear`), and seven WASI functions from `wasi_snapshot_preview1`: `random_get`, `clock_time_get`, `fd_write`, `sched_yield`, `environ_get`, `environ_sizes_get`, `proc_exit`. Any other import fails compilation with `E1043`.
+Every plugin may import, without a capability, `host_set_output` and the body side-channel (`host_body_len`, `host_body_read`, `host_body_set`, `host_body_clear`), and seven WASI functions from `wasi_snapshot_preview1`: `random_get`, `clock_time_get`, `fd_write`, `sched_yield`, `environ_get`, `environ_sizes_get`, `proc_exit`. Any other import fails compilation with `E1043`, except a `barbacane` host function outside the plugin's declared capabilities, which compiles and is refused when the data plane loads the plugin.
 
 `body_access` is not a host function capability: it is a manifest-level flag (SPEC-008). When `false` (default for middleware), the host withholds the request body from `on_request` and the response body from `on_response`, reducing WASM memory usage. Dispatchers always receive the body regardless. Set `body_access = true` for middleware that reads or modifies a body.
 

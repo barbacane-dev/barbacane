@@ -167,7 +167,7 @@ WASM plugin runtime built on wasmtime.
 - Context: `host_context_get`/`host_context_set`/`host_context_read_result` - per-request key-value store
 - Clock: `host_clock_now`/`host_get_unix_timestamp`/`host_time_now` - time access
 - Secrets: `host_get_secret`/`host_secret_read_result` - resolved secret by reference
-- HTTP: `host_http_call`/`host_http_read_result`/`host_http_stream`/`host_http_request_body_set`/`host_http_response_body_len`/`host_http_response_body_read` - outbound HTTP requests
+- HTTP: `host_http_call`/`host_http_pool_call`/`host_http_read_result`/`host_http_stream`/`host_http_request_body_set`/`host_http_response_body_len`/`host_http_response_body_read` - outbound HTTP requests
 - Cache: `host_cache_get`/`host_cache_set`/`host_cache_read_result` - response cache
 - Rate limiting: `host_rate_limit_check`/`host_rate_limit_read_result`
 - Brokers: `host_kafka_publish`/`host_nats_publish`/`host_broker_read_result`
@@ -177,7 +177,8 @@ WASM plugin runtime built on wasmtime.
 - Crypto: `host_verify_signature` - signature verification (e.g. RS256/384/512)
 - Hashing: `host_sha256` - SHA-256 of plugin memory, at a cost that does not grow with the input
 - WebSocket: `host_ws_upgrade`
-- Body access: `host_body_get`/`host_body_set`/`host_body_len`/`host_body_clear`
+- LDAP: `host_ldap_bind`/`host_ldap_search`/`host_ldap_read_result`
+- Body access: `host_body_read`/`host_body_set`/`host_body_len`/`host_body_clear`
 
 **Resource limits** (per plugin, from `[limits]` in `plugin.toml`; defaults shown):
 - 16 MiB linear memory, at least `max_body_size` plus 4 MiB for a plugin that receives bodies

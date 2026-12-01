@@ -2,7 +2,7 @@
 
 This guide takes a 0.12 deployment to 1.0.0-rc.1 and later. Each section names what changes, what to do, and how to tell it is done. The [stability policy](../reference/stability.md) applies from 1.0.0 on; 0.12 receives security fixes until 1.0.0 is released.
 
-Do the steps in this order: compile artifacts with the new compiler, then upgrade the control plane, then the data planes. A 1.0 data plane refuses a 0.12 artifact, and a 0.12 data plane cannot load a 1.0 one.
+Do the steps in this order: compile artifacts with the new compiler, then upgrade the data planes, each started on a 1.0 artifact, then the control plane, and deploy from the control plane once it runs 1.0. A 1.0 data plane refuses a 0.12 artifact and a 0.12 data plane cannot load a 1.0 one; a 1.0 data plane registers with a 0.12 control plane, while a 1.0 control plane refuses a 0.12 data plane's connection.
 
 ## Before you start
 
@@ -46,6 +46,7 @@ An artifact compiled without a manifest, with `barbacane_compiler::compile` from
 - More of a spec is enforced. Parameter values are checked as the type their schema names, so a `type: integer` parameter accepts `10` where every value answered 400. Arrays and objects are read in the parameter's `style` and `explode` (`?tag=a&tag=b`, `?ids=1,2`, `?filter[year]=2026`), and a parameter described by `content: application/json` is parsed as JSON. A path parameter keeps `+` as `+` where it was read as a space. `in: cookie` parameters, `application/x-www-form-urlencoded` and `multipart/form-data` bodies are validated, so a client that sent a form or cookie the spec does not allow is answered 400. Compilation warns with `E1073` of a body schema still not applied.
 - A client's `x-request-id` is kept only when it is at most 128 bytes of visible ASCII, and a `traceparent` yields the trace id only when well-formed; otherwise the gateway generates ids. Clients that sent longer ids see generated ones in `x-request-id`.
 - Only a request shaped as a WebSocket handshake (a `GET` with `Upgrade: websocket`, `Connection: upgrade` and `Sec-WebSocket-Key`) skips body handling. Any other request carrying an `Upgrade` header has its body read, validated and inspected like every request.
+- A request over `--max-headers` or `--max-header-size` is answered `431` (`urn:barbacane:error:header-fields-too-large`), on HTTP/1.1 and HTTP/2 alike, where it was `400`.
 - The request body must arrive within `--keepalive-timeout` seconds (60 by default), the deadline its headers already had; a body still incomplete at the deadline is answered `408` and the connection closed.
 - `http-upstream`, `ws-upstream`, `lambda` and `fire-and-forget` send `X-Forwarded-For` and `X-Real-IP` set to the client the gateway resolved, and drop the client's own `X-Forwarded-For`, `X-Real-IP` and `Forwarded`. A backend behind a load balancer that wrote the chain sees the load balancer's address unless it is listed in `--trusted-proxies`.
 - An IPv4 client of a dual-stack listener is reported as its IPv4 address (`10.0.0.1`, not `::ffff:10.0.0.1`) to plugins, the WAF and logs. In `ip-restriction`, a rule like `::/0` no longer covers IPv4 clients; write `0.0.0.0/0`, and write `10.0.0.0/8` for what was `::ffff:10.0.0.0/104`.
@@ -53,12 +54,12 @@ An artifact compiled without a manifest, with `barbacane_compiler::compile` from
 ### Shutdown and reload
 
 - After `SIGTERM` the gateway accepts no new connection while requests in flight finish, and both health endpoints answer `503` `{"status":"draining"}` meanwhile. A probe that treated a 503 during shutdown as a failure should treat it as "going away".
-- In connected mode, the artifact the control plane deployed is kept as `current.bca` next to the `--artifact` file, and a restart loads it in place of `--artifact`. Nothing to do; if the data plane's artifact directory is read-only, deployments fail as they did before, and the start-up log says which file was loaded.
+- In connected mode, the artifact the control plane deployed is kept as `current.bca` in the artifact directory (`--artifact-dir`, `BARBACANE_ARTIFACT_DIR`, `/var/lib/barbacane` in the image, else the directory of `--artifact`), and a restart loads it in place of `--artifact`. The directory must be writable by the data plane's user (uid 65532 in the image): mount a volume there, or deployments are not kept. The start-up log says which file was loaded.
 - A hot reload is observed by the next request on every connection. Clients with keep-alive connections no longer need to reconnect to see a deployment.
 
 ### Connecting to the control plane
 
-- A data plane presents its API key on the WebSocket upgrade, and the control plane refuses an upgrade without a valid one. Upgrade the data planes before the control plane: a 1.0 data plane also registers with an older control plane.
+- A data plane presents its API key on the WebSocket upgrade, and the control plane refuses an upgrade without a valid one, which is why the data planes are upgraded first: a 1.0 data plane also registers with an older control plane.
 - The data plane reads its API key from `BARBACANE_CONTROL_API_KEY` (or `--api-key`). `BARBACANE_API_KEY` is not read.
 - A `ws://` link to a control plane on a host other than loopback is refused at start, since the link carries the API key: use `wss://` behind TLS, or pass `--allow-plaintext-control-plane` on a network you trust.
 - The data plane downloads deployed artifacts with its own API key. Nothing to configure; a 0.12 data plane could not download them at all.
@@ -78,6 +79,8 @@ An operation's middleware entry matches the global one by plugin name, without t
 `x-barbacane-middlewares` must be a list, and each entry an object setting only `name`, `config` and `enabled`. A `null` value, a misspelled key (`confg`) or a wrong type fails compilation with `E1011`; such entries were ignored.
 
 ### Schemas the gateway cannot build are errors
+
+A request schema may reach 1024 properties, counted through its `$ref`s; one that reaches more fails compilation with `E1052`.
 
 No schema makes the compiler, the data plane or the control plane fetch a URL or read a file. A request schema the gateway cannot build (another `$schema` dialect, a reference outside the spec, an invalid `pattern`) fails compilation with `E1059` where it was accepted and failed at runtime. Keywords beside a `$ref` apply in OpenAPI 3.1 and later, as JSON Schema 2020-12 defines.
 
@@ -141,6 +144,7 @@ Rebuild every plugin against `barbacane-plugin-sdk` 1.0 and check these.
 - `ldap-auth` refuses a user in none of the `required_groups` with `urn:barbacane:error:authorization-failed` (see [Observability](#observability)).
 - `kafka` refuses a broker named by an IPv6 address while the plugin egress guard is on (`BARBACANE_ALLOW_INTERNAL_EGRESS` unset): name the broker by a host name.
 - `ip-restriction` and `rate-limit` no longer take `trusted_proxies`; a configuration that sets it fails compilation with `E1023`. Remove the key and list the proxies on the data plane with `--trusted-proxies` (`BARBACANE_TRUSTED_PROXIES`), which accepts CIDR ranges and applies to every plugin, the WAF and the audit records ([client address](../reference/cli.md#client-address)).
+- `redirect`'s `prefix` matches whole path segments: a rule whose prefix ends inside a segment (`/api/v` meant to match `/api/v1` and `/api/v2`) matches neither; write one rule per segment.
 - `s3` forwards a client's query parameters only when its `query_params` lists them, and drops the others. A route whose clients send `versionId`, `response-content-type` or another S3 query parameter lists it. A bucket taken from a path parameter must follow S3's naming rules, and a key with a `.` or `..` segment answers `400`.
 
 ## Control plane
@@ -158,6 +162,7 @@ Rebuild every plugin against `barbacane-plugin-sdk` 1.0 and check these.
 - The OpenAPI document describes every operation and is valid OpenAPI 3.1: a nullable field's type is `[T, 'null']` in place of `nullable: true`. Regenerate clients from `/openapi`.
 - Every protected operation documents its `401`.
 - `GET /projects/{id}/operations` answers 404 for a project that does not exist.
+- A project plugin is the registry version a project's specs may use, with its `limits`: `project-plugins add` and `update` no longer take `config` or `priority`, and a request that sends them is refused with `400`. Put the configuration in the specs.
 - A plugin registration refuses a name outside lower-case letters, digits and `-`, a version that is not semantic, or a file that is not a WebAssembly module. An API key refuses an unknown scope or an expiry in the past.
 - `GET /specs/{id}/content` answers `application/json` for a JSON spec.
 - The `application/vnd.barbacane.v1+json` content type, which only bodyless responses carried, is gone.
@@ -187,7 +192,7 @@ One type per meaning. Update dashboards and alerts that match the old types:
 | `urn:barbacane:error:forbidden` from `ldap-auth` | `urn:barbacane:error:authorization-failed` |
 | `urn:barbacane:error:circuit-open` from `http-upstream` | `urn:barbacane:error:upstream-unavailable` |
 
-A request whose body did not arrive in time answers `urn:barbacane:error:request-timeout` (408), a new type.
+A request whose body did not arrive in time answers `urn:barbacane:error:request-timeout` (408), and one with too many or too large headers `urn:barbacane:error:header-fields-too-large` (431): new types.
 
 ### Metrics
 

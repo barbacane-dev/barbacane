@@ -64,7 +64,7 @@ pub struct MyMiddleware {
 }
 
 impl MyMiddleware {
-    pub fn on_request(&mut self, req: Request) -> Action {
+    pub fn on_request(&mut self, req: Request) -> Action<Request> {
         // Add a header to the request
         let mut req = req;
         req.headers.insert(
@@ -294,13 +294,15 @@ The error enums (`http::HttpError`, `ldap::LdapError`, `jwt::JwtDecodeError`) ar
 ### Action (Middleware only)
 
 ```rust
-pub enum Action {
-    /// Continue to next middleware/dispatcher with (possibly modified) request
-    Continue(Request),
-    /// Short-circuit the chain and return this response immediately
+pub enum Action<T> {
+    /// Pass the (possibly modified) request to the next middleware.
+    Continue(T),
+    /// Stop the chain and return this response immediately.
     ShortCircuit(Response),
 }
 ```
+
+A middleware's `on_request` returns `Action<Request>`.
 
 ## Host Functions
 
