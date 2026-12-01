@@ -2135,7 +2135,7 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
             ))
         })?;
 
-    // host_span_start - start a child span (stub - returns span ID)
+    // host_span_start - open a child span of the request's span; returns its id
     // Full implementation requires passing span context through RequestContext
     linker
         .func_wrap(

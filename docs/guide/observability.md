@@ -30,8 +30,12 @@ Human-readable format for local development:
 barbacane serve --artifact api.bca --log-format pretty --log-level debug
 ```
 
+Each event spans several lines: the message and fields, where it was logged, and the request's span:
+
 ```
-2024-01-15T10:30:00Z INFO  barbacane > request completed method=GET path=/users status=200 duration_ms=12
+  2026-12-01T13:55:28.942935Z  INFO barbacane::access: request completed, method: GET, path: /health, status: 200, duration_ms: 3
+    at crates/barbacane/src/main.rs:1529
+    in barbacane::request with otel.name: GET, otel.kind: "server", request_id: d766d316-d6e8-4c9c-9737-4442bd1dda01, trace_id: "abaf79321f6ba268038834234bb2f9da"
 ```
 
 ### Log Levels
@@ -189,7 +193,7 @@ A request that matches no route keeps the method alone as its name. The dispatch
 
 | Span | Attributes |
 |------|------------|
-| server | `http.request.method`, `url.path`, `http.route`, `http.response.status_code`, `network.protocol.version`, `client.address`, `barbacane.request_id`, `barbacane.operation_id`; an error status for a `5xx` answer |
+| server | `http.request.method`, `url.path`, `http.route`, `http.response.status_code`, `network.protocol.version`, `client.address`, `barbacane.request_id`, `barbacane.operation_id`, `barbacane.api` (the spec's file name without its extension); the log fields `request_id`, `trace_id` and, once a pool endpoint was used, `upstream_endpoint`; an error status for a `5xx` answer |
 | middleware | `barbacane.middleware`, `barbacane.middleware.short_circuit` when it answered the request; an error status when it failed |
 | dispatch | `barbacane.dispatcher`; an error status when the dispatcher failed |
 | plugin | what the plugin sets with `host_span_set_attribute` |

@@ -29,11 +29,12 @@ If the collector is unreachable, telemetry is silently dropped. Request processi
 ### 3.1 CLI flags
 
 ```
---otlp-endpoint <URL>       OTel Collector endpoint (default: http://localhost:4317)
---otlp-protocol <PROTO>     "grpc" | "http" (default: grpc)
---otlp-headers <K=V,...>    Additional headers for OTLP export (e.g. auth tokens)
+--otlp-endpoint <URL>       OTel Collector endpoint; without one, no span is exported
+--otlp-protocol <PROTO>     "grpc" | "http/protobuf" (default: grpc)
 --trace-sampling <RATE>     Global trace sampling rate 0.0-1.0 (default: 1.0)
 ```
+
+`OTEL_EXPORTER_OTLP_HEADERS` (`key1=value1,key2=value2`) carries a collector's credentials.
 
 ---
 
@@ -41,72 +42,11 @@ If the collector is unreachable, telemetry is silently dropped. Request processi
 
 All metrics use the `barbacane_` prefix. Labels never contain unbounded cardinality values (no full URLs, no request bodies).
 
-### 4.1 Request metrics
+### 4.1 Gateway metrics
 
-| Metric | Type | Labels | Description |
-|--------|------|--------|-------------|
-| `barbacane_requests_total` | Counter | `method`, `path_template`, `status`, `api` | Total requests processed |
-| `barbacane_request_duration_seconds` | Histogram | `method`, `path_template`, `status`, `api` | End-to-end request duration |
-| `barbacane_request_size_bytes` | Histogram | `method`, `path_template`, `api` | Request body size |
-| `barbacane_response_size_bytes` | Histogram | `method`, `path_template`, `api` | Response body size |
+The metrics, with their types and label names, are listed in the observability guide ([docs/guide/observability.md](../docs/guide/observability.md#available-metrics)), which a test ties to the registry. `path` is the route template, not the request path, which bounds cardinality.
 
-`path_template` uses the OpenAPI path with parameters (e.g. `/users/{id}`), not the actual path (`/users/123`). This bounds cardinality.
-
-`api` is the `info.title` from the OpenAPI spec.
-
-### 4.2 Connection metrics
-
-| Metric | Type | Labels | Description |
-|--------|------|--------|-------------|
-| `barbacane_active_connections` | Gauge | — | Current open client connections |
-| `barbacane_connections_total` | Counter | `protocol` | Total connections accepted (`h1`, `h2`) |
-
-### 4.3 Validation metrics
-
-| Metric | Type | Labels | Description |
-|--------|------|--------|-------------|
-| `barbacane_validation_failures_total` | Counter | `method`, `path_template`, `reason` | Validation rejection count |
-
-`reason` values: `invalid_path_param`, `invalid_query_param`, `missing_required_param`, `invalid_body`, `invalid_content_type`, `missing_required_header`.
-
-### 4.4 Middleware metrics
-
-| Metric | Type | Labels | Description |
-|--------|------|--------|-------------|
-| `barbacane_middleware_duration_seconds` | Histogram | `middleware`, `phase` | Middleware execution time |
-| `barbacane_middleware_short_circuits_total` | Counter | `middleware`, `status` | Middleware short-circuit count |
-
-`phase`: `request` or `response`.
-
-### 4.5 Dispatch metrics
-
-| Metric | Type | Labels | Description |
-|--------|------|--------|-------------|
-| `barbacane_dispatch_duration_seconds` | Histogram | `dispatcher`, `upstream` | Dispatch call duration |
-| `barbacane_dispatch_errors_total` | Counter | `dispatcher`, `upstream`, `reason` | Dispatch failures |
-
-`reason` values: `timeout`, `connection_refused`, `circuit_open`, `plugin_error`.
-
-`upstream` is the host portion of the upstream URL (e.g. `user-service:3000`), not the full URL.
-
-### 4.6 WASM metrics
-
-| Metric | Type | Labels | Description |
-|--------|------|--------|-------------|
-| `barbacane_wasm_execution_duration_seconds` | Histogram | `plugin`, `function` | WASM call duration |
-| `barbacane_wasm_traps_total` | Counter | `plugin`, `function`, `reason` | WASM traps (panics, timeouts, OOM) |
-| `barbacane_wasm_instances_active` | Gauge | `plugin` | Active WASM instances in pool |
-
-`function`: `init`, `on_request`, `on_response`, `dispatch`.
-`reason`: `panic`, `timeout`, `oom`.
-
-### 4.7 Deprecation metrics
-
-| Metric | Type | Labels | Description |
-|--------|------|--------|-------------|
-| `barbacane_deprecated_route_requests_total` | Counter | `method`, `path_template`, `api` | Requests to deprecated operations |
-
-### 4.8 Plugin-emitted metrics
+### 4.2 Plugin-emitted metrics
 
 Plugins emit custom metrics via host functions (SPEC-003 section 4.8). These are auto-prefixed:
 
@@ -116,18 +56,18 @@ barbacane_plugin_<plugin_name>_<metric_name>
 
 Example: plugin `jwt-auth` emits `tokens_validated` → `barbacane_plugin_jwt_auth_tokens_validated`.
 
-### 4.9 Histogram buckets
+### 4.3 Histogram buckets
 
-All duration histograms use these bucket boundaries (seconds):
+Duration histograms use these bucket boundaries (seconds), except `barbacane_waf_duration_seconds`, whose buckets run from 50 µs to 10 ms:
 
 ```
 [0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0]
 ```
 
-All size histograms use these bucket boundaries (bytes):
+Size histograms use these bucket boundaries (bytes):
 
 ```
-[64, 256, 1024, 4096, 16384, 65536, 262144, 1048576, 4194304]
+[100, 1000, 10000, 100000, 1000000, 10000000]
 ```
 
 ---
