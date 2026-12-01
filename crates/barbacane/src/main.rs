@@ -638,7 +638,8 @@ enum Commands {
         spec: Vec<String>,
 
         /// Log level (error, warn, info, debug, trace).
-        #[arg(long, default_value = "info")]
+        #[arg(long, default_value = "info", ignore_case = true,
+              value_parser = ["error", "warn", "info", "debug", "trace"])]
         log_level: String,
 
         /// Admin API listen address. Set to "off" to disable.
@@ -650,7 +651,7 @@ enum Commands {
         debounce_ms: u64,
 
         /// Log format (json or pretty).
-        #[arg(long, default_value = "pretty")]
+        #[arg(long, default_value = "pretty", ignore_case = true, value_parser = ["json", "pretty"])]
         log_format: String,
 
         /// Maximum request body size in bytes (default: 1048576 = 1MB).
@@ -692,11 +693,12 @@ enum Commands {
         dev: bool,
 
         /// Log level (error, warn, info, debug, trace).
-        #[arg(long, default_value = "info")]
+        #[arg(long, default_value = "info", ignore_case = true,
+              value_parser = ["error", "warn", "info", "debug", "trace"])]
         log_level: String,
 
         /// Log format (json or pretty).
-        #[arg(long, default_value = "json")]
+        #[arg(long, default_value = "json", ignore_case = true, value_parser = ["json", "pretty"])]
         log_format: String,
 
         /// OTLP collector to export spans to (e.g., http://localhost:4317 for
@@ -7546,5 +7548,28 @@ mod help_tests {
         let mut shown = Vec::new();
         credentials_shown(&command, "barbacane", &mut shown);
         assert!(shown.is_empty(), "{shown:?}");
+    }
+}
+
+#[cfg(test)]
+mod log_flag_tests {
+    use clap::Parser;
+
+    /// `--log-format` and `--log-level` take the values the CLI reference
+    /// lists, in any case; another value is a usage error, not a silent
+    /// fallback or a filter that silences the gateway.
+    #[test]
+    fn the_log_flags_take_only_their_listed_values() {
+        let parse = |flag: &str, value: &str| {
+            super::Cli::try_parse_from(["barbacane", "serve", "--artifact", "a.bca", flag, value])
+        };
+        for value in ["json", "pretty", "JSON"] {
+            assert!(parse("--log-format", value).is_ok(), "{value}");
+        }
+        for value in ["error", "warn", "info", "debug", "trace", "DEBUG"] {
+            assert!(parse("--log-level", value).is_ok(), "{value}");
+        }
+        assert!(parse("--log-format", "xml").is_err());
+        assert!(parse("--log-level", "verbose").is_err());
     }
 }
