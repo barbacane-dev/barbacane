@@ -428,6 +428,8 @@ Tags:
 
 ### Docker Compose Example
 
+The data plane starts from the project's deployment, so create the project, its data-plane API key and a first deployment (`PROJECT_ID`, `DATA_PLANE_API_KEY`) before its first `up`. It waits for the control plane to be healthy, and restarts when it exits, as it does when the control plane cannot be reached at start.
+
 ```yaml
 services:
   postgres:
@@ -448,6 +450,12 @@ services:
       - ./signing.pk8:/run/secrets/signing.pk8:ro
     ports:
       - "9090:9090"  # API
+    healthcheck:
+      # The image has no shell: `barbacane-control health` calls GET /health.
+      test: ["CMD", "/usr/local/bin/barbacane-control", "health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     depends_on:
       - postgres
 
@@ -467,8 +475,10 @@ services:
       - artifacts:/var/lib/barbacane
     ports:
       - "8080:8080"
+    restart: on-failure
     depends_on:
-      - control-plane
+      control-plane:
+        condition: service_healthy
 
 volumes:
   pgdata:

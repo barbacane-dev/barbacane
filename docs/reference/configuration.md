@@ -24,6 +24,7 @@ without it.
 | `BARBACANE_CLIENT_IP_HEADER` | Data plane | `x-forwarded-for` | The header trusted proxies report the client in, as `barbacane serve --client-ip-header` sets it: `x-forwarded-for` or `forwarded`. |
 | `BARBACANE_CONTROL_API_KEY` | Data plane | _unset_ | The API key a data plane presents to the control plane (`barbacane serve --api-key`), created with the project's data plane API keys. Required with `--control-plane`. |
 | `BARBACANE_CONTROL_PLANE_CA` | Data plane | _unset (public CAs)_ | PEM file of the CAs the control plane's certificate is checked against, for the WebSocket and the artifact downloads (`barbacane serve --control-plane-ca`). When set, only these CAs are trusted for the control plane. |
+| `BARBACANE_ARTIFACT_DIR` | Data plane | _unset (the directory of `--artifact`)_; `/var/lib/barbacane` in the image | Where a connected data plane keeps the deployed artifact (`current.bca`) and its id (`current.id`), as `barbacane serve --artifact-dir` sets it. Must be writable by the user the data plane runs as. Connected mode without `--artifact` needs it. |
 | `BARBACANE_CONTROL_URL` | CLI | `http://localhost:9090` | Base URL of the control-plane API for `barbacane control` (`--url`). |
 
 ## Secure defaults
