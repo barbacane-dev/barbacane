@@ -762,7 +762,7 @@ fn detect_format(
 ) -> Result<(SpecFormat, String), ParseError> {
     if let Some(version) = root.get("openapi").and_then(|v| v.as_str()) {
         if !version.starts_with("3.") {
-            return Err(ParseError::SchemaError(format!(
+            return Err(ParseError::UnsupportedVersion(format!(
                 "unsupported OpenAPI version: {} (only 3.x supported)",
                 version
             )));
@@ -770,7 +770,7 @@ fn detect_format(
         Ok((SpecFormat::OpenApi, version.to_string()))
     } else if let Some(version) = root.get("asyncapi").and_then(|v| v.as_str()) {
         if !version.starts_with("3.") {
-            return Err(ParseError::SchemaError(format!(
+            return Err(ParseError::UnsupportedVersion(format!(
                 "unsupported AsyncAPI version: {} (only 3.x supported)",
                 version
             )));
@@ -2474,6 +2474,20 @@ paths: {}
         assert!(matches!(result, Err(ParseError::UnknownFormat)));
     }
 
+    /// A version other than 3.x is not a spec the gateway reads (E1001).
+    #[test]
+    fn an_unsupported_version_is_e1001() {
+        for root in [
+            "openapi: \"2.0\"",
+            "openapi: \"4.0.0\"",
+            "asyncapi: \"2.6.0\"",
+        ] {
+            let yaml = format!("{root}\ninfo: {{ title: T, version: \"1\" }}\npaths: {{}}\n");
+            let err = parse_spec(&yaml).expect_err(root).to_string();
+            assert!(err.starts_with("E1001"), "{root}: {err}");
+        }
+    }
+
     #[test]
     fn parse_multiple_methods() {
         let yaml = r#"
@@ -3122,7 +3136,7 @@ info:
 channels: {}
 "#;
         let result = parse_spec(yaml);
-        assert!(matches!(result, Err(ParseError::SchemaError(_))));
+        assert!(matches!(result, Err(ParseError::UnsupportedVersion(_))));
     }
 
     // ==================== OpenAPI 3.2 Tests ====================

@@ -3863,7 +3863,8 @@ fn run_validate(specs: &[String], output_format: &str) -> ExitCode {
             }
             Err(e) => {
                 let (code, message) = match &e {
-                    barbacane_compiler::ParseError::UnknownFormat => {
+                    barbacane_compiler::ParseError::UnknownFormat
+                    | barbacane_compiler::ParseError::UnsupportedVersion(_) => {
                         ("E1001".to_string(), e.to_string())
                     }
                     barbacane_compiler::ParseError::ParseError(_) => {
