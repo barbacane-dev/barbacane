@@ -2105,3 +2105,40 @@ async fn nats_publishes_the_request_body_to_the_subject() {
     assert_eq!(subject, "events.users");
     assert_eq!(payload, body.as_bytes());
 }
+
+/// A middleware's own answer (a 401) goes through the on_response of the
+/// middlewares before it, with its body for those that read bodies, and
+/// their time is recorded, as for a dispatched response.
+#[tokio::test]
+async fn a_short_circuit_goes_through_the_earlier_middlewares_responses() {
+    let gateway = TestGateway::from_spec(&fixture("short-circuit.yaml"))
+        .await
+        .expect("failed to start gateway");
+
+    let granted = gateway.get("/guarded").await.unwrap();
+    assert_eq!(granted.status(), 401);
+    assert_eq!(
+        granted
+            .headers()
+            .get("x-transformed")
+            .map(|v| v.to_str().unwrap()),
+        Some("yes")
+    );
+    let body: serde_json::Value = granted.json().await.unwrap();
+    assert_eq!(body["transformed"], "yes", "{body}");
+    assert!(body["status"] == 401 || body["title"].is_string(), "{body}");
+
+    let metrics = gateway
+        .admin_get("/metrics")
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        metrics.contains(
+            r#"barbacane_middleware_duration_seconds_count{middleware="response-transformer",phase="response"}"#
+        ),
+        "{metrics}"
+    );
+}

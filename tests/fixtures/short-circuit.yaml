@@ -1,0 +1,48 @@
+openapi: "3.1.0"
+info:
+  title: Short-circuit Test API
+  version: "1.0.0"
+  description: >-
+    A middleware that answers a request itself (here, apikey-auth refusing a
+    request without a key) has its response go through the on_response of the
+    middlewares before it, as a dispatched response does.
+
+paths:
+  /guarded:
+    get:
+      operationId: getGuarded
+      x-barbacane-middlewares:
+        - name: response-transformer
+          config:
+            headers:
+              add:
+                x-transformed: "yes"
+            body:
+              add:
+                /transformed: "yes"
+        - name: apikey-auth
+          config:
+            key_location: header
+            header_name: X-API-Key
+            keys:
+              - key: test-key-123
+                id: key-001
+                name: Test Key
+      security:
+        - ApiKeyAuth: []
+      x-barbacane-dispatch:
+        name: mock
+        config:
+          status: 200
+          body: '{"message": "granted"}'
+          content_type: application/json
+      responses:
+        "200":
+          description: Success
+
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key

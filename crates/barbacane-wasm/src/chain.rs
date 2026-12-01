@@ -13,8 +13,9 @@ use crate::instance::{PluginInstance, RequestContext};
 use crate::trap::{TrapContext, TrapResult};
 
 /// Callback for recording middleware metrics.
-/// Parameters: middleware_name, phase ("request" or "response"), duration_secs, short_circuit
-pub type MetricsCallback<'a> = Option<&'a dyn Fn(&str, &str, f64, bool)>;
+/// Parameters: middleware_name, phase ("request" or "response"), duration_secs,
+/// short_circuit, failed (the call trapped or its output was unreadable).
+pub type MetricsCallback<'a> = Option<&'a dyn Fn(&str, &str, f64, bool, bool)>;
 
 /// The result of executing on_request on a single middleware.
 #[derive(Debug)]
@@ -175,6 +176,7 @@ pub fn execute_on_request_with_metrics(
                                 "request",
                                 start.elapsed().as_secs_f64(),
                                 false,
+                                false,
                             );
                         }
                         current_request = new_request;
@@ -189,6 +191,7 @@ pub fn execute_on_request_with_metrics(
                                 "request",
                                 start.elapsed().as_secs_f64(),
                                 true,
+                                false,
                             );
                         }
                         // Get context modifications before short-circuit
@@ -207,6 +210,7 @@ pub fn execute_on_request_with_metrics(
                                 "request",
                                 start.elapsed().as_secs_f64(),
                                 false,
+                                true,
                             );
                         }
                         return ChainResult::Error {
@@ -224,6 +228,7 @@ pub fn execute_on_request_with_metrics(
                         "request",
                         start.elapsed().as_secs_f64(),
                         false,
+                        true,
                     );
                 }
                 return ChainResult::Error {
@@ -289,6 +294,7 @@ pub fn execute_on_response_with_metrics(
                         "response",
                         start.elapsed().as_secs_f64(),
                         false,
+                        false,
                     );
                 }
                 let output = instance.take_output();
@@ -304,6 +310,7 @@ pub fn execute_on_response_with_metrics(
                         "response",
                         start.elapsed().as_secs_f64(),
                         false,
+                        true,
                     );
                 }
                 return Err(OnResponseError {
@@ -381,6 +388,45 @@ pub fn parse_middleware_output(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A middleware whose on_response traps is recorded as failed, so its
+    /// span says so.
+    #[test]
+    fn a_failing_on_response_is_recorded_as_failed() {
+        let engine = crate::WasmEngine::new().expect("engine");
+        let wat = r#"(module
+          (memory (export "memory") 1)
+          (func (export "alloc") (param i32) (result i32) (i32.const 1024))
+          (func (export "init") (param i32 i32) (result i32) (i32.const 0))
+          (func (export "on_request") (param i32 i32) (result i32) (i32.const 0))
+          (func (export "on_response") (param i32 i32) (result i32) unreachable))"#;
+        let module = engine
+            .compile(
+                &wat::parse_str(wat).expect("valid WAT"),
+                "failing".into(),
+                "0.1.0".into(),
+                false,
+            )
+            .expect("compile");
+        let mut instances =
+            vec![PluginInstance::new(&module, crate::PluginLimits::default()).expect("instance")];
+        let seen = std::cell::RefCell::new(Vec::new());
+        let record = |name: &str, phase: &str, _: f64, _: bool, failed: bool| {
+            seen.borrow_mut()
+                .push((name.to_string(), phase.to_string(), failed));
+        };
+        let result = execute_on_response_with_metrics(
+            &mut instances,
+            b"{}",
+            RequestContext::default(),
+            Some(&record),
+        );
+        assert!(result.is_err());
+        assert_eq!(
+            *seen.borrow(),
+            [("failing".to_string(), "response".to_string(), true)]
+        );
+    }
     use serde_json::json;
 
     #[test]
@@ -536,44 +582,6 @@ mod tests {
             }
             OnRequestResult::Continue(_) => panic!("expected ShortCircuit"),
         }
-    }
-
-    #[test]
-    fn metrics_callback_type_accepts_closure() {
-        use std::cell::RefCell;
-        use std::rc::Rc;
-
-        // Verify the callback type works with a recording closure
-        let invocations = Rc::new(RefCell::new(Vec::new()));
-        let invocations_clone = invocations.clone();
-
-        let callback = move |name: &str, phase: &str, duration: f64, short_circuit: bool| {
-            invocations_clone.borrow_mut().push((
-                name.to_string(),
-                phase.to_string(),
-                duration,
-                short_circuit,
-            ));
-        };
-
-        // Verify the callback can be used as MetricsCallback
-        let metrics_callback: MetricsCallback<'_> = Some(&callback);
-        assert!(metrics_callback.is_some());
-
-        // Invoke the callback
-        if let Some(cb) = metrics_callback {
-            cb("test-middleware", "request", 0.001, false);
-            cb("test-middleware", "response", 0.002, true);
-        }
-
-        // Verify invocations were recorded
-        let recorded = invocations.borrow();
-        assert_eq!(recorded.len(), 2);
-        assert_eq!(recorded[0].0, "test-middleware");
-        assert_eq!(recorded[0].1, "request");
-        assert!(!recorded[0].3); // not short-circuit
-        assert_eq!(recorded[1].1, "response");
-        assert!(recorded[1].3); // short-circuit
     }
 
     #[test]

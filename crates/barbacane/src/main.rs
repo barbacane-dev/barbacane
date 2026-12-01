@@ -2398,35 +2398,36 @@ impl Gateway {
                                 true,
                                 false,
                             );
-                            // Always collect short-circuit response body from side-channel.
-                            // body_access only controls whether the plugin *receives* the
-                            // request body — any middleware can set a response body on
-                            // short-circuit (e.g. error responses with JSON problem details).
+                            // The short-circuit's body comes from the side channel,
+                            // whatever the middleware's body access: that flag only
+                            // says whether it receives the request body.
                             let sc_body = instance.take_output_body().unwrap_or(None);
                             let final_context = instance.get_context();
-                            let final_response = match barbacane_wasm::execute_on_response_partial(
-                                &mut instances,
+                            let mut answer = match serde_json::from_slice::<barbacane_wasm::Response>(
                                 &response,
-                                index,
-                                final_context,
                             ) {
-                                Ok(r) => r,
-                                Err(e) => return Err(self.dev_error_response(e)),
-                            };
-                            return match serde_json::from_slice::<barbacane_wasm::Response>(
-                                &final_response,
-                            ) {
-                                Ok(mut plugin_response) => {
-                                    plugin_response.body = sc_body;
-                                    Err(Self::build_response_from_plugin(&plugin_response))
-                                }
+                                Ok(answer) => answer,
                                 Err(e) => {
                                     tracing::error!(error = %e, "failed to parse middleware response");
-                                    Err(self.dev_error_response(format_args!(
+                                    return Err(self.dev_error_response(format_args!(
                                         "failed to parse middleware response: {}",
                                         e
-                                    )))
+                                    )));
                                 }
+                            };
+                            answer.body = sc_body;
+                            // The answer goes through the on_response of the
+                            // middlewares before this one, as a dispatched response
+                            // does: with its body for those that read bodies, timed
+                            // and traced.
+                            instances.truncate(index);
+                            return match self.execute_middleware_on_response(
+                                instances,
+                                answer,
+                                final_context,
+                            ) {
+                                Ok(answer) => Err(Self::build_response_from_plugin(&answer)),
+                                Err(error_response) => Err(error_response),
                             };
                         }
                         Err(e) => {
@@ -2793,9 +2794,10 @@ impl Gateway {
                                 let mut instances = middleware_instances;
                                 let resp_json =
                                     serde_json::to_vec(&plugin_resp).unwrap_or_default();
-                                let cb = |name: &str, phase: &str, dur: f64, sc: bool| {
-                                    observe_middleware(&metrics, name, phase, dur, sc, false);
-                                };
+                                let cb =
+                                    |name: &str, phase: &str, dur: f64, sc: bool, failed: bool| {
+                                        observe_middleware(&metrics, name, phase, dur, sc, failed);
+                                    };
                                 if let Err(e) = barbacane_wasm::execute_on_response_with_metrics(
                                     &mut instances,
                                     &resp_json,
