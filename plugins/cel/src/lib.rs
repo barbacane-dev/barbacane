@@ -6,7 +6,7 @@
 
 use barbacane_plugin_sdk::context;
 use barbacane_plugin_sdk::prelude::*;
-use cel_interpreter as cel;
+
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -161,7 +161,7 @@ impl CelPolicy {
     }
 
     /// Build a CEL evaluation context from the request.
-    fn build_context(&self, req: &Request) -> cel::Context<'_> {
+    fn build_context(&self, req: &Request) -> cel::Context<'_, '_> {
         let mut context = cel::Context::default();
 
         let mut request_map: HashMap<String, cel::Value> = HashMap::new();
@@ -378,6 +378,8 @@ fn value_type_name(value: &cel::Value) -> &'static str {
         cel::Value::Float(_) => "float",
         cel::Value::String(_) => "string",
         cel::Value::Bytes(_) => "bytes",
+        cel::Value::Opaque(_) => "opaque",
+        cel::Value::Struct(_) => "struct",
         cel::Value::Bool(_) => "bool",
         cel::Value::Null => "null",
     }
@@ -661,6 +663,39 @@ mod tests {
         match config.on_request(req) {
             Action::Continue(_) => panic!("expected deny"),
             Action::ShortCircuit(resp) => assert_eq!(resp.status, 403),
+        }
+    }
+
+    /// CEL as specified: `in` takes a list or a map, and `&&`, `||` and `!`
+    /// take booleans. Each of these would admit a request under a substring
+    /// `in` or truthy operands; here each is an evaluation error, which the
+    /// policy refuses.
+    #[test]
+    fn claims_of_the_wrong_type_never_admit_a_request() {
+        for (expression, claims) in [
+            (
+                "'admin' in request.claims.roles",
+                r#"{"roles":"superadmin"}"#,
+            ),
+            (
+                "'orders:write' in request.claims.scope",
+                r#"{"scope":"orders:write-own"}"#,
+            ),
+            (
+                "request.claims.email_verified && true",
+                r#"{"email_verified":"false"}"#,
+            ),
+            ("!request.claims.blocked", r#"{"blocked":""}"#),
+            ("request.claims.admin || false", r#"{"admin":"no"}"#),
+        ] {
+            let mut config = create_config(expression);
+            let mut req = create_request();
+            req.headers
+                .insert("x-auth-claims".to_string(), claims.to_string());
+            match config.on_request(req) {
+                Action::Continue(_) => panic!("{expression} admitted {claims}"),
+                Action::ShortCircuit(resp) => assert_ne!(resp.status, 200, "{expression}"),
+            }
         }
     }
 
@@ -1263,11 +1298,24 @@ mod tests {
             "object": {"nested": "value"}
         });
 
-        let cel_val = json_to_cel(json);
-        // Should produce a map — just verify it doesn't panic
-        match cel_val {
-            cel::Value::Map(_) => {}
-            other => panic!("expected map, got {:?}", other),
+        // Each claim reads as its CEL type: the expressions hold only if it does.
+        let mut context = cel::Context::default();
+        context.add_variable_from_value("c", json_to_cel(json));
+        for expression in [
+            "c.string == 'hello'",
+            "c.int == 42",
+            "c.float == 1.5",
+            "c.bool == true",
+            "c['null'] == null",
+            "c.array == [1, 2, 3]",
+            "c.object.nested == 'value'",
+        ] {
+            let program = cel::Program::compile(expression).expect("compiles");
+            assert_eq!(
+                program.execute(&context).expect("evaluates"),
+                cel::Value::Bool(true),
+                "{expression}"
+            );
         }
     }
 
