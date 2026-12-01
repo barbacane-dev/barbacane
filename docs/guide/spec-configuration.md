@@ -458,7 +458,7 @@ A parameter with a `schema`, as AsyncAPI 2 writes it, is validated against that 
 
 Message payloads are validated against the schema before dispatch. Invalid messages receive a 400 response with validation details.
 
-A `send` operation's body is valid when it matches one of the operation's messages (the channel's messages when the operation names none) of its content type. A payload written as a Multi Format Schema Object is applied when its `schemaFormat` is JSON Schema, AsyncAPI or OpenAPI; a payload in another format (Avro, RAML, Protobuf) is not applied, and compilation warns with `E1073`.
+A `send` operation's body is valid when it matches one of the operation's messages (the channel's messages when the operation names none) of its content type. A message's content type is its `contentType`, else the document's `defaultContentType`, else `application/json`. A payload written as a Multi Format Schema Object is applied when its `schemaFormat` is JSON Schema, AsyncAPI or OpenAPI; a payload in another format (Avro, RAML, Protobuf) is not applied, and compilation warns with `E1073`.
 
 ### HTTP Method Mapping
 
@@ -584,7 +584,7 @@ Errors you might see (the [CLI reference](../reference/cli.md#error-codes) lists
 |------------|---------|
 | E1010 | Routing conflict: two operations the router files as one route, in one spec or several. Paths compare by their non-empty segments, under their servers' base paths (`/users/` is `/users`), and an AsyncAPI `send` is a `POST`, a `receive` a `GET` |
 | E1020 | Missing `x-barbacane-dispatch` on operation (`validate` warns, `compile` refuses) |
-| E1031 | Plaintext `http://` or `ws://` upstream URL (use HTTPS or WSS, or `--allow-plaintext` at compile time) |
+| E1031 | Plaintext `http://` or `ws://` URL a dispatcher or middleware calls (use HTTPS or WSS, or `--allow-plaintext` at compile time) |
 | E1054 | Invalid path template (unbalanced braces, empty param name, `/` in a param name, duplicate param, `{param+}` not last segment, multiple wildcards, more than one parameter in a segment), or a path parameter the template does not name |
 
 ### Request values
@@ -606,8 +606,9 @@ Errors you might see (the [CLI reference](../reference/cli.md#error-codes) lists
 - Path parameter values are percent-decoded and keep `+` as `+`; in a query, `+` is a space.
 - A parameter the gateway cannot read fails compilation (`E1004`): one without `name` or `in`, an `in` other than `path`, `query`, `header`, `cookie` and `querystring`, a `style` its location does not take, both `schema` and `content`, a `content` that names more or fewer than one media type, or a `querystring` parameter with `schema`.
 - A request body is checked when its content type is JSON (`application/json`, or a `+json` type), `application/x-www-form-urlencoded` or `multipart/form-data`. A form body is checked as the object its fields make, each field read as the type its property names; a field sent twice is an array, which only an `array` property accepts. A schema for another content type (XML, plain text) is not applied, and compilation warns with `E1073`.
+- A request's content type is matched to the operation's `content` keys by media type, whatever their parameters and case: `application/json; charset=utf-8` and `Application/JSON` both match `application/json`. The exact key wins, then a range (`text/*`), then `*/*`; a content type none of them covers answers `400`.
 - In an OpenAPI 3.0 spec, `nullable: true` admits `null` in a schema that names a `type`, as OpenAPI 3.0.3 defines it: a schema without `type` is unchanged, and an `enum` that does not list `null` still refuses it. OpenAPI 3.1 and later spell it `type: [string, "null"]`.
-- A property marked `readOnly: true` is not required of a request, even when its schema lists it in `required`: OpenAPI applies that requirement to responses. A request that sends the property is checked against its schema.
+- A property marked `readOnly: true` is not required of a request, even when its schema lists it in `required`: OpenAPI applies that requirement to responses. This holds in a composition too: with `allOf: [{$ref: Pet}, {required: [id, name]}]`, a read-only `id` of `Pet` is not required. A request that sends the property is checked against its schema.
 - A request schema may nest 32 levels deep (`E1051`) and hold 1024 properties (`E1052`), counting the definitions it references.
 
 ### References

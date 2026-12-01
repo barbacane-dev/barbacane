@@ -141,9 +141,9 @@ async fn max_header_size_applies_to_http2() {
     }
 }
 
-/// The status of `GET {path}`, and the problem's text.
-async fn get(gateway: &TestGateway, path: &str) -> (u16, String) {
-    let resp = http1()
+/// The status of `GET {path}` sent by `client`, and the problem's text.
+async fn get(client: &reqwest::Client, gateway: &TestGateway, path: &str) -> (u16, String) {
+    let resp = client
         .get(format!("{}{path}", gateway.base_url()))
         .send()
         .await
@@ -157,16 +157,23 @@ async fn a_uri_longer_than_the_limit_answers_400() {
         TestGateway::from_spec_with_args(&fixture("minimal.yaml"), &["--max-uri-length", "64"])
             .await
             .expect("failed to start gateway");
+    // The limit counts the path and query, on HTTP/2 as on HTTP/1.1.
     let within = format!("/health?{}", "a".repeat(64 - "/health?".len()));
-    assert_eq!(get(&gateway, &within).await.0, 200);
-    let (status, problem) = get(&gateway, &format!("{within}b")).await;
-    assert_eq!(status, 400, "{problem}");
-    assert!(problem.contains("URI too long"), "{problem}");
+    for (name, client) in [("HTTP/1.1", http1()), ("HTTP/2", http2())] {
+        assert_eq!(get(&client, &gateway, &within).await.0, 200, "{name}");
+        let (status, problem) = get(&client, &gateway, &format!("{within}b")).await;
+        assert_eq!(status, 400, "{name}: {problem}");
+        assert!(problem.contains("URI too long"), "{name}: {problem}");
+    }
 
     let gateway = TestGateway::from_spec(&fixture("minimal.yaml"))
         .await
         .expect("failed to start gateway");
     let within = format!("/health?{}", "a".repeat(8192 - "/health?".len()));
-    assert_eq!(get(&gateway, &within).await.0, 200, "8192 is the default");
-    assert_eq!(get(&gateway, &format!("{within}b")).await.0, 400);
+    assert_eq!(
+        get(&http1(), &gateway, &within).await.0,
+        200,
+        "8192 is the default"
+    );
+    assert_eq!(get(&http1(), &gateway, &format!("{within}b")).await.0, 400);
 }

@@ -1554,7 +1554,13 @@ impl Gateway {
         request_id: String,
         trace_id: String,
     ) -> Result<Response<AnyBody>, Infallible> {
-        let uri_string = req.uri().to_string();
+        // The request target as an origin-form `path?query`: an HTTP/2 URI
+        // also carries scheme and authority, which the URI limit and the WAF
+        // do not count.
+        let uri_string = req.uri().path_and_query().map_or_else(
+            || req.uri().path().to_string(),
+            |pq| pq.as_str().to_string(),
+        );
         let path = req.uri().path().to_string();
         let query_string = req.uri().query().map(|s| s.to_string());
         let method = req.method().clone();
@@ -3044,16 +3050,17 @@ impl Gateway {
             return Response::builder()
                 .status(StatusCode::NO_CONTENT)
                 .header("access-control-allow-origin", "*")
-                .header("access-control-allow-methods", "GET, OPTIONS")
+                .header("access-control-allow-methods", "GET, HEAD, OPTIONS")
                 .header("access-control-allow-headers", "content-type, accept")
                 .header("access-control-max-age", "86400")
                 .body(Full::new(Bytes::new()))
                 .expect("valid response");
         }
 
-        if method != Method::GET {
+        // HEAD is answered like GET; the server sends no body.
+        if method != Method::GET && method != Method::HEAD {
             return self.method_not_allowed_response(
-                vec!["GET".to_string()],
+                vec!["GET".to_string(), "HEAD".to_string()],
                 method.as_str(),
                 path,
             );
@@ -3856,7 +3863,8 @@ fn run_validate(specs: &[String], output_format: &str) -> ExitCode {
             }
             Err(e) => {
                 let (code, message) = match &e {
-                    barbacane_compiler::ParseError::UnknownFormat => {
+                    barbacane_compiler::ParseError::UnknownFormat
+                    | barbacane_compiler::ParseError::UnsupportedVersion(_) => {
                         ("E1001".to_string(), e.to_string())
                     }
                     barbacane_compiler::ParseError::ParseError(_) => {

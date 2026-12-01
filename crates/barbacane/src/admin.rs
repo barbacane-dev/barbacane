@@ -152,7 +152,8 @@ fn handle_request(
     let path = req.uri().path();
     let method = req.method();
 
-    if method != Method::GET {
+    // HEAD is answered like GET; the server sends no body.
+    if method != Method::GET && method != Method::HEAD {
         return Ok(json_response(
             StatusCode::METHOD_NOT_ALLOWED,
             r#"{"error":"method not allowed"}"#,

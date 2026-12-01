@@ -8,7 +8,7 @@ Barbacane reserves the `/__barbacane/*` path prefix for gateway introspection an
 GET /__barbacane/health
 ```
 
-Returns the gateway health status.
+Returns the gateway health status. `HEAD` is answered like `GET`, without the body, here and on the admin API's endpoints.
 
 ### Response
 

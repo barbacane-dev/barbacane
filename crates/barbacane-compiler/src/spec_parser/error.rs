@@ -7,6 +7,10 @@ pub enum ParseError {
     #[error("E1001: not a valid OpenAPI 3.x or AsyncAPI 3.x spec")]
     UnknownFormat,
 
+    /// E1001: An OpenAPI or AsyncAPI version other than 3.x.
+    #[error("E1001: {0}")]
+    UnsupportedVersion(String),
+
     /// E1002: YAML/JSON parse error.
     #[error("E1002: parse error: {0}")]
     ParseError(String),

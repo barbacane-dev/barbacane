@@ -508,6 +508,7 @@ mod tests {
             operations: vec![],
             global_middlewares: vec![],
             extensions: BTreeMap::new(),
+            unknown_extensions: Vec::new(),
             security_schemes: BTreeMap::new(),
             security: None,
         }

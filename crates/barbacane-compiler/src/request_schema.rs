@@ -27,40 +27,81 @@ pub fn request_validator(
 /// Remove from each `required` list the properties its schema marks
 /// `readOnly: true`, on the property or on the definition its `$ref` names.
 /// OpenAPI applies such a requirement to responses only: the server assigns
-/// the value, and a request need not carry it.
+/// the value, and a request need not carry it. A property declared by an
+/// `allOf` member counts for the composition and for each of its members.
 fn drop_read_only_requirements(schema: &mut Value) {
-    let defs = schema.get("$defs").and_then(Value::as_object);
+    let defs = schema
+        .get("$defs")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
     let mut read_only: HashSet<String> = HashSet::new();
-    if let Some(defs) = defs {
-        // A definition that only refers to a read-only one is read-only too.
-        loop {
-            let before = read_only.len();
-            for (name, body) in defs {
-                if is_read_only(body, &read_only) {
-                    read_only.insert(name.clone());
-                }
+    // A definition that only refers to a read-only one is read-only too.
+    loop {
+        let before = read_only.len();
+        for (name, body) in &defs {
+            if is_read_only(body, &read_only) {
+                read_only.insert(name.clone());
             }
-            if read_only.len() == before {
-                break;
-            }
+        }
+        if read_only.len() == before {
+            break;
         }
     }
     visit_schemas(schema, &mut |obj| {
-        let Some(Value::Object(properties)) = obj.get("properties") else {
-            return;
-        };
-        let dropped: HashSet<String> = properties
-            .iter()
-            .filter(|(_, property)| is_read_only(property, &read_only))
-            .map(|(name, _)| name.clone())
-            .collect();
+        let mut dropped = HashSet::new();
+        read_only_properties(obj, &defs, &read_only, &mut dropped, &mut HashSet::new());
         if dropped.is_empty() {
             return;
         }
-        if let Some(Value::Array(required)) = obj.get_mut("required") {
-            required.retain(|name| name.as_str().is_none_or(|n| !dropped.contains(n)));
+        let retain = |schema: &mut serde_json::Map<String, Value>| {
+            if let Some(Value::Array(required)) = schema.get_mut("required") {
+                required.retain(|name| name.as_str().is_none_or(|n| !dropped.contains(n)));
+            }
+        };
+        retain(obj);
+        if let Some(Value::Array(members)) = obj.get_mut("allOf") {
+            for member in members.iter_mut().filter_map(Value::as_object_mut) {
+                retain(member);
+            }
         }
     });
+}
+
+/// Add to `out` the names of the properties `schema` declares read-only: its
+/// own, those of its `allOf` members, and those of the definitions its `$ref`s
+/// name. `seen` holds the definitions already followed.
+fn read_only_properties(
+    schema: &serde_json::Map<String, Value>,
+    defs: &serde_json::Map<String, Value>,
+    read_only: &HashSet<String>,
+    out: &mut HashSet<String>,
+    seen: &mut HashSet<String>,
+) {
+    if let Some(Value::Object(properties)) = schema.get("properties") {
+        for (name, property) in properties {
+            if is_read_only(property, read_only) {
+                out.insert(name.clone());
+            }
+        }
+    }
+    if let Some(name) = schema
+        .get("$ref")
+        .and_then(Value::as_str)
+        .and_then(|r| r.strip_prefix("#/$defs/"))
+        .map(|name| name.replace("~1", "/").replace("~0", "~"))
+    {
+        if let Some(def) = defs.get(&name).and_then(Value::as_object) {
+            if seen.insert(name) {
+                read_only_properties(def, defs, read_only, out, seen);
+            }
+        }
+    }
+    if let Some(Value::Array(members)) = schema.get("allOf") {
+        for member in members.iter().filter_map(Value::as_object) {
+            read_only_properties(member, defs, read_only, out, seen);
+        }
+    }
 }
 
 /// Whether `schema` is marked `readOnly: true`, or is a `$ref` to one of the
@@ -185,6 +226,36 @@ mod tests {
             "a read-only value a client sends is not refused"
         );
         assert!(!validator.is_valid(&json!({"id": "one", "name": "Rex"})));
+    }
+
+    /// A composition requires a property one of its members declares
+    /// read-only, from another member or from the composition itself.
+    #[test]
+    fn a_read_only_property_of_an_all_of_member_is_not_required() {
+        let pool = json!({
+            "Base": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "integer", "readOnly": true},
+                    "name": {"type": "string"}
+                }
+            }
+        });
+        for schema in [
+            json!({"allOf": [{"$ref": "#/$defs/Base"}, {"required": ["id", "name"]}]}),
+            json!({"allOf": [{"$ref": "#/$defs/Base"}], "required": ["id", "name"]}),
+            json!({"allOf": [
+                {"allOf": [{"$ref": "#/$defs/Base"}]},
+                {"type": "object", "required": ["id", "name"]}
+            ]}),
+        ] {
+            let validator = request_validator(&schema, Some(&pool)).expect("builds");
+            assert!(validator.is_valid(&json!({"name": "Rex"})), "{schema}");
+            assert!(
+                !validator.is_valid(&json!({})),
+                "name is still required: {schema}"
+            );
+        }
     }
 
     /// `required` inside instance data is not a schema keyword.

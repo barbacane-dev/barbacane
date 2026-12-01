@@ -484,7 +484,7 @@ impl OperationValidator {
                             })
                         })
                         .transpose()?;
-                    content.insert(media_type.clone(), schema);
+                    content.entry(base_media_type(media_type)).or_insert(schema);
                 }
                 Some(CompiledRequestBody {
                     required: rb.required,
@@ -659,14 +659,17 @@ impl OperationValidator {
 
         // Check content type
         let ct = content_type.unwrap_or("application/octet-stream");
-        let base_ct = ct.split(';').next().unwrap_or(ct).trim();
+        let base_ct = base_media_type(ct);
+        let base_ct = base_ct.as_str();
 
-        // Find matching content type (with wildcard support)
-        let schema = if let Some(schema) = body_spec.content.get(base_ct) {
-            schema
-        } else if let Some(schema) = body_spec.content.get("*/*") {
-            schema
-        } else {
+        // The most specific key wins: the exact type, its range, then `*/*`.
+        let range = base_ct.split_once('/').map(|(kind, _)| format!("{kind}/*"));
+        let Some(schema) = body_spec
+            .content
+            .get(base_ct)
+            .or_else(|| range.as_ref().and_then(|r| body_spec.content.get(r)))
+            .or_else(|| body_spec.content.get("*/*"))
+        else {
             return Err(vec![ValidationError2::UnsupportedContentType(
                 base_ct.to_string(),
             )]);
@@ -730,6 +733,17 @@ impl OperationValidator {
         self.validate_body(content_type, body)?;
         Ok(())
     }
+}
+
+/// The lower-case media type of a content type or a `content` key, without
+/// its parameters: `Application/JSON; charset=utf-8` is `application/json`.
+fn base_media_type(content_type: &str) -> String {
+    content_type
+        .split(';')
+        .next()
+        .unwrap_or(content_type)
+        .trim()
+        .to_ascii_lowercase()
 }
 
 /// Whether `path`, once percent-decoded, holds a `.` or `..` segment between
@@ -930,6 +944,62 @@ mod tests {
         // Present body
         let result = validator.validate_body(Some("application/json"), b"{}");
         assert!(result.is_ok());
+    }
+
+    /// A media-type key matches whatever its parameters and case, and a range
+    /// key (`text/*`) matches the types it covers, the exact key first.
+    #[test]
+    fn a_body_media_type_key_matches_by_its_base_type_and_range() {
+        use barbacane_compiler::ContentSchema;
+        use std::collections::BTreeMap;
+
+        let object = serde_json::json!({"type": "object", "required": ["name"]});
+        let mut content = BTreeMap::new();
+        content.insert(
+            "Application/JSON; charset=utf-8".to_string(),
+            ContentSchema {
+                schema: Some(object),
+            },
+        );
+        content.insert("text/*".to_string(), ContentSchema { schema: None });
+        content.insert(
+            "text/csv".to_string(),
+            ContentSchema {
+                schema: Some(serde_json::json!({"type": "string"})),
+            },
+        );
+        let request_body = RequestBody {
+            required: true,
+            content,
+        };
+        let validator = OperationValidator::new(&[], Some(&request_body)).unwrap();
+
+        for ct in [
+            "application/json",
+            "application/json; charset=utf-8",
+            "APPLICATION/Json",
+        ] {
+            assert!(
+                validator
+                    .validate_body(Some(ct), br#"{"name":"a"}"#)
+                    .is_ok(),
+                "{ct}"
+            );
+            let errors = validator.validate_body(Some(ct), b"{}").unwrap_err();
+            assert!(
+                matches!(errors.as_slice(), [ValidationError2::InvalidBody(_)]),
+                "{ct} is checked against its schema"
+            );
+        }
+        assert!(validator.validate_body(Some("text/plain"), b"hi").is_ok());
+        assert!(validator.validate_body(Some("text/csv"), b"a,b").is_ok());
+        let errors = validator
+            .validate_body(Some("image/png"), b"x")
+            .unwrap_err();
+        assert!(matches!(
+            errors.as_slice(),
+            [ValidationError2::UnsupportedContentType(_)]
+        ));
     }
 
     #[test]

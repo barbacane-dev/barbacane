@@ -11,6 +11,7 @@ use tar::Builder;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::spec_parser::parser::KNOWN_EXTENSIONS;
 use crate::spec_parser::{
     parse_spec_file, ApiSpec, DispatchConfig, Message, MiddlewareConfig, Parameter, RequestBody,
     ResponseContent, SpecFormat,
@@ -137,18 +138,6 @@ pub const WAF_DATA_PREFIX: &str = "waf/data/";
 
 /// Compiler version (from Cargo.toml).
 pub const COMPILER_VERSION: &str = env!("CARGO_PKG_VERSION");
-
-/// Known x-barbacane-* extensions (structural spec extensions).
-/// Extensions not in this list will trigger E1015 warning.
-///
-/// Note: Middleware functionality (rate-limit, cache, auth, etc.) is configured
-/// via `x-barbacane-middlewares` with the plugin name, not as separate extensions.
-/// Backend connections are configured in the `http-upstream` dispatcher config.
-const KNOWN_EXTENSIONS: &[&str] = &[
-    "x-barbacane-dispatch",    // Operation level - dispatcher config (required)
-    "x-barbacane-middlewares", // Root or operation level - middleware chain
-    "x-barbacane-waf",         // Root level - WAF rule set and policy
-];
 
 /// Result of compilation including the manifest and any warnings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1114,7 +1103,7 @@ fn compile_inner(
                 plugin_validators.insert(*name, validator);
             }
             Err(e) => warnings.push(CompileWarning {
-                code: "E1071".to_string(),
+                code: "E1075".to_string(),
                 message: format!(
                     "plugin '{name}' publishes a config schema the validator cannot build, so \
                      its configuration is not checked: {e}"
@@ -1194,6 +1183,13 @@ fn compile_inner(
                     location: Some(spec_file.to_string()),
                 });
             }
+        }
+        for (key, place) in &spec.unknown_extensions {
+            warnings.push(CompileWarning {
+                code: "E1015".to_string(),
+                message: format!("unknown extension: {key}"),
+                location: Some(format!("{place} in '{spec_file}'")),
+            });
         }
 
         for op in &spec.operations {
@@ -1278,18 +1274,23 @@ fn compile_inner(
                 ))
             })?;
 
-            // Check for plaintext HTTP and WebSocket upstream URLs (E1031)
+            let mut middlewares = resolve_middlewares(&spec.global_middlewares, &op.middlewares);
+
+            // Plaintext HTTP and WebSocket URLs the dispatcher or a middleware
+            // calls (E1031)
             if !options.allow_plaintext {
-                let urls = extract_upstream_urls(&dispatch.config);
-                if let Some(url) = urls.iter().find(|u| is_plaintext_url(u)) {
-                    return Err(CompileError::PlaintextUpstream(format!(
-                        "{} {} in '{}' - upstream URL: {}",
-                        op.method, op.path, spec_file, url
-                    )));
+                let configs = std::iter::once(&dispatch.config)
+                    .chain(middlewares.iter().map(|mw| &mw.config));
+                for config in configs {
+                    let urls = extract_upstream_urls(config);
+                    if let Some(url) = urls.iter().find(|u| is_plaintext_url(u)) {
+                        return Err(CompileError::PlaintextUpstream(format!(
+                            "{} {} in '{}' - upstream URL: {}",
+                            op.method, op.path, spec_file, url
+                        )));
+                    }
                 }
             }
-
-            let mut middlewares = resolve_middlewares(&spec.global_middlewares, &op.middlewares);
 
             // Validate middleware names (E1011)
             for (idx, mw) in middlewares.iter().enumerate() {
@@ -2211,13 +2212,25 @@ fn is_plaintext_url(url: &str) -> bool {
     url.starts_with("http://") || url.starts_with("ws://")
 }
 
-/// The upstream URLs a dispatch config names: `url`, `upstream` when it is a
-/// URL rather than a name, and the `url` of every entry of `endpoints`.
+/// The config fields that name a URL the gateway calls: dispatcher upstreams,
+/// `s3`'s and `http-log`'s `endpoint`, `opa-authz`'s `opa_url`, `oidc-auth`'s
+/// `issuer_url` and `oauth2-auth`'s `introspection_endpoint`.
+const URL_FIELDS: &[&str] = &[
+    "url",
+    "endpoint",
+    "opa_url",
+    "issuer_url",
+    "introspection_endpoint",
+];
+
+/// The URLs a plugin config names: the [`URL_FIELDS`], `upstream` when it is
+/// a URL rather than a name, and the `url` of every entry of `endpoints`.
 fn extract_upstream_urls(config: &serde_json::Value) -> Vec<String> {
-    let mut urls = Vec::new();
-    if let Some(url) = config.get("url").and_then(|v| v.as_str()) {
-        urls.push(url.to_string());
-    }
+    let mut urls: Vec<String> = URL_FIELDS
+        .iter()
+        .filter_map(|field| config.get(*field).and_then(|v| v.as_str()))
+        .map(str::to_string)
+        .collect();
     if let Some(upstream) = config.get("upstream").and_then(|v| v.as_str()) {
         if upstream.starts_with("http://") || upstream.starts_with("https://") {
             urls.push(upstream.to_string());
@@ -3797,6 +3810,7 @@ mod tests {
                 operations: vec![],
                 global_middlewares: vec![],
                 extensions: BTreeMap::new(),
+                unknown_extensions: Vec::new(),
                 security_schemes: schemes
                     .iter()
                     .map(|(n, s)| ((*n).to_string(), s.clone()))
@@ -5011,6 +5025,146 @@ paths:
             }
             other => panic!("expected E1031, got {other:?}"),
         }
+    }
+
+    /// E1031 applies to every URL the gateway calls: `s3`'s `endpoint`, and
+    /// the URLs of middlewares (`opa_url`, `issuer_url`, `endpoint`,
+    /// `introspection_endpoint`).
+    #[test]
+    fn compile_rejects_plaintext_urls_of_every_plugin() {
+        let cases = [
+            (
+                "x-barbacane-dispatch: { name: s3, config: { region: us-east-1, endpoint: 'http://minio:9000' } }",
+                "http://minio:9000",
+            ),
+            (
+                "x-barbacane-middlewares: [{ name: opa-authz, config: { opa_url: 'http://opa:8181/v1/data/authz/allow' } }]",
+                "http://opa:8181",
+            ),
+            (
+                "x-barbacane-middlewares: [{ name: oidc-auth, config: { issuer_url: 'http://idp/realm' } }]",
+                "http://idp/realm",
+            ),
+            (
+                "x-barbacane-middlewares: [{ name: http-log, config: { endpoint: 'http://logs:9000' } }]",
+                "http://logs:9000",
+            ),
+            (
+                "x-barbacane-middlewares: [{ name: oauth2-auth, config: { introspection_endpoint: 'http://idp/introspect' } }]",
+                "http://idp/introspect",
+            ),
+        ];
+        for (extension, url) in cases {
+            let temp = TempDir::new().unwrap();
+            let dispatch = if extension.starts_with("x-barbacane-dispatch") {
+                String::new()
+            } else {
+                "      x-barbacane-dispatch: { name: mock, config: {} }\n".to_string()
+            };
+            let spec_content = format!(
+                "openapi: \"3.1.0\"\ninfo: {{ title: Test API, version: \"1.0.0\" }}\npaths:\n  /x:\n    get:\n      {extension}\n{dispatch}"
+            );
+            let spec_path = create_test_spec(temp.path(), "test.yaml", &spec_content);
+            let output_path = temp.path().join("artifact.bca");
+            match compile(
+                &[spec_path.as_path()],
+                &[],
+                &output_path,
+                &CompileOptions::default(),
+            ) {
+                Err(CompileError::PlaintextUpstream(message)) => {
+                    assert!(message.contains(url), "{message}")
+                }
+                other => panic!("{url}: expected E1031, got {other:?}"),
+            }
+        }
+    }
+
+    /// An unknown `x-barbacane-*` key is reported (E1015) wherever it is: at
+    /// the root, on an operation, on a path item.
+    #[test]
+    fn compile_warns_of_unknown_extensions_everywhere() {
+        let temp = TempDir::new().unwrap();
+        let spec_content = r#"
+openapi: "3.1.0"
+info: { title: Test API, version: "1.0.0" }
+x-barbacane-midlewares: []
+paths:
+  /x:
+    x-barbacane-middleware: []
+    get:
+      x-barbacane-dispatcher: { name: mock }
+      x-barbacane-dispatch: { name: mock, config: {} }
+"#;
+        let spec_path = create_test_spec(temp.path(), "test.yaml", spec_content);
+        let output_path = temp.path().join("artifact.bca");
+        let result = compile(
+            &[spec_path.as_path()],
+            &[],
+            &output_path,
+            &CompileOptions::default(),
+        )
+        .expect("compiles");
+        let mut reported: Vec<(String, String)> = result
+            .warnings
+            .iter()
+            .filter(|w| w.code == "E1015")
+            .map(|w| (w.message.clone(), w.location.clone().unwrap_or_default()))
+            .collect();
+        reported.sort();
+        assert_eq!(
+            reported,
+            [
+                (
+                    "unknown extension: x-barbacane-dispatcher".to_string(),
+                    "GET /x in 'test.yaml'".to_string()
+                ),
+                (
+                    "unknown extension: x-barbacane-middleware".to_string(),
+                    "path /x in 'test.yaml'".to_string()
+                ),
+                (
+                    "unknown extension: x-barbacane-midlewares".to_string(),
+                    "test.yaml".to_string()
+                ),
+            ]
+        );
+    }
+
+    /// A config schema the validator cannot build is reported with its own
+    /// code (E1075), not as a bundle without its manifest (E1071).
+    #[test]
+    fn compile_warns_of_a_config_schema_it_cannot_build() {
+        let temp = TempDir::new().unwrap();
+        let spec_path = create_test_spec(
+            temp.path(),
+            "test.yaml",
+            "openapi: \"3.1.0\"\ninfo: { title: T, version: \"1\" }\npaths:\n  /x:\n    get:\n      x-barbacane-dispatch: { name: mock }\n",
+        );
+        let mock = PluginBundle {
+            name: "mock".to_string(),
+            version: "1.0.0".to_string(),
+            plugin_type: "dispatcher".to_string(),
+            category: Some("dispatcher".to_string()),
+            implements: vec![],
+            wasm_bytes: crate::abi::test_module("dispatcher"),
+            body_access: false,
+            host_functions: vec![],
+            limits: DeclaredLimits::default(),
+            secret_fields: vec![],
+            config_schema: Some(serde_json::json!({"type": 12})),
+        };
+        let warnings = compile(
+            &[spec_path.as_path()],
+            &[mock],
+            &temp.path().join("artifact.bca"),
+            &CompileOptions::default(),
+        )
+        .expect("a warning, not a refusal")
+        .warnings;
+        let codes: Vec<&str> = warnings.iter().map(|w| w.code.as_str()).collect();
+        assert_eq!(codes, ["E1075"], "{warnings:?}");
+        assert!(warnings[0].message.contains("plugin 'mock'"));
     }
 
     /// A body schema the gateway does not apply is reported (E1073).
@@ -7056,6 +7210,7 @@ mod waf_tests {
             extensions: [("x-barbacane-waf".to_string(), value)]
                 .into_iter()
                 .collect(),
+            unknown_extensions: Vec::new(),
             security_schemes: BTreeMap::new(),
             security: None,
         };

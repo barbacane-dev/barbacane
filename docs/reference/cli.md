@@ -135,7 +135,7 @@ barbacane dev [OPTIONS]
 | `--max-body-size` | No | `1048576` | Maximum request body size in bytes |
 | `--max-headers` | No | `100` | Maximum number of request headers. See [Request Limits](#request-limits) |
 | `--max-header-size` | No | `8192` | Maximum size of a single header (name and value) in bytes |
-| `--max-uri-length` | No | `8192` | Maximum URI length in bytes |
+| `--max-uri-length` | No | `8192` | Maximum length in bytes of the request's path and query, on every protocol |
 
 Dev mode is always enabled (verbose errors, plaintext HTTP upstreams allowed).
 
@@ -253,13 +253,13 @@ plugins and builds an artifact.
 | E1012 | Extension | Middleware entry sets `enabled: false` and a `config` |
 | E1013 | Extension | Operation middleware entry sets `enabled: false` but matches no global entry |
 | E1014 | Extension | Global middleware entry sets `enabled: false` |
-| E1015 | Extension | Unknown `x-barbacane-*` extension (warning) |
+| E1015 | Extension | Unknown `x-barbacane-*` extension, at the document root, on a path item, an operation, a server, a webhook, or an AsyncAPI channel or message (warning) |
 | E1016 | Plugin | A plugin imports a deprecated host function; it still loads until the release named in the [plugin guide](../contributing/plugins.md#deprecated-host-functions) (warning) |
-| E1017 | Extension | A known extension is set where it has no effect: `x-barbacane-dispatch` outside an operation, `x-barbacane-middlewares` on a path item, `x-barbacane-waf` outside the document root |
+| E1017 | Extension | A known extension is set where it has no effect: `x-barbacane-dispatch` outside an operation, `x-barbacane-middlewares` outside the document root and the operations, `x-barbacane-waf` outside the document root. Servers, webhooks (which are not served), and AsyncAPI channels and messages take none |
 | E1018 | Extension | An operation's `x-sunset` or `x-deprecation` is not an HTTP-date, an RFC 3339 date-time or a date, or its sunset is earlier than its deprecation |
 | E1020 | Extension | Operation missing `x-barbacane-dispatch` |
 | E1023 | Plugin | A plugin's configuration does not satisfy the JSON Schema the plugin publishes for it |
-| E1031 | Extension | Plaintext `http://` or `ws://` upstream URL not allowed (use `--allow-plaintext` to override) |
+| E1031 | Extension | Plaintext `http://` or `ws://` URL a dispatcher or middleware calls (`url`, `endpoints[].url`, `endpoint`, `opa_url`, `issuer_url`, `introspection_endpoint`) not allowed (use `--allow-plaintext` to override) |
 | E1032 | Security | An operation runs an authentication middleware that reads none of the schemes its `security` requirement names |
 | E1033 | Security | An operation requires a credential and runs no authentication middleware (warning) |
 | E1040 | Manifest | Plugin used in spec but not declared in `barbacane.yaml` |
@@ -282,6 +282,7 @@ plugins and builds an artifact.
 | E1072 | Security | A security scheme and an authentication plugin's configuration name different credential headers (warning) |
 | E1073 | Schema | A request body schema the gateway does not apply: one for a content type other than JSON and form bodies, or an AsyncAPI message payload in a format other than JSON Schema (warning) |
 | E1074 | Security | An operation's `security` requirement names scopes for a scheme an authentication middleware in its chain reads, and no middleware lists them in `required_scopes`, so a token without them is admitted (warning) |
+| E1075 | Manifest | A plugin publishes a config schema the validator cannot build, so its configuration is not checked (warning) |
 | E1080 | WAF | `x-barbacane-waf` cannot be enforced: no `ruleset`, a rule set that is missing or unreadable, a rule it cannot run, or a key or value it does not read |
 | W1080 | WAF | A rule of the WAF rule set is skipped, as `unsupported_rules` allows (warning) |
 
@@ -325,7 +326,7 @@ no artifact, so it reports only the codes that need neither.
 | E1012 | Extension | Middleware entry sets `enabled: false` and a `config` |
 | E1013 | Extension | Operation middleware entry sets `enabled: false` but matches no global entry |
 | E1014 | Extension | Global middleware entry sets `enabled: false` |
-| E1017 | Extension | A known extension is set where it has no effect: `x-barbacane-dispatch` outside an operation, `x-barbacane-middlewares` on a path item, `x-barbacane-waf` outside the document root |
+| E1017 | Extension | A known extension is set where it has no effect: `x-barbacane-dispatch` outside an operation, `x-barbacane-middlewares` outside the document root and the operations, `x-barbacane-waf` outside the document root. Servers, webhooks (which are not served), and AsyncAPI channels and messages take none |
 | E1018 | Extension | An operation's `x-sunset` or `x-deprecation` is not an HTTP-date, an RFC 3339 date-time or a date, or its sunset is earlier than its deprecation |
 | E1010 | Extension | Routing conflict: two operations the router files as one route |
 | E1020 | Extension | Operation missing `x-barbacane-dispatch` (a warning here; `compile` refuses it) |
@@ -644,7 +645,7 @@ The examples below assume the key is set.
 | `--max-body-size` | No | `1048576` | Maximum request body size in bytes (1MB) |
 | `--max-headers` | No | `100` | Maximum number of request headers. See [Request Limits](#request-limits) |
 | `--max-header-size` | No | `8192` | Maximum size of a single header (name and value) in bytes (8KB) |
-| `--max-uri-length` | No | `8192` | Maximum URI length in bytes (8KB) |
+| `--max-uri-length` | No | `8192` | Maximum length in bytes of the request's path and query, on every protocol (8KB) |
 | `--allow-plaintext-upstream` | No | `false` | Allow `http://` and `ws://` upstream URLs (dev only) |
 | `--allow-unsigned` | No | `false` | Load artifacts no trusted key has signed, when `BARBACANE_TRUSTED_PUBKEY` is unset (development and testing only; every load logs a warning) |
 | `--tls-cert` | No | - | Path to TLS certificate file (PEM format) |

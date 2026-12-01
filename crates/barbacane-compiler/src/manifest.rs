@@ -1311,6 +1311,7 @@ plugins:
                     security: None,
                 },
             ],
+            unknown_extensions: Vec::new(),
             security_schemes: BTreeMap::new(),
             security: None,
         };
@@ -1363,6 +1364,7 @@ plugins:
                 responses: BTreeMap::new(),
                 security: None,
             }],
+            unknown_extensions: Vec::new(),
             security_schemes: BTreeMap::new(),
             security: None,
         };
@@ -1415,6 +1417,7 @@ plugins:
                 responses: BTreeMap::new(),
                 security: None,
             }],
+            unknown_extensions: Vec::new(),
             security_schemes: BTreeMap::new(),
             security: None,
         };
@@ -1470,6 +1473,7 @@ plugins:
                 responses: BTreeMap::new(),
                 security: None,
             }],
+            unknown_extensions: Vec::new(),
             security_schemes: BTreeMap::new(),
             security: None,
         }
