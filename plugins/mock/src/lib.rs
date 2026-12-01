@@ -49,12 +49,12 @@ impl MockDispatcher {
     /// for a JSON media type, as HTML text for any other. Unresolved
     /// placeholders are left as-is.
     pub fn dispatch(&mut self, req: Request) -> Response {
-        let mut headers: ResponseHeaders = self
-            .headers
-            .iter()
-            .map(|(name, value)| (name.clone(), vec![value.clone()]))
-            .collect();
-        headers.insert("content-type".to_string(), vec![self.content_type.clone()]);
+        // `content_type` first: a configured header of that name, in any
+        // case, replaces it.
+        let mut resp = Response::new(self.status).with_header("content-type", &self.content_type);
+        for (name, value) in &self.headers {
+            resp.set_header(name.as_str(), value.as_str());
+        }
 
         let body = if self.body.is_empty() {
             None
@@ -67,11 +67,8 @@ impl MockDispatcher {
             Some(interpolate(&self.body, &req, encode).into_bytes())
         };
 
-        {
-            let mut resp = Response::new(self.status).with_headers(headers);
-            resp.body = body;
-            resp
-        }
+        resp.body = body;
+        resp
     }
 }
 
@@ -182,6 +179,21 @@ mod tests {
         assert_eq!(plugin.body, "");
         assert!(plugin.headers.is_empty());
         assert_eq!(plugin.content_type, "application/json");
+    }
+
+    /// A configured header is one field, in lower case, whatever case its
+    /// name is written in; a configured `Content-Type` replaces
+    /// `content_type`.
+    #[test]
+    fn configured_headers_are_one_field_each_in_lower_case() {
+        let mut plugin: MockDispatcher = serde_json::from_value(serde_json::json!({
+            "headers": {"Content-Type": "text/plain", "Cache-Control": "no-cache"}
+        }))
+        .unwrap();
+        let resp = plugin.dispatch(test_request());
+        assert_eq!(resp.header_values("content-type"), ["text/plain"]);
+        assert_eq!(resp.header_values("cache-control"), ["no-cache"]);
+        assert!(resp.headers.keys().all(|k| *k == k.to_ascii_lowercase()));
     }
 
     #[test]

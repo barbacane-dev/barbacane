@@ -145,7 +145,7 @@ impl NatsDispatcher {
         if let Some(ref ack) = self.ack_response {
             if let Some(ref custom_headers) = ack.headers {
                 for (k, v) in custom_headers {
-                    headers.insert(k.clone(), vec![v.clone()]);
+                    headers.insert(k.to_ascii_lowercase(), vec![v.clone()]);
                 }
             }
         }
@@ -252,6 +252,25 @@ fn payload(body: Option<Vec<u8>>) -> (String, Option<Vec<u8>>) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// An acknowledgement header is one field, by lower-case name: a
+    /// configured `Content-Type` replaces the plugin's.
+    #[test]
+    fn ack_headers_are_one_field_each_in_lower_case() {
+        let dispatcher: NatsDispatcher = serde_json::from_value(json!({
+            "url": "nats://localhost:4222",
+            "subject": "test.subject",
+            "ack_response": {"headers": {"Content-Type": "text/plain", "X-Ack": "1"}}
+        }))
+        .unwrap();
+        let resp = dispatcher.accepted_response(&PublishResult {
+            success: true,
+            error: None,
+            topic: "test.subject".to_string(),
+        });
+        assert_eq!(resp.header_values("content-type"), ["text/plain"]);
+        assert_eq!(resp.header_values("x-ack"), ["1"]);
+    }
 
     fn create_test_config() -> NatsDispatcher {
         let config_json = json!({

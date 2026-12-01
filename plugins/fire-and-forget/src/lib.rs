@@ -125,7 +125,7 @@ impl FireAndForgetDispatcher {
             .response
             .headers
             .iter()
-            .map(|(name, value)| (name.clone(), vec![value.clone()]))
+            .map(|(name, value)| (name.to_ascii_lowercase(), vec![value.clone()]))
             .collect();
         headers.insert(
             "content-type".to_string(),
@@ -306,6 +306,20 @@ mod tests {
     }
 
     // ==================== dispatch behavior ====================
+
+    /// A configured response header is one field, by lower-case name;
+    /// `content_type` sets `content-type` over a configured one.
+    #[test]
+    fn configured_response_headers_are_one_field_each_in_lower_case() {
+        let plugin: FireAndForgetDispatcher = serde_json::from_value(serde_json::json!({
+            "url": "http://backend:3000/ingest",
+            "response": {"headers": {"Content-Type": "text/plain", "X-Accepted": "1"}}
+        }))
+        .unwrap();
+        let resp = plugin.build_response();
+        assert_eq!(resp.header_values("content-type"), ["application/json"]);
+        assert_eq!(resp.header_values("x-accepted"), ["1"]);
+    }
 
     #[test]
     fn dispatch_returns_configured_response() {
