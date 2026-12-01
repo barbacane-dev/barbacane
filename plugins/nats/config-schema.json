@@ -12,7 +12,7 @@
     },
     "subject": {
       "type": "string",
-      "description": "NATS subject to publish messages to (supports wildcards like 'events.>')"
+      "description": "NATS subject to publish messages to: dot-separated tokens, without the * and > wildcards, which subscriptions use"
     },
     "ack_response": {
       "type": "object",

@@ -124,7 +124,7 @@ These standard headers enable downstream middlewares (like [`acl`](authorization
 |--------|--------------------------|----------------------------------|
 | `basic-auth` | username | `roles` array |
 | `jwt-auth` | `sub` claim | configurable via `groups_claim` |
-| `oidc-auth` | `sub` claim | `scope` claim (space→comma) |
+| `oidc-auth` | `sub` claim | `groups_claim` when set, else `scope` claim (space→comma) |
 | `oauth2-auth` | `sub` claim (fallback: `username`) | `scope` claim (space→comma) |
 | `apikey-auth` | `id` field | `scopes` array |
 | `ldap-auth` | `user_attr` of the directory entry (default `uid`) | `memberOf` group names, or a group search |
