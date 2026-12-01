@@ -66,26 +66,37 @@ curl http://localhost:8081/metrics
 
 ### Available Metrics
 
-| Metric | Type | Description |
-|--------|------|-------------|
-| `barbacane_requests_total` | counter | Total requests by method, path, status, api (the spec of the matched operation) |
-| `barbacane_request_duration_seconds` | histogram | Request latency; for a streamed response, until its last byte is sent |
-| `barbacane_request_size_bytes` | histogram | Request body size |
-| `barbacane_response_size_bytes` | histogram | Response body size; for a streamed response, the bytes sent |
-| `barbacane_active_connections` | gauge | Current open connections |
-| `barbacane_connections_total` | counter | Total connections accepted |
-| `barbacane_validation_failures_total` | counter | Validation errors by reason |
-| `barbacane_middleware_duration_seconds` | histogram | Middleware execution time |
-| `barbacane_dispatch_duration_seconds` | histogram | Dispatcher execution time, by dispatcher |
-| `barbacane_dispatch_errors_total` | counter | Dispatches that failed (trap, fuel, deadline), by dispatcher |
-| `barbacane_wasm_execution_duration_seconds` | histogram | Time of each plugin call, by plugin and function (`init`, `on_request`, `on_response`, `dispatch`) |
-| `barbacane_wasm_traps_total` | counter | Plugin calls that trapped, ran out of fuel or passed their deadline |
-| `barbacane_deprecated_route_requests_total` | counter | Requests to deprecated operations, by method, path, api |
-| `barbacane_wasm_instances` | gauge | Plugin instances alive now |
-| `barbacane_wasm_instances_unpooled_total` | counter | Plugin instances allocated per request because the [instance pool](../reference/cli.md#plugin-instance-pool) was full |
-| `barbacane_upstream_endpoint_requests_total` | counter | Attempts sent to an `endpoints` pool member, by endpoint and outcome (`success`, `failure`) |
-| `barbacane_upstream_endpoint_retries_total` | counter | Attempts sent to an endpoint after another one failed, by endpoint |
-| `barbacane_upstream_endpoint_circuit_state` | gauge | An endpoint's circuit breaker: 0 closed, 1 open, 2 half-open |
+This list is the gateway's metrics: their names, types and label names are what the [stability policy](../reference/stability.md) keeps. A counter is listed by its sample name, `_total` included; its family is named without it.
+
+| Metric | Type | Labels | Description |
+|--------|------|--------|-------------|
+| `barbacane_requests_total` | counter | method, path, status, api | Requests answered by a route or as unmatched; the `/__barbacane/*` endpoints are not counted. `api` is the file name, without its extension, of the spec the matched operation comes from |
+| `barbacane_request_duration_seconds` | histogram | method, path, status, api | Request latency; for a streamed response, until its last byte is sent or the client leaves |
+| `barbacane_request_size_bytes` | histogram | method, path, status, api | Request body size |
+| `barbacane_response_size_bytes` | histogram | method, path, status, api | Response body size; for a streamed response, the bytes sent |
+| `barbacane_active_connections` | gauge | | Current open connections |
+| `barbacane_connections_total` | counter | | Connections accepted |
+| `barbacane_request_headers_dropped_total` | counter | | Request headers dropped before the plugins, as [configuration](../reference/configuration.md) describes |
+| `barbacane_validation_failures_total` | counter | method, path, reason | Requests refused by validation, by reason |
+| `barbacane_middleware_duration_seconds` | histogram | middleware, phase | Middleware execution time; `phase` is `request` or `response` |
+| `barbacane_middleware_short_circuits_total` | counter | middleware, phase | Requests a middleware answered itself instead of passing on (a 401, a 429, a cache hit) |
+| `barbacane_dispatch_duration_seconds` | histogram | dispatcher | Dispatcher execution time; for a streamed response, until the stream ends |
+| `barbacane_dispatch_errors_total` | counter | dispatcher | Dispatches that failed: the dispatcher trapped, ran out of fuel or passed its deadline |
+| `barbacane_wasm_execution_duration_seconds` | histogram | plugin, function | Time of each plugin call; `function` is `init`, `on_request`, `on_response` or `dispatch` |
+| `barbacane_wasm_traps_total` | counter | plugin, function | Plugin calls that trapped, ran out of fuel or passed their deadline |
+| `barbacane_wasm_instances` | gauge | | Plugin instances alive now |
+| `barbacane_wasm_instances_unpooled_total` | counter | | Plugin instances allocated per request because the [instance pool](../reference/cli.md#plugin-instance-pool) was full |
+| `barbacane_deprecated_route_requests_total` | counter | method, path, api | Requests to deprecated operations |
+| `barbacane_upstream_endpoint_requests_total` | counter | endpoint, outcome | Attempts sent to an `endpoints` pool member; `outcome` is `success` or `failure` |
+| `barbacane_upstream_endpoint_retries_total` | counter | endpoint | Attempts sent to an endpoint after another one failed |
+| `barbacane_upstream_endpoint_circuit_state` | gauge | endpoint | An endpoint's circuit breaker: 0 closed, 1 open, 2 half-open |
+| `barbacane_plugin_metrics_dropped_total` | counter | plugin, reason | Plugin metric writes refused, as [plugin metrics](#plugin-metrics) describes |
+| `barbacane_waf_matched_total` | counter | method, path, rule_id | WAF rules that matched, whether or not the request was blocked ([WAF](waf.md)) |
+| `barbacane_waf_blocked_total` | counter | method, path, rule_id | Requests the WAF interrupted, by the rule that did it |
+| `barbacane_waf_allowed_total` | counter | method, path | Requests the WAF inspected and allowed |
+| `barbacane_waf_duration_seconds` | histogram | method, path | Time the WAF spent inspecting |
+| `barbacane_waf_response_body_skipped_total` | counter | method, path | Responses whose body the WAF did not inspect (streamed, or over `max_response_body`) |
+| `barbacane_waf_audit_total` | counter | method, path | WAF audit records written |
 
 An endpoint label is `scheme://host:port`, never the full URL, so it carries no user information or query; its values are the endpoints the artifact lists. The request records the endpoint a dispatch used as `upstream_endpoint`, a field of its log lines from then on, and breaker transitions are logged with it.
 
