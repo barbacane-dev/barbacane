@@ -117,7 +117,6 @@ async fn handle_socket(
     };
 
     // The registration names the key the upgrade presented.
-    let api_keys_repo = ApiKeysRepository::new(state.pool.clone());
     if !same_key(&registration.api_key, &token) {
         tracing::warn!(project_id = %registration.project_id, key_id = %api_key.id, "Registration refused: another API key than the upgrade's");
         let _ = sender.send(to_ws_message(&registration_refused())).await;
