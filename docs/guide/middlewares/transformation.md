@@ -318,6 +318,8 @@ Transformations are applied in this order:
 
 ---
 
+The gateway sets `x-request-id` and `x-trace-id` on every response after the middlewares run, so changes to those two do not reach the client. `server`, `x-content-type-options` and `x-frame-options` are set only when the response has none: a value set or kept here is the one sent.
+
 ## redirect
 
 Redirects requests based on configurable path rules. Supports exact path matching, prefix matching with path rewriting, configurable status codes (301/302/307/308), and query string preservation.

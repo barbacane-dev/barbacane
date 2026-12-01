@@ -1380,12 +1380,10 @@ impl Gateway {
         })
     }
 
-    /// Add standard headers to a response.
-    ///
-    /// Includes:
-    /// - Server version
-    /// - Request/trace IDs for observability
-    /// - Security headers (X-Content-Type-Options, X-Frame-Options)
+    /// Add standard headers to a response: `x-request-id` and `x-trace-id`,
+    /// always the gateway's, and `server`, `x-content-type-options: nosniff`
+    /// and `x-frame-options: DENY` where the response has none, so a
+    /// dispatcher or middleware that sets them keeps its values.
     fn add_standard_headers<B>(
         mut response: Response<B>,
         request_id: &str,
@@ -1396,7 +1394,9 @@ impl Gateway {
         // Observability headers. `request_id`/`trace_id` may originate from
         // client-supplied headers, so never panic on a value that isn't a legal
         // header value — fall back to a placeholder instead.
-        headers.insert("server", HeaderValue::from_static(SERVER_HEADER));
+        headers
+            .entry("server")
+            .or_insert(HeaderValue::from_static(SERVER_HEADER));
         headers.insert(
             "x-request-id",
             HeaderValue::from_str(request_id)
@@ -1407,12 +1407,13 @@ impl Gateway {
             HeaderValue::from_str(trace_id).unwrap_or_else(|_| HeaderValue::from_static("invalid")),
         );
 
-        // Security headers (enabled by default)
-        headers.insert(
-            "x-content-type-options",
-            HeaderValue::from_static("nosniff"),
-        );
-        headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
+        // Security headers, unless the response sets its own.
+        headers
+            .entry("x-content-type-options")
+            .or_insert(HeaderValue::from_static("nosniff"));
+        headers
+            .entry("x-frame-options")
+            .or_insert(HeaderValue::from_static("DENY"));
 
         response
     }

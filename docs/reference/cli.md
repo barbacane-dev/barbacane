@@ -885,7 +885,7 @@ barbacane: all connections drained, shutting down
 
 ### Response Headers
 
-Every response includes these standard headers:
+Every response includes these standard headers. `X-Request-Id` and `X-Trace-Id` are always the gateway's; `Server`, `X-Content-Type-Options` and `X-Frame-Options` are set when the response has none, so an upstream's or a middleware's value (`X-Frame-Options: SAMEORIGIN` for a page meant to be framed) is kept. Remove an upstream's `Server` with `response-transformer` to keep its software out of responses.
 
 | Header | Description |
 |--------|-------------|
