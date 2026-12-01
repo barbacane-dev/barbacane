@@ -79,7 +79,7 @@ x-barbacane-middlewares:
 
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
-| `strip_prefix` | string | - | Remove prefix from path (e.g., `/api/v2`) |
+| `strip_prefix` | string | - | Remove a prefix of whole segments from the path (e.g., `/api/v2` strips `/api/v2/users`, not `/api/v20/users`) |
 | `add_prefix` | string | - | Add prefix to path (e.g., `/internal`) |
 | `replace.pattern` | string | - | Regex pattern to match in path |
 | `replace.replacement` | string | - | Replacement string (supports regex capture groups) |

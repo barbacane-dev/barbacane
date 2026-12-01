@@ -461,13 +461,17 @@ fn build_query_string(params: Vec<(String, String)>) -> Option<String> {
 fn transform_path(path: &str, config: &PathConfig) -> String {
     let mut result = path.to_string();
 
+    // A prefix matches whole segments: `/api/v1` strips `/api/v1/x`, not
+    // `/api/v10/x`.
     if let Some(prefix) = &config.strip_prefix {
         if let Some(stripped) = result.strip_prefix(prefix.as_str()) {
-            result = if stripped.is_empty() || !stripped.starts_with('/') {
-                format!("/{}", stripped)
-            } else {
-                stripped.to_string()
-            };
+            if stripped.is_empty() || stripped.starts_with('/') || prefix.ends_with('/') {
+                result = if stripped.starts_with('/') {
+                    stripped.to_string()
+                } else {
+                    format!("/{stripped}")
+                };
+            }
         }
     }
 
@@ -1154,6 +1158,15 @@ mod tests {
         assert_eq!(transform_path("/api/v2/users/123", &config), "/users/123");
         assert_eq!(transform_path("/api/v2", &config), "/");
         assert_eq!(transform_path("/other/path", &config), "/other/path");
+        // Whole segments only: `/api/v2` is not a prefix of `/api/v20/x`.
+        assert_eq!(transform_path("/api/v20/x", &config), "/api/v20/x");
+
+        let trailing = PathConfig {
+            strip_prefix: Some("/api/v2/".to_string()),
+            add_prefix: None,
+            replace: None,
+        };
+        assert_eq!(transform_path("/api/v2/users", &trailing), "/users");
     }
 
     #[test]
