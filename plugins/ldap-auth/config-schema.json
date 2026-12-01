@@ -80,7 +80,7 @@
       "type": "number",
       "description": "Per-operation timeout in seconds for directory searches and binds.",
       "default": 5,
-      "minimum": 0
+      "exclusiveMinimum": 0
     },
     "cache_ttl_seconds": {
       "type": "integer",

@@ -15,7 +15,7 @@
       "type": "number",
       "description": "HTTP request timeout in seconds for OPA calls, at most 60",
       "default": 5,
-      "minimum": 0,
+      "exclusiveMinimum": 0,
       "maximum": 60
     },
     "include_body": {

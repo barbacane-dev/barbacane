@@ -61,7 +61,7 @@
     "timeout": {
       "type": "number",
       "default": 30,
-      "minimum": 0,
+      "exclusiveMinimum": 0,
       "maximum": 60,
       "description": "Request timeout in seconds, at most 60"
     }
