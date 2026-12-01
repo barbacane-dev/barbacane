@@ -253,9 +253,9 @@ plugins and builds an artifact.
 | E1012 | Extension | Middleware entry sets `enabled: false` and a `config` |
 | E1013 | Extension | Operation middleware entry sets `enabled: false` but matches no global entry |
 | E1014 | Extension | Global middleware entry sets `enabled: false` |
-| E1015 | Extension | Unknown `x-barbacane-*` extension (warning) |
+| E1015 | Extension | Unknown `x-barbacane-*` extension, at the document root, on a path item, an operation, a server, a webhook, or an AsyncAPI channel or message (warning) |
 | E1016 | Plugin | A plugin imports a deprecated host function; it still loads until the release named in the [plugin guide](../contributing/plugins.md#deprecated-host-functions) (warning) |
-| E1017 | Extension | A known extension is set where it has no effect: `x-barbacane-dispatch` outside an operation, `x-barbacane-middlewares` on a path item, `x-barbacane-waf` outside the document root |
+| E1017 | Extension | A known extension is set where it has no effect: `x-barbacane-dispatch` outside an operation, `x-barbacane-middlewares` outside the document root and the operations, `x-barbacane-waf` outside the document root. Servers, webhooks (which are not served), and AsyncAPI channels and messages take none |
 | E1018 | Extension | An operation's `x-sunset` or `x-deprecation` is not an HTTP-date, an RFC 3339 date-time or a date, or its sunset is earlier than its deprecation |
 | E1020 | Extension | Operation missing `x-barbacane-dispatch` |
 | E1023 | Plugin | A plugin's configuration does not satisfy the JSON Schema the plugin publishes for it |
@@ -325,7 +325,7 @@ no artifact, so it reports only the codes that need neither.
 | E1012 | Extension | Middleware entry sets `enabled: false` and a `config` |
 | E1013 | Extension | Operation middleware entry sets `enabled: false` but matches no global entry |
 | E1014 | Extension | Global middleware entry sets `enabled: false` |
-| E1017 | Extension | A known extension is set where it has no effect: `x-barbacane-dispatch` outside an operation, `x-barbacane-middlewares` on a path item, `x-barbacane-waf` outside the document root |
+| E1017 | Extension | A known extension is set where it has no effect: `x-barbacane-dispatch` outside an operation, `x-barbacane-middlewares` outside the document root and the operations, `x-barbacane-waf` outside the document root. Servers, webhooks (which are not served), and AsyncAPI channels and messages take none |
 | E1018 | Extension | An operation's `x-sunset` or `x-deprecation` is not an HTTP-date, an RFC 3339 date-time or a date, or its sunset is earlier than its deprecation |
 | E1010 | Extension | Routing conflict: two operations the router files as one route |
 | E1020 | Extension | Operation missing `x-barbacane-dispatch` (a warning here; `compile` refuses it) |

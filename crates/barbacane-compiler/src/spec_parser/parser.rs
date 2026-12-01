@@ -725,6 +725,7 @@ pub fn parse_spec(input: &str) -> Result<ApiSpec, ParseError> {
             &format!("{} {}", op.method, op.path),
         )?;
     }
+    let unknown_extensions = check_other_extensions(root_obj, &format)?;
 
     let schema_defs = finish_schema_defs(defs, &root);
 
@@ -740,6 +741,7 @@ pub fn parse_spec(input: &str) -> Result<ApiSpec, ParseError> {
         extensions,
         security_schemes,
         security,
+        unknown_extensions,
     })
 }
 
@@ -779,12 +781,21 @@ fn detect_format(
     }
 }
 
-/// The objects a known `x-barbacane-*` extension can be set on.
+/// The `x-barbacane-*` extensions the compiler reads.
+pub(crate) const KNOWN_EXTENSIONS: &[&str] = &[
+    "x-barbacane-dispatch",
+    "x-barbacane-middlewares",
+    "x-barbacane-waf",
+];
+
+/// The objects a known `x-barbacane-*` extension can be set on, and the
+/// others (`Other`: servers, webhooks, AsyncAPI channels and messages).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
     Root,
     PathItem,
     Operation,
+    Other,
 }
 
 /// Refuse (E1017) a known extension set where it has no effect: it would
@@ -799,7 +810,7 @@ fn check_extension_placement(
         let (allowed, remedy) = match key.as_str() {
             "x-barbacane-dispatch" => (place == Place::Operation, "set it on each operation"),
             "x-barbacane-middlewares" => (
-                place != Place::PathItem,
+                matches!(place, Place::Root | Place::Operation),
                 "set it on each operation, or at the document root for every operation",
             ),
             "x-barbacane-waf" => (place == Place::Root, "set it at the document root"),
@@ -812,6 +823,106 @@ fn check_extension_placement(
         }
     }
     Ok(())
+}
+
+/// Check the `x-barbacane-*` keys of the objects other than the root and the
+/// operations: path items, servers, webhooks (which are not served), and
+/// AsyncAPI servers, channels and messages. A known extension there that has
+/// no effect fails (E1017); the unknown ones are returned with their place.
+fn check_other_extensions(
+    root: &serde_json::Map<String, Value>,
+    format: &SpecFormat,
+) -> Result<Vec<(String, String)>, ParseError> {
+    let mut unknown = Vec::new();
+    let mut scan = |value: &Value, place: Place, location: String| -> Result<(), ParseError> {
+        let Some(obj) = value.as_object() else {
+            return Ok(());
+        };
+        let extensions = extract_extensions(obj);
+        check_extension_placement(&extensions, place, &location)?;
+        unknown.extend(
+            extensions
+                .into_keys()
+                .filter(|key| !KNOWN_EXTENSIONS.contains(&key.as_str()))
+                .map(|key| (key, location.clone())),
+        );
+        Ok(())
+    };
+    // The members of a map, or of a server list keyed by their URL.
+    fn entries(value: Option<&Value>) -> Vec<(&str, &Value)> {
+        match value {
+            Some(Value::Object(map)) => map.iter().map(|(k, v)| (k.as_str(), v)).collect(),
+            Some(Value::Array(list)) => list
+                .iter()
+                .map(|v| (v.get("url").and_then(Value::as_str).unwrap_or(""), v))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+    match format {
+        SpecFormat::OpenApi => {
+            for (url, server) in entries(root.get("servers")) {
+                scan(server, Place::Other, format!("server {url}"))?;
+            }
+            for (path, item) in entries(root.get("paths")) {
+                scan(item, Place::PathItem, format!("path {path}"))?;
+                for (url, server) in entries(item.get("servers")) {
+                    scan(
+                        server,
+                        Place::Other,
+                        format!("a server of path {path} ({url})"),
+                    )?;
+                }
+                for method in HTTP_METHODS {
+                    for (url, server) in entries(item.get(*method).and_then(|op| op.get("servers")))
+                    {
+                        let at = format!("a server of {} {path} ({url})", method.to_uppercase());
+                        scan(server, Place::Other, at)?;
+                    }
+                }
+            }
+            let components = root.get("components");
+            for (name, item) in entries(components.and_then(|c| c.get("pathItems"))) {
+                scan(item, Place::PathItem, format!("path item {name}"))?;
+            }
+            for (name, item) in entries(root.get("webhooks")) {
+                scan(item, Place::Other, format!("webhook {name}"))?;
+                for method in HTTP_METHODS {
+                    if let Some(op) = item.get(*method) {
+                        let at = format!("webhook {name} ({})", method.to_uppercase());
+                        scan(op, Place::Other, at)?;
+                    }
+                }
+            }
+        }
+        SpecFormat::AsyncApi => {
+            let components = root.get("components");
+            for (scope, servers) in [
+                ("server", root.get("servers")),
+                ("server", components.and_then(|c| c.get("servers"))),
+            ] {
+                for (name, server) in entries(servers) {
+                    scan(server, Place::Other, format!("{scope} {name}"))?;
+                }
+            }
+            for channels in [
+                root.get("channels"),
+                components.and_then(|c| c.get("channels")),
+            ] {
+                for (name, channel) in entries(channels) {
+                    scan(channel, Place::Other, format!("channel {name}"))?;
+                    for (message, body) in entries(channel.get("messages")) {
+                        let at = format!("message {message} of channel {name}");
+                        scan(body, Place::Other, at)?;
+                    }
+                }
+            }
+            for (name, message) in entries(components.and_then(|c| c.get("messages"))) {
+                scan(message, Place::Other, format!("message {name}"))?;
+            }
+        }
+    }
+    Ok(unknown)
 }
 
 /// An operation's lifecycle dates: `x-sunset` as the IMF-fixdate the
@@ -3294,6 +3405,50 @@ paths:
             "openapi: \"3.1.0\"\ninfo: {{ title: T, version: \"1\" }}\nx-barbacane-waf: {{ ruleset: r }}\nx-barbacane-middlewares: []\nx-barbacane-unknown: 1\npaths:\n  /x:\n    x-barbacane-other: 1\n    get:\n{op}\n      x-barbacane-middlewares: []\n"
         );
         assert!(parse_spec(&allowed).is_ok());
+    }
+
+    /// Servers, webhooks and AsyncAPI servers, channels and messages take no
+    /// extension: a known one there fails (E1017), an unknown one is kept for
+    /// the compiler's E1015 warning, as on a path item.
+    #[test]
+    fn extensions_are_checked_outside_operations() {
+        let op = "      x-barbacane-dispatch: { name: mock }";
+        let openapi = |body: String| {
+            format!("openapi: \"3.1.0\"\ninfo: {{ title: T, version: \"1\" }}\n{body}")
+        };
+        let asyncapi = |body: &str| {
+            format!("asyncapi: \"3.0.0\"\ninfo: {{ title: T, version: \"1\" }}\n{body}")
+        };
+        let cases = [
+            (openapi(format!("servers:\n  - url: https://a\n    x-barbacane-middlewares: []\npaths:\n  /x:\n    get:\n{op}\n")), "x-barbacane-middlewares on server https://a"),
+            (openapi(format!("paths:\n  /x:\n    get:\n{op}\n      servers:\n        - url: https://b\n          x-barbacane-waf: {{ ruleset: r }}\n")), "x-barbacane-waf on a server of GET /x (https://b)"),
+            (openapi(format!("paths: {{}}\nwebhooks:\n  ping:\n    post:\n{op}\n")), "x-barbacane-dispatch on webhook ping (POST)"),
+            (asyncapi("channels:\n  orders:\n    address: orders\n    x-barbacane-dispatch: { name: nats }\n"), "x-barbacane-dispatch on channel orders"),
+            (asyncapi("channels:\n  orders:\n    address: orders\n    messages:\n      Created:\n        x-barbacane-middlewares: []\n"), "x-barbacane-middlewares on message Created of channel orders"),
+            (asyncapi("servers:\n  prod:\n    host: nats:4222\n    protocol: nats\n    x-barbacane-dispatch: { name: nats }\nchannels: {}\n"), "x-barbacane-dispatch on server prod"),
+        ];
+        for (yaml, expected) in cases {
+            let err = parse_spec(&yaml).expect_err(&yaml).to_string();
+            assert!(
+                err.starts_with("E1017") && err.contains(expected),
+                "{yaml}: {err}"
+            );
+        }
+
+        let spec = parse_spec(&openapi(format!(
+            "servers:\n  - url: https://a\n    x-barbacane-other: 1\npaths:\n  /x:\n    x-barbacane-middleware: []\n    get:\n{op}\n"
+        )))
+        .unwrap();
+        assert_eq!(
+            spec.unknown_extensions,
+            [
+                (
+                    "x-barbacane-other".to_string(),
+                    "server https://a".to_string()
+                ),
+                ("x-barbacane-middleware".to_string(), "path /x".to_string()),
+            ]
+        );
     }
 
     /// `x-sunset` is sent as an IMF-fixdate whose day name matches the date.

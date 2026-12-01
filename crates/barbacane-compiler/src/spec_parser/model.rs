@@ -31,6 +31,11 @@ pub struct ApiSpec {
     /// Root-level `security`. `None` when the key is absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub security: Option<Vec<SecurityRequirement>>,
+    /// Unknown `x-barbacane-*` keys outside the root and the operations, each
+    /// with where it is (path items, servers, webhooks, AsyncAPI channels and
+    /// messages). The compiler warns of them (E1015).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown_extensions: Vec<(String, String)>,
 }
 
 /// One entry of a `security` list: scheme name to the scopes it requires.

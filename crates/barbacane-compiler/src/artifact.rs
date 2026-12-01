@@ -11,6 +11,7 @@ use tar::Builder;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::spec_parser::parser::KNOWN_EXTENSIONS;
 use crate::spec_parser::{
     parse_spec_file, ApiSpec, DispatchConfig, Message, MiddlewareConfig, Parameter, RequestBody,
     ResponseContent, SpecFormat,
@@ -137,18 +138,6 @@ pub const WAF_DATA_PREFIX: &str = "waf/data/";
 
 /// Compiler version (from Cargo.toml).
 pub const COMPILER_VERSION: &str = env!("CARGO_PKG_VERSION");
-
-/// Known x-barbacane-* extensions (structural spec extensions).
-/// Extensions not in this list will trigger E1015 warning.
-///
-/// Note: Middleware functionality (rate-limit, cache, auth, etc.) is configured
-/// via `x-barbacane-middlewares` with the plugin name, not as separate extensions.
-/// Backend connections are configured in the `http-upstream` dispatcher config.
-const KNOWN_EXTENSIONS: &[&str] = &[
-    "x-barbacane-dispatch",    // Operation level - dispatcher config (required)
-    "x-barbacane-middlewares", // Root or operation level - middleware chain
-    "x-barbacane-waf",         // Root level - WAF rule set and policy
-];
 
 /// Result of compilation including the manifest and any warnings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1194,6 +1183,13 @@ fn compile_inner(
                     location: Some(spec_file.to_string()),
                 });
             }
+        }
+        for (key, place) in &spec.unknown_extensions {
+            warnings.push(CompileWarning {
+                code: "E1015".to_string(),
+                message: format!("unknown extension: {key}"),
+                location: Some(format!("{place} in '{spec_file}'")),
+            });
         }
 
         for op in &spec.operations {
@@ -3814,6 +3810,7 @@ mod tests {
                 operations: vec![],
                 global_middlewares: vec![],
                 extensions: BTreeMap::new(),
+                unknown_extensions: Vec::new(),
                 security_schemes: schemes
                     .iter()
                     .map(|(n, s)| ((*n).to_string(), s.clone()))
@@ -5081,6 +5078,57 @@ paths:
                 other => panic!("{url}: expected E1031, got {other:?}"),
             }
         }
+    }
+
+    /// An unknown `x-barbacane-*` key is reported (E1015) wherever it is: at
+    /// the root, on an operation, on a path item.
+    #[test]
+    fn compile_warns_of_unknown_extensions_everywhere() {
+        let temp = TempDir::new().unwrap();
+        let spec_content = r#"
+openapi: "3.1.0"
+info: { title: Test API, version: "1.0.0" }
+x-barbacane-midlewares: []
+paths:
+  /x:
+    x-barbacane-middleware: []
+    get:
+      x-barbacane-dispatcher: { name: mock }
+      x-barbacane-dispatch: { name: mock, config: {} }
+"#;
+        let spec_path = create_test_spec(temp.path(), "test.yaml", spec_content);
+        let output_path = temp.path().join("artifact.bca");
+        let result = compile(
+            &[spec_path.as_path()],
+            &[],
+            &output_path,
+            &CompileOptions::default(),
+        )
+        .expect("compiles");
+        let mut reported: Vec<(String, String)> = result
+            .warnings
+            .iter()
+            .filter(|w| w.code == "E1015")
+            .map(|w| (w.message.clone(), w.location.clone().unwrap_or_default()))
+            .collect();
+        reported.sort();
+        assert_eq!(
+            reported,
+            [
+                (
+                    "unknown extension: x-barbacane-dispatcher".to_string(),
+                    "GET /x in 'test.yaml'".to_string()
+                ),
+                (
+                    "unknown extension: x-barbacane-middleware".to_string(),
+                    "path /x in 'test.yaml'".to_string()
+                ),
+                (
+                    "unknown extension: x-barbacane-midlewares".to_string(),
+                    "test.yaml".to_string()
+                ),
+            ]
+        );
     }
 
     /// A body schema the gateway does not apply is reported (E1073).
@@ -7126,6 +7174,7 @@ mod waf_tests {
             extensions: [("x-barbacane-waf".to_string(), value)]
                 .into_iter()
                 .collect(),
+            unknown_extensions: Vec::new(),
             security_schemes: BTreeMap::new(),
             security: None,
         };
