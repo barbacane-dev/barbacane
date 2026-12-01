@@ -30,8 +30,12 @@ Human-readable format for local development:
 barbacane serve --artifact api.bca --log-format pretty --log-level debug
 ```
 
+Each event spans several lines: the message and fields, where it was logged, and the request's span:
+
 ```
-2024-01-15T10:30:00Z INFO  barbacane > request completed method=GET path=/users status=200 duration_ms=12
+  2026-12-01T13:55:28.942935Z  INFO barbacane::access: request completed, method: GET, path: /health, status: 200, duration_ms: 3
+    at crates/barbacane/src/main.rs:1529
+    in barbacane::request with otel.name: GET, otel.kind: "server", request_id: d766d316-d6e8-4c9c-9737-4442bd1dda01, trace_id: "abaf79321f6ba268038834234bb2f9da"
 ```
 
 ### Log Levels
@@ -66,26 +70,37 @@ curl http://localhost:8081/metrics
 
 ### Available Metrics
 
-| Metric | Type | Description |
-|--------|------|-------------|
-| `barbacane_requests_total` | counter | Total requests by method, path, status, api (the spec of the matched operation) |
-| `barbacane_request_duration_seconds` | histogram | Request latency; for a streamed response, until its last byte is sent |
-| `barbacane_request_size_bytes` | histogram | Request body size |
-| `barbacane_response_size_bytes` | histogram | Response body size; for a streamed response, the bytes sent |
-| `barbacane_active_connections` | gauge | Current open connections |
-| `barbacane_connections_total` | counter | Total connections accepted |
-| `barbacane_validation_failures_total` | counter | Validation errors by reason |
-| `barbacane_middleware_duration_seconds` | histogram | Middleware execution time |
-| `barbacane_dispatch_duration_seconds` | histogram | Dispatcher execution time, by dispatcher |
-| `barbacane_dispatch_errors_total` | counter | Dispatches that failed (trap, fuel, deadline), by dispatcher |
-| `barbacane_wasm_execution_duration_seconds` | histogram | Time of each plugin call, by plugin and function (`init`, `on_request`, `on_response`, `dispatch`) |
-| `barbacane_wasm_traps_total` | counter | Plugin calls that trapped, ran out of fuel or passed their deadline |
-| `barbacane_deprecated_route_requests_total` | counter | Requests to deprecated operations, by method, path, api |
-| `barbacane_wasm_instances` | gauge | Plugin instances alive now |
-| `barbacane_wasm_instances_unpooled_total` | counter | Plugin instances allocated per request because the [instance pool](../reference/cli.md#plugin-instance-pool) was full |
-| `barbacane_upstream_endpoint_requests_total` | counter | Attempts sent to an `endpoints` pool member, by endpoint and outcome (`success`, `failure`) |
-| `barbacane_upstream_endpoint_retries_total` | counter | Attempts sent to an endpoint after another one failed, by endpoint |
-| `barbacane_upstream_endpoint_circuit_state` | gauge | An endpoint's circuit breaker: 0 closed, 1 open, 2 half-open |
+This list is the gateway's metrics: their names, types and label names are what the [stability policy](../reference/stability.md) keeps. A counter is listed by its sample name, `_total` included; its family is named without it.
+
+| Metric | Type | Labels | Description |
+|--------|------|--------|-------------|
+| `barbacane_requests_total` | counter | method, path, status, api | Requests answered by a route or as unmatched; the `/__barbacane/*` endpoints are not counted. `api` is the file name, without its extension, of the spec the matched operation comes from |
+| `barbacane_request_duration_seconds` | histogram | method, path, status, api | Request latency; for a streamed response, until its last byte is sent or the client leaves |
+| `barbacane_request_size_bytes` | histogram | method, path, status, api | Request body size |
+| `barbacane_response_size_bytes` | histogram | method, path, status, api | Response body size; for a streamed response, the bytes sent |
+| `barbacane_active_connections` | gauge | | Current open connections |
+| `barbacane_connections_total` | counter | | Connections accepted |
+| `barbacane_request_headers_dropped_total` | counter | | Request headers dropped before the plugins, as [configuration](../reference/configuration.md) describes |
+| `barbacane_validation_failures_total` | counter | method, path, reason | Requests refused by validation, by reason |
+| `barbacane_middleware_duration_seconds` | histogram | middleware, phase | Middleware execution time; `phase` is `request` or `response` |
+| `barbacane_middleware_short_circuits_total` | counter | middleware, phase | Requests a middleware answered itself instead of passing on (a 401, a 429, a cache hit) |
+| `barbacane_dispatch_duration_seconds` | histogram | dispatcher | Dispatcher execution time; for a streamed response, until the stream ends |
+| `barbacane_dispatch_errors_total` | counter | dispatcher | Dispatches that failed: the dispatcher trapped, ran out of fuel or passed its deadline |
+| `barbacane_wasm_execution_duration_seconds` | histogram | plugin, function | Time of each plugin call; `function` is `init`, `on_request`, `on_response` or `dispatch` |
+| `barbacane_wasm_traps_total` | counter | plugin, function | Plugin calls that trapped, ran out of fuel or passed their deadline |
+| `barbacane_wasm_instances` | gauge | | Plugin instances alive now |
+| `barbacane_wasm_instances_unpooled_total` | counter | | Plugin instances allocated per request because the [instance pool](../reference/cli.md#plugin-instance-pool) was full |
+| `barbacane_deprecated_route_requests_total` | counter | method, path, api | Requests to deprecated operations |
+| `barbacane_upstream_endpoint_requests_total` | counter | endpoint, outcome | Attempts sent to an `endpoints` pool member; `outcome` is `success` or `failure` |
+| `barbacane_upstream_endpoint_retries_total` | counter | endpoint | Attempts sent to an endpoint after another one failed |
+| `barbacane_upstream_endpoint_circuit_state` | gauge | endpoint | An endpoint's circuit breaker as of the last request to its pool: 0 closed, 1 open, 2 half-open |
+| `barbacane_plugin_metrics_dropped_total` | counter | plugin, reason | Plugin metric writes refused, as [plugin metrics](#plugin-metrics) describes |
+| `barbacane_waf_matched_total` | counter | method, path, rule_id | WAF rules that matched, whether or not the request was blocked ([WAF](waf.md)) |
+| `barbacane_waf_blocked_total` | counter | method, path, rule_id | Requests the WAF interrupted, by the rule that did it |
+| `barbacane_waf_allowed_total` | counter | method, path | Requests the WAF inspected and allowed |
+| `barbacane_waf_duration_seconds` | histogram | method, path | Time the WAF spent inspecting |
+| `barbacane_waf_response_body_skipped_total` | counter | method, path | Responses whose body the WAF did not inspect (streamed, or over `max_response_body`) |
+| `barbacane_waf_audit_total` | counter | method, path | WAF audit records written |
 
 An endpoint label is `scheme://host:port`, never the full URL, so it carries no user information or query; its values are the endpoints the artifact lists. The request records the endpoint a dispatch used as `upstream_endpoint`, a field of its log lines from then on, and breaker transitions are logged with it.
 
@@ -96,7 +111,7 @@ Labels stay bounded whatever clients send. `path` is the route template, or one 
 A plugin with the `telemetry` capability emits counters and histograms. Each metric is its own family, `barbacane_plugin_<plugin>_<metric>`, with the plugin name's `-` written `_`: the `observability` middleware's `slo_violation` counter is `barbacane_plugin_observability_slo_violation_total`. The labels the plugin sends are the series' labels.
 
 - A metric name is `[a-zA-Z_][a-zA-Z0-9_]*`; a label name is the same and does not start with `__`; a label value is a string, number or boolean. A histogram's buckets run from 1 ms to 10 s, for observations in seconds.
-- Each plugin has at most 1,000 series. A family belongs to the plugin metric that created it: another plugin's metric with the same exported name, or the same metric with the other type, is refused.
+- Each plugin has at most 1,000 series. A family belongs to the plugin metric that created it: another plugin's metric with the same exported name, the same metric with the other type, or a metric whose name is the gateway's `barbacane_plugin_metrics_dropped`, is refused.
 - Every refused write is counted in `barbacane_plugin_metrics_dropped_total{plugin,reason}`, `reason` being `oversize`, `cardinality`, `non_finite`, `invalid_name`, `invalid_labels`, `name_conflict` or `type_conflict`.
 
 ### Prometheus Integration
@@ -148,6 +163,8 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317 barbacane serve --artifac
 
 Spans go over OTLP/gRPC by default. `--otlp-protocol http/protobuf` (or `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`) sends them over OTLP/HTTP, to the endpoint with `/v1/traces` after it, typically on port 4318. They leave in batches; the OpenTelemetry `OTEL_BSP_*` variables (`OTEL_BSP_SCHEDULE_DELAY`, `OTEL_BSP_MAX_QUEUE_SIZE`, ...) tune the batching. Spans still buffered are exported when the gateway shuts down. Without an endpoint no span is exported, and requests still carry trace context.
 
+An `https://` endpoint is reached over TLS, on either protocol, trusting the system's CA store: add a private collector's CA there. A collector that wants credentials gets them from `OTEL_EXPORTER_OTLP_HEADERS` (`key1=value1,key2=value2`, values URL-decoded), such as `OTEL_EXPORTER_OTLP_HEADERS=authorization=Bearer%20<token>`.
+
 ### Sampling
 
 `--trace-sampling` is the share of the traces the gateway starts that are recorded, from `0.0` to `1.0` (default). A request whose `traceparent` says its trace is sampled, or not, keeps that decision, so a trace is recorded whole or not at all.
@@ -155,7 +172,7 @@ Spans go over OTLP/gRPC by default. `--otlp-protocol http/protobuf` (or `OTEL_EX
 ### Trace Context Propagation
 
 - A request's `traceparent` and `tracestate` (W3C Trace Context) name the parent of its span; without a valid `traceparent` the request starts a trace. The response's `x-trace-id` is the trace id.
-- Plugins and upstreams receive a `traceparent` and `tracestate` that name the request's span as their parent, in place of the client's.
+- Plugins and upstreams receive a `traceparent` and `tracestate` that name the request's span as their parent, in place of the client's: the HTTP upstreams of `http-upstream`, `lambda`, `fire-and-forget` and `ws-upstream`, and the messages `kafka` and `nats` publish. `s3` sends AWS only its signed headers.
 - They receive `x-request-id` holding the request id the gateway logs and answers with: the client's when it is well-formed, a generated one otherwise.
 
 ### Span Structure
@@ -176,7 +193,7 @@ A request that matches no route keeps the method alone as its name. The dispatch
 
 | Span | Attributes |
 |------|------------|
-| server | `http.request.method`, `url.path`, `http.route`, `http.response.status_code`, `network.protocol.version`, `client.address`, `barbacane.request_id`, `barbacane.operation_id`; an error status for a `5xx` answer |
+| server | `http.request.method`, `url.path`, `http.route`, `http.response.status_code`, `network.protocol.version`, `client.address`, `barbacane.request_id`, `barbacane.operation_id`, `barbacane.api` (the spec's file name without its extension); the log fields `request_id`, `trace_id` and, once a pool endpoint was used, `upstream_endpoint`; an error status for a `5xx` answer |
 | middleware | `barbacane.middleware`, `barbacane.middleware.short_circuit` when it answered the request; an error status when it failed |
 | dispatch | `barbacane.dispatcher`; an error status when the dispatcher failed |
 | plugin | what the plugin sets with `host_span_set_attribute` |

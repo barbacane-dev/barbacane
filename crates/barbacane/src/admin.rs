@@ -428,8 +428,9 @@ mod tests {
         assert_eq!(plugins[0]["sha256"], "sha256:plugin_hash");
     }
 
+    /// The body is OpenMetrics text, so the content type says so.
     #[test]
-    fn test_metrics_content_type_is_prometheus() {
+    fn the_metrics_content_type_is_openmetrics() {
         let state = test_state();
         let response = metrics_response(&state);
         let ct = response
@@ -437,10 +438,9 @@ mod tests {
             .get("content-type")
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
-        assert!(
-            ct.starts_with("text/plain"),
-            "Metrics content type should be text/plain for Prometheus, got: {}",
+        assert_eq!(
             ct,
+            "application/openmetrics-text; version=1.0.0; charset=utf-8"
         );
     }
 }

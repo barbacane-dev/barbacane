@@ -866,7 +866,7 @@ where
     // Use thread::scope to escape the main tokio runtime context, then run the
     // operation on the client's own runtime.
     let result = std::thread::scope(|s| {
-        let handle = s.spawn(|| op(&client, &plugin, &request));
+        let handle = s.spawn(in_request_span(|| op(&client, &plugin, &request)));
 
         match handle.join() {
             Ok(result) => Some(result),
@@ -1013,7 +1013,7 @@ fn http_call(mut caller: Caller<'_, PluginState>, req_ptr: i32, req_len: i32, po
     // cannot run inside it. The connection the call opens stays on the
     // client's runtime for the next call.
     let response_result = std::thread::scope(|s| {
-        let handle = s.spawn(|| {
+        let handle = s.spawn(in_request_span(|| {
             let rt = http_client.runtime();
 
             rt.block_on(async {
@@ -1076,7 +1076,7 @@ fn http_call(mut caller: Caller<'_, PluginState>, req_ptr: i32, req_len: i32, po
                     }
                 }
             })
-        });
+        }));
 
         match handle.join() {
             Ok(result) => result,
@@ -1563,7 +1563,7 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                 let stream_sender = caller.data().stream_sender.clone();
 
                 let response_result = std::thread::scope(|s| {
-                    let handle = s.spawn(|| {
+                    let handle = s.spawn(in_request_span(|| {
                         // The client's own runtime, as `http_call` uses.
                         let rt = http_client.runtime();
 
@@ -1662,7 +1662,7 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                                 }
                             }
                         })
-                    });
+                    }));
 
                     match handle.join() {
                         Ok(result) => result,
@@ -2135,7 +2135,7 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
             ))
         })?;
 
-    // host_span_start - start a child span (stub - returns span ID)
+    // host_span_start - open a child span of the request's span; returns its id
     // Full implementation requires passing span context through RequestContext
     linker
         .func_wrap(
@@ -2299,9 +2299,9 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                 // Use thread::scope to escape the main tokio runtime context,
                 // then call publish_blocking which uses the publisher's own runtime.
                 let result = std::thread::scope(|s| {
-                    let handle = s.spawn(|| {
+                    let handle = s.spawn(in_request_span(|| {
                         publisher.publish_blocking(&brokers, &topic, key, &payload, headers)
-                    });
+                    }));
 
                     match handle.join() {
                         Ok(result) => Some(result),
@@ -2413,8 +2413,9 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                 // Use thread::scope to escape the main tokio runtime context,
                 // then call publish_blocking which uses the publisher's own runtime.
                 let result = std::thread::scope(|s| {
-                    let handle =
-                        s.spawn(|| publisher.publish_blocking(&url, &subject, payload, headers));
+                    let handle = s.spawn(in_request_span(|| {
+                        publisher.publish_blocking(&url, &subject, payload, headers)
+                    }));
 
                     match handle.join() {
                         Ok(result) => Some(result),
@@ -2672,9 +2673,35 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
     Ok(())
 }
 
+/// `f`, made to run within the span and the subscriber current where it is
+/// made: run on a thread of its own, as a host call's work is, its log lines
+/// then carry the request's ids.
+fn in_request_span<F: FnOnce() -> T, T>(f: F) -> impl FnOnce() -> T {
+    let dispatch = tracing::dispatcher::get_default(Clone::clone);
+    let span = tracing::Span::current();
+    move || tracing::dispatcher::with_default(&dispatch, || span.in_scope(f))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A host call's thread runs within the request's span, so what it logs
+    /// carries the request's ids.
+    #[test]
+    fn a_host_call_thread_runs_within_the_request_span() {
+        tracing::subscriber::with_default(tracing_subscriber::registry(), || {
+            let span = tracing::info_span!("request", request_id = "r-1");
+            let _entered = span.enter();
+            let seen = std::thread::scope(|s| {
+                s.spawn(in_request_span(|| tracing::Span::current().id()))
+                    .join()
+                    .unwrap()
+            });
+            assert!(span.id().is_some());
+            assert_eq!(seen, span.id());
+        });
+    }
 
     /// A plugin with `memory`, an `init` that returns 0, and the given `alloc`
     /// body (`(param i32) (result i32)`).

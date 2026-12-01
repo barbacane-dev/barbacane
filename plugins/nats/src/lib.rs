@@ -222,7 +222,7 @@ impl NatsDispatcher {
                 msg_headers.insert(header_name.clone(), value.clone());
             }
         }
-        for name in ["x-request-id", "x-trace-id"] {
+        for name in ["x-request-id", "traceparent", "tracestate"] {
             if let Some(value) = req.headers.get(name) {
                 msg_headers.insert(name.to_string(), value.clone());
             }
@@ -514,58 +514,49 @@ mod tests {
         assert_eq!(response.status, 502);
     }
 
+    /// A message carries the request id, the trace context the gateway gives
+    /// the plugin (`traceparent`, `tracestate`), and the configured headers.
     #[test]
-    fn test_message_header_propagation_x_request_id_auto_included() {
-        let mut dispatcher = create_test_config();
-
-        let mut request = create_test_request();
-        request
-            .headers
-            .insert("x-request-id".to_string(), "req-123".to_string());
-        request
-            .headers
-            .insert("x-trace-id".to_string(), "trace-456".to_string());
-
-        // Call dispatch - it will fail with native stub
-        let response = dispatcher.dispatch(request);
-
-        // Should get 502 error since native stub returns -1
-        assert_eq!(response.status, 502);
-
-        // The fact we got a proper error response means the headers were processed correctly
-        let body = response.body.unwrap();
-        let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(parsed["type"], "urn:barbacane:error:nats-publish-failed");
-    }
-
-    #[test]
-    fn test_message_header_propagation_both_specified_and_auto() {
-        let config_json = json!({
+    fn a_message_carries_the_request_id_and_the_trace_context() {
+        let dispatcher: NatsDispatcher = serde_json::from_value(json!({
             "url": "nats://localhost:4222",
             "subject": "test.subject",
             "headers_from_request": ["authorization"]
-        });
-        let mut dispatcher: NatsDispatcher = serde_json::from_value(config_json).unwrap();
-
+        }))
+        .unwrap();
         let mut request = create_test_request();
-        request
-            .headers
-            .insert("authorization".to_string(), "Bearer token".to_string());
-        request
-            .headers
-            .insert("x-request-id".to_string(), "req-abc".to_string());
-        request
-            .headers
-            .insert("x-trace-id".to_string(), "trace-xyz".to_string());
-        request
-            .headers
-            .insert("user-agent".to_string(), "test-client".to_string());
+        let traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        for (name, value) in [
+            ("authorization", "Bearer token"),
+            ("x-request-id", "req-abc"),
+            ("traceparent", traceparent),
+            ("tracestate", "vendor=1"),
+            ("user-agent", "test-client"),
+        ] {
+            request.headers.insert(name.to_string(), value.to_string());
+        }
 
-        // Call dispatch
-        let response = dispatcher.dispatch(request);
-
-        // Should get 502 error since native stub returns -1
-        assert_eq!(response.status, 502);
+        let headers = dispatcher.message(&request).headers;
+        assert_eq!(
+            headers.get("authorization").map(String::as_str),
+            Some("Bearer token")
+        );
+        assert_eq!(
+            headers.get("x-request-id").map(String::as_str),
+            Some("req-abc")
+        );
+        assert_eq!(
+            headers.get("traceparent").map(String::as_str),
+            Some(traceparent)
+        );
+        assert_eq!(
+            headers.get("tracestate").map(String::as_str),
+            Some("vendor=1")
+        );
+        assert!(
+            !headers.contains_key("user-agent"),
+            "only configured headers"
+        );
     }
 
     #[test]

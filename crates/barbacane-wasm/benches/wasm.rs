@@ -213,7 +213,7 @@ fn bench_middleware_chain(c: &mut Criterion) {
 
     // Benchmark with metrics callback to measure callback overhead
     group.bench_function("on_request_with_callback/3", |b| {
-        let callback = |_name: &str, _phase: &str, _duration: f64, _sc: bool| {};
+        let callback = |_name: &str, _phase: &str, _duration: f64, _sc: bool, _failed: bool| {};
         b.iter(|| {
             let mut instances: Vec<_> = (0..3).map(|_| create_noop_instance(&engine)).collect();
             let ctx = RequestContext::new("trace-1".into(), "req-1".into());

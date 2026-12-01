@@ -90,7 +90,7 @@ async fn count_requests(
     response
 }
 
-/// GET /metrics: the Prometheus text exposition.
+/// GET /metrics: the exposition, in OpenMetrics text.
 async fn prometheus_metrics(
     axum::extract::State(state): axum::extract::State<AppState>,
 ) -> impl IntoResponse {
@@ -98,7 +98,7 @@ async fn prometheus_metrics(
         StatusCode::OK,
         [(
             header::CONTENT_TYPE,
-            "text/plain; version=0.0.4; charset=utf-8",
+            "application/openmetrics-text; version=1.0.0; charset=utf-8",
         )],
         crate::metrics::metrics().render(state.connection_manager.connected()),
     )

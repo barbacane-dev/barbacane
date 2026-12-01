@@ -89,6 +89,7 @@ tempfile = "3"
 criterion = { workspace = true }
 wat = { workspace = true }
 rcgen = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 [[bench]]
 name = "wasm"

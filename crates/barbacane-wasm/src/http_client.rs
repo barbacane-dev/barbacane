@@ -407,6 +407,9 @@ impl HttpClient {
             format!("/{}", request.url)
         };
 
+        if let Some(m) = metrics {
+            record_circuit_states(&self.balancer, pool, m);
+        }
         let mut tried = Vec::new();
         let mut last: (Result<HttpResponse, HttpClientError>, Option<String>) = (
             Err(HttpClientError::InvalidUrl(
@@ -881,6 +884,22 @@ enum AttemptFailure {
     Failed,
 }
 
+/// Set each pool endpoint's circuit-state gauge to its breaker's state now.
+/// An open breaker turns half-open by time alone, which no attempt to it
+/// records, since the balancer skips it while it is open.
+fn record_circuit_states(
+    balancer: &Balancer,
+    pool: &[Endpoint],
+    metrics: &barbacane_telemetry::MetricsRegistry,
+) {
+    for endpoint in pool {
+        if let Some(id) = endpoint_id(&endpoint.url) {
+            let state = circuit_state_value(balancer.breaker(&id).state());
+            metrics.set_upstream_circuit_state(&id, state);
+        }
+    }
+}
+
 /// A breaker state as the circuit-state gauge records it.
 fn circuit_state_value(state: CircuitState) -> i64 {
     match state {
@@ -1133,6 +1152,34 @@ mod tests {
             .await
             .expect("internal permitted when egress allowed");
         assert_eq!(addrs, vec!["10.0.0.5:9092".parse().unwrap()]);
+    }
+
+    /// A request to a pool records each endpoint's breaker as it is now: an
+    /// open one whose reset time has passed reads half-open, though no
+    /// attempt reached it.
+    #[test]
+    fn a_pool_request_records_each_breaker_as_it_is_now() {
+        use crate::circuit_breaker::CircuitBreakerConfig;
+        let balancer = Balancer::with_breaker_config(CircuitBreakerConfig {
+            failure_threshold: 1,
+            failure_window: Duration::from_secs(60),
+            reset_timeout: Duration::ZERO,
+            success_threshold: 1,
+        });
+        let pool = vec![Endpoint {
+            url: "https://a.example:8443".into(),
+            weight: 1,
+        }];
+        let id = endpoint_id(&pool[0].url).expect("an endpoint id");
+        balancer.breaker(&id).record_failure();
+        std::thread::sleep(Duration::from_millis(5));
+        let metrics = barbacane_telemetry::MetricsRegistry::new();
+        record_circuit_states(&balancer, &pool, &metrics);
+        let state = metrics
+            .upstream_endpoint_circuit_state
+            .get_or_create(&barbacane_telemetry::metrics::EndpointLabels { endpoint: id })
+            .get();
+        assert_eq!(state, 2, "half-open");
     }
 
     #[tokio::test]

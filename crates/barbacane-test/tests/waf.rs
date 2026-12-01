@@ -614,3 +614,25 @@ async fn a_higher_paranoia_rule_fires_at_level_two() {
     let resp = gateway.get("/waf/search?q=paranoid").await.unwrap();
     assert_eq!(assert_blocked(resp, 403).await, ANOMALY_RULE);
 }
+
+/// A block is logged under its own message, `WAF blocked request`, with the
+/// rule's message in `rule_message`, so a pipeline can match the line.
+#[tokio::test]
+async fn a_block_is_logged_with_its_message_and_the_rule_message() {
+    let gateway = TestGateway::from_spec_with_args(&fixture("waf.yaml"), &["--log-format", "json"])
+        .await
+        .expect("failed to start gateway");
+    let resp = gateway
+        .get("/waf/search?q=1'%20or%20'1'%3D'1")
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 403);
+    let line = gateway
+        .log()
+        .wait_for_line("\"rule_id\"", std::time::Duration::from_secs(5))
+        .unwrap_or_else(|| panic!("no block log line:\n{}", gateway.log().text()));
+    let json: serde_json::Value =
+        serde_json::from_str(&line[line.find('{').expect("a JSON line")..]).expect("JSON");
+    assert_eq!(json["message"], "WAF blocked request", "{json}");
+    assert!(json["rule_message"].is_string(), "{json}");
+}

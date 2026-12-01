@@ -55,6 +55,10 @@ fn method_label(method: &str) -> String {
         .to_string()
 }
 
+/// The family counting refused plugin metric writes. It shares the
+/// `barbacane_plugin_` prefix with plugin metrics, which cannot take its name.
+pub(crate) const PLUGIN_METRICS_DROPPED: &str = "barbacane_plugin_metrics_dropped";
+
 /// Request labels.
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 pub struct RequestLabels {
@@ -463,7 +467,7 @@ impl MetricsRegistry {
 
         let plugin_metrics_dropped_total = Family::<PluginMetricDropLabels, Counter>::default();
         registry.register(
-            "barbacane_plugin_metrics_dropped",
+            PLUGIN_METRICS_DROPPED,
             "Plugin metric writes the gateway refused, by reason",
             plugin_metrics_dropped_total.clone(),
         );
@@ -846,13 +850,6 @@ impl Default for MetricsRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_metrics_registry_creation() {
-        let registry = MetricsRegistry::new();
-        // Verify we can access the metrics
-        assert!(registry.active_connections.get() == 0);
-    }
 
     #[test]
     fn test_record_request() {

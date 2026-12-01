@@ -42,8 +42,14 @@ fn otel_layer<S>(provider: &SdkTracerProvider) -> impl Layer<S>
 where
     S: tracing::Subscriber + for<'span> LookupSpan<'span>,
 {
+    // Only the attributes the observability guide lists: no source location,
+    // thread, target, or busy and idle times.
     tracing_opentelemetry::layer()
         .with_tracer(provider.tracer("barbacane"))
+        .with_location(false)
+        .with_threads(false)
+        .with_target(false)
+        .with_tracked_inactivity(false)
         .with_filter(filter_fn(|metadata| {
             metadata.is_span() && metadata.target().starts_with("barbacane")
         }))
@@ -345,6 +351,47 @@ macro_rules! log_wasm_trap {
 
 #[cfg(test)]
 mod tests {
+
+    /// A span exports the attributes the observability guide lists, and not
+    /// the tracing layer's defaults: no source file or line, no thread, no
+    /// busy and idle times.
+    #[test]
+    fn a_span_exports_only_the_attributes_the_guide_lists() {
+        use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let exporter = InMemorySpanExporter::default();
+        let provider = SdkTracerProvider::builder()
+            .with_simple_exporter(exporter.clone())
+            .build();
+        let subscriber = tracing_subscriber::registry().with(super::otel_layer(&provider));
+        tracing::subscriber::with_default(subscriber, || {
+            let span = tracing::info_span!(target: "barbacane", "GET /x", request_id = "r-1");
+            drop(span.enter());
+        });
+        let spans = exporter.get_finished_spans().expect("spans");
+        let keys: Vec<String> = spans[0]
+            .attributes
+            .iter()
+            .map(|kv| kv.key.to_string())
+            .collect();
+        for unwanted in [
+            "code.file.path",
+            "code.line.number",
+            "code.module.name",
+            "thread.id",
+            "thread.name",
+            "busy_ns",
+            "idle_ns",
+            "target",
+        ] {
+            assert!(
+                !keys.iter().any(|k| k == unwanted),
+                "{unwanted} in {keys:?}"
+            );
+        }
+        assert!(keys.iter().any(|k| k == "request_id"), "{keys:?}");
+    }
 
     /// A shared buffer the formatter writes into.
     #[derive(Clone, Default)]

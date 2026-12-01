@@ -138,7 +138,7 @@ impl KafkaDispatcher {
                 msg_headers.insert(header_name.clone(), value.clone());
             }
         }
-        for name in ["x-request-id", "x-trace-id"] {
+        for name in ["x-request-id", "traceparent", "tracestate"] {
             if let Some(value) = req.headers.get(name) {
                 msg_headers.insert(name.to_string(), value.clone());
             }
@@ -640,25 +640,36 @@ mod tests {
         assert_eq!(response.status, 502);
     }
 
+    /// A message carries the request id and the trace context the gateway
+    /// gives the plugin (`traceparent`, `tracestate`), so consumers join the
+    /// request's trace.
     #[test]
-    fn test_message_header_propagation_auto_includes_request_id_and_trace_id() {
-        let config = serde_json::json!({
+    fn a_message_carries_the_request_id_and_the_trace_context() {
+        let dispatcher: KafkaDispatcher = serde_json::from_value(serde_json::json!({
             "brokers": "kafka:9092",
             "topic": "test-topic",
-            "headers_from_request": []
-        });
-        let mut dispatcher: KafkaDispatcher = serde_json::from_value(config).unwrap();
-
+        }))
+        .unwrap();
         let mut req = create_test_request();
+        let traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
         req.headers
-            .insert("x-request-id".to_string(), "req-abc".to_string());
+            .insert("traceparent".to_string(), traceparent.to_string());
         req.headers
-            .insert("x-trace-id".to_string(), "trace-xyz".to_string());
+            .insert("tracestate".to_string(), "vendor=1".to_string());
 
-        // The dispatch method should include x-request-id and x-trace-id automatically
-        let response = dispatcher.dispatch(req);
-        // Should be 502 because native stub returns -1
-        assert_eq!(response.status, 502);
+        let headers = dispatcher.message(&req).headers;
+        assert_eq!(
+            headers.get("x-request-id").map(String::as_str),
+            Some("req-123")
+        );
+        assert_eq!(
+            headers.get("traceparent").map(String::as_str),
+            Some(traceparent)
+        );
+        assert_eq!(
+            headers.get("tracestate").map(String::as_str),
+            Some("vendor=1")
+        );
     }
 
     #[test]

@@ -638,7 +638,8 @@ enum Commands {
         spec: Vec<String>,
 
         /// Log level (error, warn, info, debug, trace).
-        #[arg(long, default_value = "info")]
+        #[arg(long, default_value = "info", ignore_case = true,
+              value_parser = ["error", "warn", "info", "debug", "trace"])]
         log_level: String,
 
         /// Admin API listen address. Set to "off" to disable.
@@ -650,7 +651,7 @@ enum Commands {
         debounce_ms: u64,
 
         /// Log format (json or pretty).
-        #[arg(long, default_value = "pretty")]
+        #[arg(long, default_value = "pretty", ignore_case = true, value_parser = ["json", "pretty"])]
         log_format: String,
 
         /// Maximum request body size in bytes (default: 1048576 = 1MB).
@@ -692,11 +693,12 @@ enum Commands {
         dev: bool,
 
         /// Log level (error, warn, info, debug, trace).
-        #[arg(long, default_value = "info")]
+        #[arg(long, default_value = "info", ignore_case = true,
+              value_parser = ["error", "warn", "info", "debug", "trace"])]
         log_level: String,
 
         /// Log format (json or pretty).
-        #[arg(long, default_value = "json")]
+        #[arg(long, default_value = "json", ignore_case = true, value_parser = ["json", "pretty"])]
         log_format: String,
 
         /// OTLP collector to export spans to (e.g., http://localhost:4317 for
@@ -1904,7 +1906,7 @@ impl Gateway {
                             method = %method_str,
                             path = %route_path,
                             inbound_score = inspection.inbound_score(),
-                            message = %message,
+                            rule_message = %message,
                             "WAF blocked request"
                         );
                         self.metrics
@@ -2404,35 +2406,36 @@ impl Gateway {
                                 true,
                                 false,
                             );
-                            // Always collect short-circuit response body from side-channel.
-                            // body_access only controls whether the plugin *receives* the
-                            // request body — any middleware can set a response body on
-                            // short-circuit (e.g. error responses with JSON problem details).
+                            // The short-circuit's body comes from the side channel,
+                            // whatever the middleware's body access: that flag only
+                            // says whether it receives the request body.
                             let sc_body = instance.take_output_body().unwrap_or(None);
                             let final_context = instance.get_context();
-                            let final_response = match barbacane_wasm::execute_on_response_partial(
-                                &mut instances,
+                            let mut answer = match serde_json::from_slice::<barbacane_wasm::Response>(
                                 &response,
-                                index,
-                                final_context,
                             ) {
-                                Ok(r) => r,
-                                Err(e) => return Err(self.dev_error_response(e)),
-                            };
-                            return match serde_json::from_slice::<barbacane_wasm::Response>(
-                                &final_response,
-                            ) {
-                                Ok(mut plugin_response) => {
-                                    plugin_response.body = sc_body;
-                                    Err(Self::build_response_from_plugin(&plugin_response))
-                                }
+                                Ok(answer) => answer,
                                 Err(e) => {
                                     tracing::error!(error = %e, "failed to parse middleware response");
-                                    Err(self.dev_error_response(format_args!(
+                                    return Err(self.dev_error_response(format_args!(
                                         "failed to parse middleware response: {}",
                                         e
-                                    )))
+                                    )));
                                 }
+                            };
+                            answer.body = sc_body;
+                            // The answer goes through the on_response of the
+                            // middlewares before this one, as a dispatched response
+                            // does: with its body for those that read bodies, timed
+                            // and traced.
+                            instances.truncate(index);
+                            return match self.execute_middleware_on_response(
+                                instances,
+                                answer,
+                                final_context,
+                            ) {
+                                Ok(answer) => Err(Self::build_response_from_plugin(&answer)),
+                                Err(error_response) => Err(error_response),
                             };
                         }
                         Err(e) => {
@@ -2799,9 +2802,10 @@ impl Gateway {
                                 let mut instances = middleware_instances;
                                 let resp_json =
                                     serde_json::to_vec(&plugin_resp).unwrap_or_default();
-                                let cb = |name: &str, phase: &str, dur: f64, sc: bool| {
-                                    observe_middleware(&metrics, name, phase, dur, sc, false);
-                                };
+                                let cb =
+                                    |name: &str, phase: &str, dur: f64, sc: bool, failed: bool| {
+                                        observe_middleware(&metrics, name, phase, dur, sc, failed);
+                                    };
                                 if let Err(e) = barbacane_wasm::execute_on_response_with_metrics(
                                     &mut instances,
                                     &resp_json,
@@ -3421,7 +3425,7 @@ impl Gateway {
                 status,
                 method = %method,
                 path = %path,
-                message = %message,
+                rule_message = %message,
                 "WAF blocked response"
             );
             self.metrics.record_waf_blocked(method, path, rule_id);
@@ -7580,5 +7584,28 @@ mod help_tests {
         let mut shown = Vec::new();
         credentials_shown(&command, "barbacane", &mut shown);
         assert!(shown.is_empty(), "{shown:?}");
+    }
+}
+
+#[cfg(test)]
+mod log_flag_tests {
+    use clap::Parser;
+
+    /// `--log-format` and `--log-level` take the values the CLI reference
+    /// lists, in any case; another value is a usage error, not a silent
+    /// fallback or a filter that silences the gateway.
+    #[test]
+    fn the_log_flags_take_only_their_listed_values() {
+        let parse = |flag: &str, value: &str| {
+            super::Cli::try_parse_from(["barbacane", "serve", "--artifact", "a.bca", flag, value])
+        };
+        for value in ["json", "pretty", "JSON"] {
+            assert!(parse("--log-format", value).is_ok(), "{value}");
+        }
+        for value in ["error", "warn", "info", "debug", "trace", "DEBUG"] {
+            assert!(parse("--log-level", value).is_ok(), "{value}");
+        }
+        assert!(parse("--log-format", "xml").is_err());
+        assert!(parse("--log-level", "verbose").is_err());
     }
 }

@@ -181,46 +181,27 @@ Returns the gateway health status with uptime.
 GET /metrics
 ```
 
-Returns gateway metrics in Prometheus text exposition format.
+Returns gateway metrics in OpenMetrics text (`Content-Type: application/openmetrics-text; version=1.0.0`), which Prometheus reads. A counter's family is named without `_total`, and its samples with it.
 
 #### Response
 
 ```
-# HELP barbacane_requests_total Total number of HTTP requests processed
-# TYPE barbacane_requests_total counter
+# HELP barbacane_requests Total number of HTTP requests processed.
+# TYPE barbacane_requests counter
 barbacane_requests_total{method="GET",path="/users",status="200",api="users"} 42
-
-# HELP barbacane_request_duration_seconds HTTP request duration in seconds
+# HELP barbacane_request_duration_seconds HTTP request duration in seconds.
 # TYPE barbacane_request_duration_seconds histogram
 barbacane_request_duration_seconds_bucket{method="GET",path="/users",status="200",api="users",le="0.01"} 35
 ...
-
-# HELP barbacane_active_connections Number of currently active connections
+# HELP barbacane_active_connections Number of currently active connections.
 # TYPE barbacane_active_connections gauge
 barbacane_active_connections 5
+# EOF
 ```
 
 #### Available Metrics
 
-`api` is the file name, without its extension, of the spec the matched operation comes from (`users` for `users.yaml`), and `<unmatched>` for a request that matches no route, as `path` is.
-
-| Metric | Type | Labels | Description |
-|--------|------|--------|-------------|
-| `barbacane_requests_total` | counter | method, path, status, api | Total requests processed |
-| `barbacane_request_duration_seconds` | histogram | method, path, status, api | Request latency. A streamed response is recorded when its body ends (or the client leaves), so its latency runs to its last byte |
-| `barbacane_request_size_bytes` | histogram | method, path, status, api | Request body size |
-| `barbacane_response_size_bytes` | histogram | method, path, status, api | Response body size; for a streamed response, the bytes sent before it ended or the client left |
-| `barbacane_active_connections` | gauge | - | Current open connections |
-| `barbacane_connections_total` | counter | - | Total connections accepted |
-| `barbacane_validation_failures_total` | counter | method, path, reason | Validation errors |
-| `barbacane_middleware_duration_seconds` | histogram | middleware, phase | Middleware execution time |
-| `barbacane_dispatch_duration_seconds` | histogram | dispatcher | Dispatcher execution time; for a streamed response, until the stream ends |
-| `barbacane_dispatch_errors_total` | counter | dispatcher | Dispatches that failed: the dispatcher trapped, ran out of fuel or passed its deadline |
-| `barbacane_wasm_execution_duration_seconds` | histogram | plugin, function | Time of each plugin call; `function` is `init`, `on_request`, `on_response` or `dispatch` |
-| `barbacane_wasm_traps_total` | counter | plugin, function | Plugin calls that trapped, ran out of fuel or passed their deadline |
-| `barbacane_deprecated_route_requests_total` | counter | method, path, api | Requests to operations marked `deprecated: true` |
-| `barbacane_wasm_instances` | gauge | - | Plugin instances alive now |
-| `barbacane_wasm_instances_unpooled_total` | counter | - | Plugin instances allocated per request because the instance pool was full |
+The metrics, with their types and labels, are listed in [Observability](../guide/observability.md#available-metrics).
 
 #### Usage
 

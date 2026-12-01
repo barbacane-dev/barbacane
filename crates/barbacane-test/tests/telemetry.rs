@@ -16,6 +16,15 @@ fn fixture(name: &str) -> String {
         .to_string()
 }
 
+/// The value of the sample of `family` whose line holds every fragment.
+fn sample(body: &str, family: &str, fragments: &[&str]) -> Option<f64> {
+    body.lines()
+        .filter(|l| l.starts_with(family))
+        .find(|l| fragments.iter().all(|f| l.contains(f)))
+        .and_then(|l| l.rsplit(' ').next())
+        .and_then(|v| v.parse().ok())
+}
+
 #[tokio::test]
 async fn test_metrics_endpoint_returns_prometheus_format() {
     let gateway = TestGateway::from_spec(&fixture("minimal.yaml"))
@@ -29,33 +38,33 @@ async fn test_metrics_endpoint_returns_prometheus_format() {
     let resp = gateway.admin_get("/metrics").await.unwrap();
     assert_eq!(resp.status(), 200);
 
-    // Check content type is Prometheus format
+    // The body is OpenMetrics text, and the content type says so.
     let content_type = resp
         .headers()
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     assert!(
-        content_type.contains("text/plain"),
-        "Expected Prometheus text format, got: {}",
+        content_type.starts_with("application/openmetrics-text; version=1.0.0"),
+        "Expected the OpenMetrics content type, got: {}",
         content_type
     );
 
     let body = resp.text().await.unwrap();
 
-    // Should contain standard Barbacane metrics
-    assert!(
-        body.contains("barbacane_requests_total"),
-        "Missing barbacane_requests_total metric"
+    // The request is counted and timed, under its route and status.
+    let route = ["path=\"/health\"", "status=\"200\""];
+    assert_eq!(
+        sample(&body, "barbacane_requests_total{", &route),
+        Some(1.0),
+        "{body}"
     );
-    assert!(
-        body.contains("barbacane_request_duration_seconds"),
-        "Missing barbacane_request_duration_seconds metric"
+    assert_eq!(
+        sample(&body, "barbacane_request_duration_seconds_count{", &route),
+        Some(1.0),
+        "{body}"
     );
-    assert!(
-        body.contains("barbacane_active_connections"),
-        "Missing barbacane_active_connections metric"
-    );
+    assert!(body.ends_with("# EOF\n"), "{body}");
 }
 
 #[tokio::test]
@@ -74,11 +83,14 @@ async fn test_metrics_records_request_counts() {
     let resp = gateway.admin_get("/metrics").await.unwrap();
     let body = resp.text().await.unwrap();
 
-    // Should have recorded the requests
-    // The metric line format is: barbacane_requests_total{...} <count>
-    assert!(
-        body.contains("barbacane_requests_total"),
-        "Metrics should contain request counter"
+    assert_eq!(
+        sample(
+            &body,
+            "barbacane_requests_total{",
+            &["path=\"/health\"", "status=\"200\""]
+        ),
+        Some(3.0),
+        "{body}"
     );
 }
 
@@ -100,9 +112,14 @@ async fn test_metrics_records_validation_failures() {
     let resp = gateway.admin_get("/metrics").await.unwrap();
     let body = resp.text().await.unwrap();
 
-    assert!(
-        body.contains("barbacane_validation_failures_total"),
-        "Metrics should contain validation failure counter"
+    assert_eq!(
+        sample(
+            &body,
+            "barbacane_validation_failures_total{",
+            &["path=\"/users\""]
+        ),
+        Some(1.0),
+        "{body}"
     );
 }
 
@@ -120,15 +137,10 @@ async fn test_metrics_records_404_responses() {
     let resp = gateway.admin_get("/metrics").await.unwrap();
     let body = resp.text().await.unwrap();
 
-    // Should have recorded the 404 request
-    assert!(
-        body.contains("barbacane_requests_total"),
-        "Metrics should contain request counter"
-    );
-    // The metric should include status=404 label
-    assert!(
-        body.contains("status=\"404\""),
-        "Metrics should record 404 status"
+    assert_eq!(
+        sample(&body, "barbacane_requests_total{", &["status=\"404\""]),
+        Some(1.0),
+        "{body}"
     );
 }
 
@@ -145,11 +157,9 @@ async fn test_metrics_connection_tracking() {
     let resp = gateway.admin_get("/metrics").await.unwrap();
     let body = resp.text().await.unwrap();
 
-    // Should have connection metrics
-    assert!(
-        body.contains("barbacane_connections_total"),
-        "Metrics should contain connections_total counter"
-    );
+    // The connection the request came on is counted.
+    let connections = sample(&body, "barbacane_connections_total", &[]).expect("the counter");
+    assert!(connections >= 1.0, "{body}");
 }
 
 #[tokio::test]
