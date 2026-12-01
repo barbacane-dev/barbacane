@@ -253,3 +253,53 @@ async fn concurrent_deploys_end_on_the_stored_deployment() {
         assert_eq!(last, stored, "round {round}");
     }
 }
+
+/// Deleting a project ends its data planes' sessions for good: they are told
+/// not to register again, since their key went with the project.
+#[tokio::test]
+async fn deleting_a_project_ends_its_sessions_for_good() {
+    let Some((pool, base)) = serve().await else {
+        eprintln!("skip: database not available");
+        return;
+    };
+    let Session {
+        project, mut ws, ..
+    } = registered_session(&pool, &base).await;
+
+    let deleted = reqwest::Client::new()
+        .delete(format!("{base}/projects/{project}"))
+        .send()
+        .await
+        .expect("delete");
+    assert_eq!(deleted.status(), 204);
+
+    let notice = disconnect_notice(&mut ws).await;
+    assert_eq!(notice["reason"], "project deleted", "{notice}");
+    assert_eq!(notice["reconnect"], false, "{notice}");
+}
+
+/// A project deleted where this control plane does not see it, as through
+/// another instance, ends its sessions at the next recheck, for good too.
+#[tokio::test]
+async fn a_project_deleted_elsewhere_ends_its_sessions_for_good() {
+    let Some((pool, base)) = serve_with(ConnectionManager::with_recheck_period(
+        Duration::from_millis(200),
+    ))
+    .await
+    else {
+        eprintln!("skip: database not available");
+        return;
+    };
+    let Session {
+        project, mut ws, ..
+    } = registered_session(&pool, &base).await;
+
+    assert!(ProjectsRepository::new(pool.clone())
+        .delete(project)
+        .await
+        .expect("delete"));
+
+    let notice = disconnect_notice(&mut ws).await;
+    assert_eq!(notice["reason"], "project deleted", "{notice}");
+    assert_eq!(notice["reconnect"], false, "{notice}");
+}

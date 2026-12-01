@@ -24,6 +24,8 @@ pub enum SessionEnd {
     Silent,
     /// The data plane's record was deleted.
     Removed,
+    /// The data plane's project was deleted, with its keys.
+    ProjectDeleted,
     /// The control plane is shutting down.
     ShuttingDown,
 }
@@ -36,14 +38,15 @@ impl SessionEnd {
             Self::KeyInactive => "API key revoked or expired",
             Self::Silent => "no message from the data plane",
             Self::Removed => "data plane removed",
+            Self::ProjectDeleted => "project deleted",
             Self::ShuttingDown => "control plane shutting down",
         }
     }
 
-    /// Whether the data plane registers again: not once its record is
-    /// deleted.
+    /// Whether the data plane registers again: not once its record or its
+    /// project is deleted.
     pub fn reconnect(self) -> bool {
-        self != Self::Removed
+        !matches!(self, Self::Removed | Self::ProjectDeleted)
     }
 }
 
@@ -209,6 +212,19 @@ impl ConnectionManager {
         if let Some(conn) = self.take(data_plane_id) {
             conn.close.send_replace(Some(SessionEnd::Removed));
         }
+    }
+
+    /// End the sessions of a deleted project's data planes. Returns how many
+    /// were signalled.
+    pub fn close_project(&self, project_id: Uuid) -> usize {
+        let mut closed = 0;
+        for id in self.list_for_project(project_id) {
+            if let Some(conn) = self.take(id) {
+                conn.close.send_replace(Some(SessionEnd::ProjectDeleted));
+                closed += 1;
+            }
+        }
+        closed
     }
 
     /// Forget the connection of a session that ended.

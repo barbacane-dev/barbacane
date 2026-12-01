@@ -101,6 +101,8 @@ pub async fn delete_project(
     let repo = ProjectsRepository::new(state.pool.clone());
     let deleted = repo.delete(id).await?;
     if deleted {
+        // Its data planes' records and keys went with it.
+        state.connection_manager.close_project(id);
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ProblemDetails::not_found(format!(
