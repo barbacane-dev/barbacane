@@ -1,0 +1,86 @@
+openapi: "3.1.0"
+info:
+  title: CORS Per Method Test API
+  version: "1.0.0"
+  description: >-
+    A preflight is judged by the CORS configuration of the method it asks
+    about, and a refused origin gets no CORS header, not even an upstream's.
+
+paths:
+  /per-method:
+    get:
+      operationId: perMethodGet
+      x-barbacane-middlewares:
+        - name: cors
+          config:
+            allowed_origins: ["https://open.example"]
+            allowed_methods: ["GET", "POST"]
+      x-barbacane-dispatch:
+        name: mock
+        config:
+          status: 200
+          body: '{}'
+      responses:
+        "200":
+          description: Success
+    post:
+      operationId: perMethodPost
+      x-barbacane-middlewares:
+        - name: cors
+          config:
+            allowed_origins: ["https://strict.example"]
+            allowed_methods: ["POST"]
+      x-barbacane-dispatch:
+        name: mock
+        config:
+          status: 200
+          body: '{}'
+      responses:
+        "200":
+          description: Success
+  /post-cors:
+    get:
+      operationId: postCorsGet
+      x-barbacane-dispatch:
+        name: mock
+        config:
+          status: 200
+          body: '{}'
+      responses:
+        "200":
+          description: Success
+    post:
+      operationId: postCorsPost
+      x-barbacane-middlewares:
+        - name: cors
+          config:
+            allowed_origins: ["https://strict.example"]
+            allowed_methods: ["POST"]
+      x-barbacane-dispatch:
+        name: mock
+        config:
+          status: 200
+          body: '{}'
+      responses:
+        "200":
+          description: Success
+  /reflecting:
+    get:
+      operationId: reflectingGet
+      x-barbacane-middlewares:
+        - name: cors
+          config:
+            allowed_origins: ["https://strict.example"]
+            allow_credentials: true
+            expose_headers: ["X-Id"]
+      x-barbacane-dispatch:
+        name: mock
+        config:
+          status: 200
+          body: '{}'
+          headers:
+            access-control-allow-origin: https://evil.example
+            access-control-allow-credentials: "true"
+      responses:
+        "200":
+          description: Success

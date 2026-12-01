@@ -2087,39 +2087,43 @@ impl Gateway {
                     && headers.contains_key("origin")
                     && headers.contains_key("access-control-request-method")
                 {
-                    // Try to handle as CORS preflight by finding an operation with CORS middleware
-                    if let Some(first_method) = allowed.first() {
-                        if let RouteMatch::Found { entry, params: _ } =
-                            self.router.lookup(&path, first_method)
-                        {
-                            let operation = &self.operations[entry.operation_index];
-
-                            // Check if this operation has a CORS middleware
-                            let cors_middleware =
-                                operation.middlewares.iter().find(|mw| mw.name == "cors");
-
-                            if let Some(cors_mw) = cors_middleware {
-                                // Execute only the CORS middleware for preflight
-                                let response = self
-                                    .handle_cors_preflight(
-                                        cors_mw,
-                                        &headers,
-                                        &request_id,
-                                        &trace_id,
-                                    )
-                                    .await;
-                                self.record_request_metrics(
-                                    &method_str,
-                                    UNMATCHED_ROUTE_LABEL,
-                                    UNMATCHED_ROUTE_LABEL,
-                                    response.status().as_u16(),
-                                    0,
-                                    0,
-                                    start_time,
-                                );
-                                return Ok(box_full(response));
-                            }
-                        }
+                    // The preflight is judged by the operation of the method it
+                    // asks about, with that operation's CORS configuration. For
+                    // a method the path does not serve, which no request can
+                    // reach, the first operation with one answers.
+                    let requested = headers
+                        .get("access-control-request-method")
+                        .map(|m| m.trim().to_ascii_uppercase());
+                    let candidates: Vec<String> = match requested {
+                        Some(m) if allowed.contains(&m) => vec![m],
+                        _ => allowed.clone(),
+                    };
+                    let cors = candidates.iter().find_map(|candidate| {
+                        let RouteMatch::Found { entry, params: _ } =
+                            self.router.lookup(&path, candidate)
+                        else {
+                            return None;
+                        };
+                        self.operations[entry.operation_index]
+                            .middlewares
+                            .iter()
+                            .find(|mw| mw.name == "cors")
+                    });
+                    if let Some(cors_mw) = cors {
+                        // Execute only the CORS middleware for preflight
+                        let response = self
+                            .handle_cors_preflight(cors_mw, &headers, &request_id, &trace_id)
+                            .await;
+                        self.record_request_metrics(
+                            &method_str,
+                            UNMATCHED_ROUTE_LABEL,
+                            UNMATCHED_ROUTE_LABEL,
+                            response.status().as_u16(),
+                            0,
+                            0,
+                            start_time,
+                        );
+                        return Ok(box_full(response));
                     }
                 }
 

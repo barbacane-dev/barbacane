@@ -110,10 +110,26 @@ impl Cors {
 
     /// Add CORS headers to response.
     pub fn on_response(&mut self, mut resp: Response) -> Response {
+        let origin = context::get("cors.origin");
+        if !self.wildcard_active() && origin.is_none() {
+            // No origin, or a refused one: no CORS header, not even one the
+            // upstream set, which would make the response readable from an
+            // origin the policy refuses.
+            let cors: Vec<String> = resp
+                .headers
+                .keys()
+                .filter(|name| name.starts_with("access-control-"))
+                .cloned()
+                .collect();
+            for name in cors {
+                resp.remove_header(&name);
+            }
+            return resp;
+        }
         if self.wildcard_active() {
             // Non-credentialed wildcard: a constant `*` works without the origin.
             resp.set_header("access-control-allow-origin", "*");
-        } else if let Some(origin) = context::get("cors.origin") {
+        } else if let Some(origin) = origin {
             // Reflect the specific origin validated in on_request, and Vary on it
             // so caches don't serve one origin's response to another.
             resp.set_header(
@@ -814,8 +830,10 @@ mod tests {
 
     #[test]
     fn test_on_response_with_credentials() {
+        mock_host::reset();
         let mut cors = create_test_cors(vec!["https://example.com".to_string()]);
         cors.allow_credentials = true;
+        let _ = cors.on_request(create_request("GET", Some("https://example.com")));
         let response = Response::new(200).with_body(b"test".to_vec());
 
         let modified = cors.on_response(response);
@@ -825,19 +843,44 @@ mod tests {
         );
     }
 
+    /// With credentials, `*` matches no origin (the Fetch standard forbids
+    /// it), so every origin is refused and gets no CORS header.
     #[test]
     fn test_on_response_wildcard_with_credentials_no_wildcard_header() {
         mock_host::reset();
         let mut cors = create_test_cors(vec!["*".to_string()]);
         cors.allow_credentials = true;
+        let _ = cors.on_request(create_request("GET", Some("https://app.example")));
         let response = Response::new(200).with_body(b"test".to_vec());
 
         let modified = cors.on_response(response);
-        // Should not add wildcard ACAO when credentials are enabled
-        assert!(!modified.headers.contains_key("access-control-allow-origin"));
-        assert_eq!(
-            modified.header("access-control-allow-credentials"),
-            Some("true")
+        assert!(!modified
+            .headers
+            .keys()
+            .any(|k| k.starts_with("access-control-")));
+    }
+
+    /// A refused origin gets no CORS header, none of the plugin's and none
+    /// an upstream set.
+    #[test]
+    fn a_refused_origin_gets_no_cors_header() {
+        mock_host::reset();
+        let mut cors = create_test_cors(vec!["https://example.com".to_string()]);
+        cors.allow_credentials = true;
+        cors.expose_headers = vec!["x-id".to_string()];
+        let _ = cors.on_request(create_request("GET", Some("https://evil.example")));
+        let upstream = Response::new(200)
+            .with_header("access-control-allow-origin", "https://evil.example")
+            .with_header("access-control-allow-credentials", "true");
+
+        let modified = cors.on_response(upstream);
+        assert!(
+            !modified
+                .headers
+                .keys()
+                .any(|k| k.starts_with("access-control-")),
+            "{:?}",
+            modified.headers
         );
     }
 

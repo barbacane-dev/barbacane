@@ -2186,3 +2186,80 @@ async fn a_short_circuit_goes_through_the_earlier_middlewares_responses() {
         "{metrics}"
     );
 }
+
+/// A preflight is judged by the CORS configuration of the operation for the
+/// method it asks about, whatever the other methods of the path configure.
+#[tokio::test]
+async fn a_preflight_is_judged_by_the_method_it_asks_about() {
+    let gateway = TestGateway::from_spec(&fixture("cors-per-method.yaml"))
+        .await
+        .expect("failed to start gateway");
+    let preflight = |path: &'static str, origin: &'static str, method: &'static str| {
+        gateway
+            .request_builder(reqwest::Method::OPTIONS, path)
+            .header("origin", origin)
+            .header("access-control-request-method", method)
+            .send()
+    };
+    // GET allows open.example; POST does not.
+    assert_eq!(
+        preflight("/per-method", "https://open.example", "POST")
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    assert_eq!(
+        preflight("/per-method", "https://strict.example", "POST")
+            .await
+            .unwrap()
+            .status(),
+        204
+    );
+    // Only POST configures CORS: its preflight is answered.
+    assert_eq!(
+        preflight("/post-cors", "https://strict.example", "POST")
+            .await
+            .unwrap()
+            .status(),
+        204
+    );
+}
+
+/// A refused origin gets no CORS header: none of the plugin's, and none an
+/// upstream set.
+#[tokio::test]
+async fn a_refused_origin_gets_no_cors_header() {
+    let gateway = TestGateway::from_spec(&fixture("cors-per-method.yaml"))
+        .await
+        .expect("failed to start gateway");
+    let resp = gateway
+        .request_builder(reqwest::Method::GET, "/reflecting")
+        .header("origin", "https://evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let cors: Vec<String> = resp
+        .headers()
+        .keys()
+        .map(|name| name.as_str().to_string())
+        .filter(|name| name.starts_with("access-control-"))
+        .collect();
+    assert!(cors.is_empty(), "{cors:?}");
+
+    let allowed = gateway
+        .request_builder(reqwest::Method::GET, "/reflecting")
+        .header("origin", "https://strict.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        allowed.headers()["access-control-allow-origin"],
+        "https://strict.example"
+    );
+    assert_eq!(
+        allowed.headers()["access-control-allow-credentials"],
+        "true"
+    );
+}
