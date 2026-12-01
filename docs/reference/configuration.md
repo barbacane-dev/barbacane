@@ -144,7 +144,9 @@ can send it artifacts cannot also choose the key that vouches for them.
 To rotate the key, generate a new one, sign new artifacts with it, and update
 `BARBACANE_TRUSTED_PUBKEY` on each data plane as you deploy them: a data plane
 pins one key at a time, so restart it with the new key and the newly signed
-artifact together.
+artifact together. In connected mode, deploy the newly signed artifact first:
+a data plane restarted with the new key finds that the `current.bca` it kept
+no longer loads, and starts from the project's deployment instead.
 
 When a data plane refuses an artifact, the error says which case it is: no key
 pinned (`no trusted signing key`), an unsigned artifact (`the artifact is
