@@ -89,7 +89,7 @@ This list is the gateway's metrics: their names, types and label names are what 
 | `barbacane_deprecated_route_requests_total` | counter | method, path, api | Requests to deprecated operations |
 | `barbacane_upstream_endpoint_requests_total` | counter | endpoint, outcome | Attempts sent to an `endpoints` pool member; `outcome` is `success` or `failure` |
 | `barbacane_upstream_endpoint_retries_total` | counter | endpoint | Attempts sent to an endpoint after another one failed |
-| `barbacane_upstream_endpoint_circuit_state` | gauge | endpoint | An endpoint's circuit breaker: 0 closed, 1 open, 2 half-open |
+| `barbacane_upstream_endpoint_circuit_state` | gauge | endpoint | An endpoint's circuit breaker as of the last request to its pool: 0 closed, 1 open, 2 half-open |
 | `barbacane_plugin_metrics_dropped_total` | counter | plugin, reason | Plugin metric writes refused, as [plugin metrics](#plugin-metrics) describes |
 | `barbacane_waf_matched_total` | counter | method, path, rule_id | WAF rules that matched, whether or not the request was blocked ([WAF](waf.md)) |
 | `barbacane_waf_blocked_total` | counter | method, path, rule_id | Requests the WAF interrupted, by the rule that did it |
