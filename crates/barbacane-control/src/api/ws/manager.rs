@@ -230,16 +230,21 @@ impl ConnectionManager {
             .unwrap_or(0)
     }
 
-    /// Send a message to a specific data plane.
+    /// Send a message to a specific data plane. The map's guard is released
+    /// before waiting for room in the session's channel, so a session that
+    /// ends meanwhile can unregister.
     pub async fn send(
         &self,
         data_plane_id: Uuid,
         message: ControlPlaneMessage,
     ) -> Result<(), mpsc::error::SendError<ControlPlaneMessage>> {
-        if let Some(conn) = self.connections.get(&data_plane_id) {
-            conn.tx.send(message).await
-        } else {
-            Err(mpsc::error::SendError(message))
+        let tx = self
+            .connections
+            .get(&data_plane_id)
+            .map(|conn| conn.tx.clone());
+        match tx {
+            Some(tx) => tx.send(message).await,
+            None => Err(mpsc::error::SendError(message)),
         }
     }
 
@@ -320,5 +325,42 @@ mod tests {
 
         manager.unregister(kept_id);
         assert_eq!(manager.connected(), 0);
+    }
+
+    /// A send waiting for room in a full session channel holds no lock, so
+    /// the session can be forgotten meanwhile (which then ends the wait).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_send_waiting_on_a_full_session_does_not_block_its_unregistering() {
+        let ack = || ControlPlaneMessage::HeartbeatAck {
+            drift_detected: false,
+        };
+        let manager = Arc::new(ConnectionManager::new());
+        let id = Uuid::new_v4();
+        let (tx, rx) = mpsc::channel(1);
+        manager.register(id, Uuid::new_v4(), Uuid::new_v4(), tx);
+        manager.send(id, ack()).await.expect("room for one");
+        let sending = tokio::spawn({
+            let manager = Arc::clone(&manager);
+            async move { manager.send(id, ack()).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        let unregistering = tokio::task::spawn_blocking({
+            let manager = Arc::clone(&manager);
+            move || manager.unregister(id)
+        });
+        let unregistered =
+            tokio::time::timeout(std::time::Duration::from_secs(2), unregistering).await;
+        // The session's receiver goes with it, which ends the waiting send.
+        drop(rx);
+        assert!(
+            unregistered.is_ok(),
+            "unregister waited on the pending send"
+        );
+        let sent = tokio::time::timeout(std::time::Duration::from_secs(2), sending)
+            .await
+            .expect("the send ends")
+            .expect("the task");
+        assert!(sent.is_err(), "the session is gone");
     }
 }
