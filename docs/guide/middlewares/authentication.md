@@ -154,7 +154,7 @@ Sets headers for downstream:
 
 - `401 Unauthorized` — Missing token, invalid token, or inactive token
 - `403 Forbidden` — Token lacks required scopes
-- `503 Service Unavailable` (`urn:barbacane:error:introspection-unavailable`) — The introspection endpoint cannot be reached or answers something the plugin cannot read
+- `503 Service Unavailable` (`urn:barbacane:error:introspection-unavailable`) — The introspection endpoint cannot be reached or answers something the plugin cannot read; the data plane logs the cause as a `token introspection failed` warning
 
 Includes RFC 6750 `WWW-Authenticate` header with error details.
 

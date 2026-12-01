@@ -2324,6 +2324,7 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                 let result_json = match result {
                     Some(Ok(r)) => serde_json::to_vec(&r),
                     Some(Err(e)) => {
+                        tracing::warn!(topic = %message.topic, error = %e, "Kafka publish failed");
                         let error_result =
                             crate::broker::PublishResult::failure(message.topic, e.to_string());
                         serde_json::to_vec(&error_result)
@@ -2435,6 +2436,7 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                 let result_json = match result {
                     Some(Ok(r)) => serde_json::to_vec(&r),
                     Some(Err(e)) => {
+                        tracing::warn!(subject = %message.topic, error = %e, "NATS publish failed");
                         let error_result =
                             crate::broker::PublishResult::failure(message.topic, e.to_string());
                         serde_json::to_vec(&error_result)
