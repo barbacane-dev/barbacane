@@ -1898,7 +1898,7 @@ impl Gateway {
                             method = %method_str,
                             path = %route_path,
                             inbound_score = inspection.inbound_score(),
-                            message = %message,
+                            rule_message = %message,
                             "WAF blocked request"
                         );
                         self.metrics
@@ -3416,7 +3416,7 @@ impl Gateway {
                 status,
                 method = %method,
                 path = %path,
-                message = %message,
+                rule_message = %message,
                 "WAF blocked response"
             );
             self.metrics.record_waf_blocked(method, path, rule_id);

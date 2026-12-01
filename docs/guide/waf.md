@@ -175,8 +175,10 @@ match on most requests, so they dominate the counter by volume. Filter them out
 when reading the tuning signal: the rule ids that matter are the ones that
 carry a score.
 
-A blocked request is logged at WARN with the rule id, the accumulated anomaly
-score and the rule's message, and answers `403` with an RFC 9457 body. The rule
+A blocked request is logged at WARN as `WAF blocked request` (a blocked
+response as `WAF blocked response`), with the rule id, the accumulated anomaly
+score and the rule's message in `rule_message`, and answers `403` with an
+RFC 9457 body. The rule
 id and message appear in the response body only in dev mode: in production they
 tell an attacker exactly which rule to shape the next payload around.
 
@@ -189,6 +191,7 @@ rules that contributed are in the score:
 
 ```json
 {"level":"WARN","message":"WAF blocked request","rule_id":949110,
+ "rule_message":"Inbound Anomaly Score Exceeded (Total Score: 18)",
  "status":403,"inbound_score":18,"path":"/search"}
 ```
 
