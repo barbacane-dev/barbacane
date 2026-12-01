@@ -79,7 +79,7 @@ x-barbacane-middlewares:
 
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
-| `strip_prefix` | string | - | Remove prefix from path (e.g., `/api/v2`) |
+| `strip_prefix` | string | - | Remove a prefix of whole segments from the path (e.g., `/api/v2` strips `/api/v2/users`, not `/api/v20/users`) |
 | `add_prefix` | string | - | Add prefix to path (e.g., `/internal`) |
 | `replace.pattern` | string | - | Regex pattern to match in path |
 | `replace.replacement` | string | - | Replacement string (supports regex capture groups) |
@@ -318,6 +318,8 @@ Transformations are applied in this order:
 
 ---
 
+The gateway sets `x-request-id` and `x-trace-id` on every response after the middlewares run, so changes to those two do not reach the client. `server`, `x-content-type-options` and `x-frame-options` are set only when the response has none: a value set or kept here is the one sent.
+
 ## redirect
 
 Redirects requests based on configurable path rules. Supports exact path matching, prefix matching with path rewriting, configurable status codes (301/302/307/308), and query string preservation.
@@ -342,7 +344,7 @@ x-barbacane-middlewares:
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
 | `status_code` | integer | `302` | Default HTTP status code for redirects (301, 302, 307, 308) |
-| `preserve_query` | boolean | `true` | Append the original query string to the redirect target |
+| `preserve_query` | boolean | `true` | Join the request's query to the redirect target's: after the target's own query with `&`, before its fragment |
 | `rules` | array | **required** | Redirect rules evaluated in order; first match wins |
 
 ### Rule properties

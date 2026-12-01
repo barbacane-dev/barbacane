@@ -142,15 +142,11 @@ impl S3Dispatcher {
         let (host, s3_path, origin) = if use_path_style {
             match &self.endpoint {
                 Some(ep) => {
-                    // Custom endpoint: extract host for the Host header; keep
-                    // full endpoint URL as the base for the outbound request.
-                    let without_scheme = ep
-                        .trim_start_matches("https://")
-                        .trim_start_matches("http://")
-                        .trim_end_matches('/');
-                    let host = without_scheme.to_string();
-                    let path = format!("/{}/{}", bucket, key);
-                    (host, path, ep.trim_end_matches('/').to_string())
+                    // The endpoint's path prefix comes before the bucket's
+                    // path, signed and sent alike.
+                    let (host, prefix, origin) = endpoint_parts(ep);
+                    let path = format!("{prefix}/{bucket}/{key}");
+                    (host, path, origin)
                 }
                 None => {
                     let host = format!("s3.{}.amazonaws.com", self.region);
@@ -448,6 +444,26 @@ fn current_timestamp() -> u64 {
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────────
+
+/// The Host to sign, the path prefix and the origin of a custom endpoint
+/// (`scheme://host[:port][/prefix]`). The Host carries the port only when it
+/// is not the scheme's default, as an HTTP client sends it.
+fn endpoint_parts(endpoint: &str) -> (String, String, String) {
+    let (scheme, rest) = endpoint.split_once("://").unwrap_or(("https", endpoint));
+    let rest = rest.trim_end_matches('/');
+    let (authority, prefix) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let default_port = if scheme.eq_ignore_ascii_case("http") {
+        ":80"
+    } else {
+        ":443"
+    };
+    let host = authority.strip_suffix(default_port).unwrap_or(authority);
+    (
+        host.to_string(),
+        prefix.to_string(),
+        format!("{scheme}://{authority}"),
+    )
+}
 
 #[cfg(test)]
 mod tests {
@@ -822,6 +838,31 @@ mod tests {
         );
         assert_eq!(req.url, "http://localhost:9000/test/file.txt");
         assert_eq!(req.headers["host"], "localhost:9000");
+    }
+
+    /// An endpoint's path prefix stays in the URL, under the bucket's path,
+    /// and out of the signed Host, which is the authority alone; a default
+    /// port is left out of the Host, as an HTTP client sends it.
+    #[test]
+    fn a_custom_endpoint_with_a_prefix_or_a_default_port() {
+        let build = |endpoint: &str| {
+            make_dispatcher(Some("test"), Some(endpoint)).build_s3_request(
+                "test",
+                "file.txt",
+                "GET",
+                None,
+                None,
+                &BTreeMap::new(),
+                TEST_TS,
+            )
+        };
+        let req = build("http://gw.example/storage/");
+        assert_eq!(req.url, "http://gw.example/storage/test/file.txt");
+        assert_eq!(req.headers["host"], "gw.example");
+
+        let req = build("https://s3.example.com:443");
+        assert_eq!(req.url, "https://s3.example.com:443/test/file.txt");
+        assert_eq!(req.headers["host"], "s3.example.com");
     }
 
     // ── Request content (build_s3_request) ────────────────────────────────

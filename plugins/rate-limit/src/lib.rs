@@ -230,14 +230,13 @@ impl RateLimit {
         ))
         .into_response();
 
-        // IETF draft rate limit headers
+        // IETF draft rate limit headers. `reset` is delta seconds: until a
+        // request is admitted again, or the whole window.
+        let reset = result.retry_after.unwrap_or(u64::from(self.window));
         resp.set_header("ratelimit-policy", policy_header.to_string());
         resp.set_header(
             "ratelimit",
-            format!(
-                "limit={}, remaining=0, reset={}",
-                result.limit, result.reset
-            ),
+            format!("limit={}, remaining=0, reset={reset}", result.limit),
         );
 
         // Retry-After header
@@ -539,9 +538,12 @@ mod tests {
             response.header("ratelimit-policy").unwrap(),
             "default;q=10;w=60"
         );
+        // `reset` is the seconds until the quota frees (the draft's delta
+        // seconds), not the Unix time `x-ratelimit-reset` carries: here the
+        // whole window, as the host gave no `retry_after`.
         assert_eq!(
             response.header("ratelimit").unwrap(),
-            "limit=10, remaining=0, reset=1234567890"
+            "limit=10, remaining=0, reset=60"
         );
         assert!(!response.headers.contains_key("retry-after"));
     }
@@ -567,6 +569,10 @@ mod tests {
         let response = rate_limit.too_many_requests_response(&result, "default;q=10;w=60");
 
         assert_eq!(response.header("retry-after").unwrap(), "30");
+        assert_eq!(
+            response.header("ratelimit").unwrap(),
+            "limit=10, remaining=0, reset=30"
+        );
     }
 
     #[test]

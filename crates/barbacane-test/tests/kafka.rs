@@ -70,11 +70,16 @@ async fn broker() -> Option<(String, Client)> {
 
 /// A new topic with one partition, so a test reads only its own records.
 async fn new_topic(client: &Client) -> String {
+    new_topic_with(client, 1).await
+}
+
+/// A new topic with `partitions` partitions.
+async fn new_topic_with(client: &Client, partitions: i32) -> String {
     let topic = format!("barbacane-test-{}", uuid::Uuid::new_v4().simple());
     client
         .controller_client()
         .expect("controller client")
-        .create_topic(&topic, 1, 1, 5_000)
+        .create_topic(&topic, partitions, 1, 5_000)
         .await
         .expect("create the topic");
     topic
@@ -179,4 +184,52 @@ async fn the_egress_guard_keeps_the_plugin_from_a_loopback_broker() {
         .expect("fetch");
     assert!(records.is_empty(), "nothing published: {records:?}");
     assert_eq!(high_watermark, 0);
+}
+
+/// Records go to the partition their key hashes to, as Kafka's default
+/// partitioner sends them: one key always to the same one, keys spread over
+/// the topic's partitions, and the 202 names where each landed.
+#[tokio::test]
+async fn records_are_spread_over_the_partitions_by_key() {
+    let Some((brokers, client)) = broker().await else {
+        return;
+    };
+    let topic = new_topic_with(&client, 3).await;
+    let gateway = gateway(&brokers, &topic, &[]).await;
+
+    let mut by_key = std::collections::HashMap::new();
+    for i in 0..12 {
+        let key = format!("order-{}", i % 6);
+        let resp = gateway
+            .request_builder(reqwest::Method::POST, "/events/orders")
+            .header("content-type", "application/json")
+            .header("x-order-key", &key)
+            .body(ORDER)
+            .send()
+            .await
+            .expect("request");
+        assert_eq!(resp.status(), 202);
+        let ack: serde_json::Value = resp.json().await.expect("json");
+        let landed = ack["partition"].as_i64().expect("a partition");
+        let offset = ack["offset"].as_i64().expect("an offset");
+        if let Some(first) = by_key.insert(key.clone(), landed) {
+            assert_eq!(first, landed, "{key} stays on one partition");
+        }
+        let partition = client
+            .partition_client(
+                &topic,
+                i32::try_from(landed).unwrap(),
+                UnknownTopicHandling::Retry,
+            )
+            .await
+            .expect("partition client");
+        let (records, _) = partition
+            .fetch_records(offset, 1..1_000_000, 1_000)
+            .await
+            .expect("fetch");
+        let record = &records.first().expect("the record").record;
+        assert_eq!(record.key.as_deref(), Some(key.as_bytes()));
+    }
+    let partitions: std::collections::BTreeSet<i64> = by_key.values().copied().collect();
+    assert!(partitions.len() > 1, "keys spread: {by_key:?}");
 }

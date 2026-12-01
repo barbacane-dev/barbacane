@@ -41,7 +41,7 @@ x-barbacane-middlewares:
         e: AQAB
 ```
 
-Every token must carry a valid signature under `public_key_jwk`: without the key, tokens are rejected with `401` at the signature step. RSA keys verify `RS256`, `RS384` and `RS512`; EC keys (`crv`, `x`, `y`) verify `ES256` and `ES384`. `HS256`/`HS384`/`HS512` and `none` are rejected. When the key sets `alg` or `use`, the token must match them.
+Every token must carry a valid signature under `public_key_jwk`: without the key, tokens are rejected with `401` at the signature step. RSA keys verify `RS256`, `RS384` and `RS512`; EC keys (`crv`, `x`, `y`) verify `ES256` and `ES384`. `HS256`/`HS384`/`HS512` and `none` are rejected. When the key sets `alg` or `use`, the token must match them. The key's `kid` is accepted and not matched: the one key verifies every token.
 
 To verify against keys an identity provider publishes at a JWKS URL, with rotation, use [`oidc-auth`](#oidc-auth).
 
@@ -189,6 +189,8 @@ x-barbacane-middlewares:
 | `jwks_refresh_seconds` | integer | `300` | How long the discovery document and the JWKS are kept, shared by every request, before they are fetched again (seconds) |
 | `timeout` | float | `5.0` | HTTP timeout for discovery and JWKS calls (seconds), at most 60 |
 | `allow_query_token` | boolean | `false` | Allow token extraction from the `access_token` query parameter ([RFC 6750 §2.3](https://datatracker.ietf.org/doc/html/rfc6750#section-2.3)). Use with caution — tokens in URLs risk leaking via logs and referer headers. |
+| `groups_claim` | string | - | Claim the consumer groups come from, in place of `scope`: a name (`roles`) or a JSON Pointer to a nested claim (`/realm_access/roles`) |
+| `groups_claim_separator` | string | - | Splits a string-valued `groups_claim` into several groups; without it, a string claim is one group (an array claim is always one group per item) |
 
 ### How it works
 
@@ -205,7 +207,7 @@ x-barbacane-middlewares:
 
 Sets headers for downstream:
 - `x-auth-consumer` — Consumer identifier (from `sub` claim)
-- `x-auth-consumer-groups` — Comma-separated groups (from `scope`, space→comma)
+- `x-auth-consumer-groups` — Comma-separated groups: from `groups_claim` when set, else from `scope` (space→comma)
 - `x-auth-sub` — Subject (user ID)
 - `x-auth-scope` — Token scopes
 - `x-auth-claims` — Full JWT payload as JSON

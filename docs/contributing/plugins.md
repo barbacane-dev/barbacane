@@ -275,7 +275,7 @@ pub struct Response {
 
 Build one with `Response::new(status)` and `with_header`, `with_headers`, `with_body`, or `Response::text(status, headers, &str)`; `Response::default()` is an empty `200`. Helper methods: `body_str() -> Option<&str>`, `set_body_text(&str)`.
 
-`headers` maps each lower-case name to its values, one per header field, in the order they are sent: an upstream's two `set-cookie` fields are two values, and the client gets two fields. Read one with `header(name) -> Option<&str>` (the first value) or `header_values(name) -> &[String]`; write with `set_header(name, value)` (replaces the values), `append_header(name, value)` (one more field) and `remove_header(name)`. `with_header` sets, as `set_header` does. Request headers stay one value per name.
+`headers` maps each lower-case name to its values, one per header field, in the order they are sent: an upstream's two `set-cookie` fields are two values, and the client gets two fields. Read one with `header(name) -> Option<&str>` (the first value) or `header_values(name) -> &[String]`; write with `set_header(name, value)` (replaces the values), `append_header(name, value)` (one more field) and `remove_header(name)`. `with_header` sets, as `set_header` does. Every method takes a name in any case and keeps it lower-case, and a response read from JSON has its names lower-cased, so `Cache-Control` set by one plugin is the `cache-control` the next one reads; build `headers` through these methods rather than inserting into the map. Request headers stay one value per name.
 
 ```rust
 let denied = Response::new(403)

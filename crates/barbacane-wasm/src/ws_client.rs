@@ -36,17 +36,26 @@ fn connect_timeout(requested_ms: u64) -> Duration {
     Duration::from_millis(requested_ms.min(MAX_CONNECT_TIMEOUT_MS))
 }
 
+/// An upstream WebSocket, and the subprotocol its handshake chose.
+#[derive(Debug)]
+pub struct UpstreamWs {
+    pub stream: UpstreamWsStream,
+    /// The upstream's `Sec-WebSocket-Protocol` answer, which the client's 101
+    /// repeats.
+    pub protocol: Option<String>,
+}
+
 /// Connect to an upstream WebSocket endpoint.
 ///
-/// Returns the established WebSocket stream on success, or an error string
-/// on failure (to be stored in `last_http_result` for the plugin to read).
+/// Returns the established WebSocket on success, or an error string on
+/// failure (to be stored in `last_http_result` for the plugin to read).
 /// A `ws://` URL is refused unless `allow_plaintext` is set
 /// (`--allow-plaintext-upstream`), as `http://` is for HTTP upstreams.
 pub async fn connect_upstream(
     req: WsUpgradeRequest,
     allow_internal_egress: bool,
     allow_plaintext: bool,
-) -> Result<UpstreamWsStream, String> {
+) -> Result<UpstreamWs, String> {
     // SSRF guard: resolve the upstream host and refuse internal / loopback /
     // link-local / cloud-metadata targets unless egress is explicitly allowed.
     // We resolve ONCE here and pin the connection to a vetted address below,
@@ -93,8 +102,12 @@ pub async fn connect_upstream(
 
     // The handshake's Host, framing and upgrade headers are the client
     // library's; a plugin's copy of the client's would override the URL's host.
+    // No extension is offered either: the relay passes frames as they are,
+    // so a compressed one (permessage-deflate) would break it.
     for (key, value) in &req.headers {
-        if crate::http_client::is_forbidden_outbound_header(key) {
+        if crate::http_client::is_forbidden_outbound_header(key)
+            || key.eq_ignore_ascii_case("sec-websocket-extensions")
+        {
             continue;
         }
         if let Ok(header_value) = HeaderValue::from_str(value) {
@@ -116,7 +129,14 @@ pub async fn connect_upstream(
 
         tokio_tungstenite::client_async_tls(ws_request, tcp)
             .await
-            .map(|(ws_stream, _response)| ws_stream)
+            .map(|(stream, response)| UpstreamWs {
+                stream,
+                protocol: response
+                    .headers()
+                    .get("sec-websocket-protocol")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string),
+            })
             .map_err(|e| format!("WebSocket connection failed: {}", e))
     };
 
@@ -132,6 +152,50 @@ pub async fn connect_upstream(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The upstream's chosen subprotocol comes back for the client's 101, and
+    /// no extension is offered upstream: the relay passes frames as they are,
+    /// so a compressed one (permessage-deflate) would break it.
+    #[tokio::test]
+    // The handshake callback's signature is tungstenite's `Callback`.
+    #[allow(clippy::result_large_err)]
+    async fn the_subprotocol_comes_back_and_no_extension_is_offered() {
+        use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let _ws =
+                tokio_tungstenite::accept_hdr_async(tcp, |req: &Request, mut resp: Response| {
+                    let _ = seen_tx.send(req.headers().contains_key("sec-websocket-extensions"));
+                    resp.headers_mut()
+                        .insert("sec-websocket-protocol", "chat".parse().unwrap());
+                    Ok(resp)
+                })
+                .await;
+            std::future::pending::<()>().await;
+        });
+
+        let mut headers = BTreeMap::new();
+        headers.insert(
+            "sec-websocket-protocol".to_string(),
+            "chat, superchat".to_string(),
+        );
+        headers.insert(
+            "sec-websocket-extensions".to_string(),
+            "permessage-deflate; client_max_window_bits".to_string(),
+        );
+        let req = WsUpgradeRequest {
+            url: format!("ws://127.0.0.1:{port}/ws"),
+            connect_timeout_ms: 2000,
+            headers,
+        };
+        let upstream = connect_upstream(req, true, true).await.expect("connects");
+        assert_eq!(upstream.protocol.as_deref(), Some("chat"));
+        assert!(!seen_rx.await.unwrap(), "no extension was offered upstream");
+    }
 
     #[tokio::test]
     async fn connect_upstream_blocks_internal_target_when_egress_disallowed() {

@@ -1,0 +1,37 @@
+openapi: "3.1.0"
+info:
+  title: Standard Headers Test API
+  version: "1.0.0"
+  description: >-
+    The gateway sets server, x-content-type-options and x-frame-options on a
+    response that has none; a dispatcher or middleware that sets them keeps its
+    values. x-request-id and x-trace-id are always the gateway's.
+
+paths:
+  /defaults:
+    get:
+      operationId: getDefaults
+      x-barbacane-dispatch:
+        name: mock
+        config:
+          status: 200
+          body: '{}'
+      responses:
+        "200":
+          description: Success
+  /own:
+    get:
+      operationId: getOwn
+      x-barbacane-dispatch:
+        name: mock
+        config:
+          status: 200
+          body: '{}'
+          headers:
+            server: upstream
+            x-frame-options: SAMEORIGIN
+            x-content-type-options: custom
+            x-request-id: from-the-upstream
+      responses:
+        "200":
+          description: Success

@@ -379,11 +379,12 @@ Reads the bearer token from `Authorization`. For keys published at a JWKS URL, u
     window: 60             # Window duration in seconds
     policy_name: "default" # Optional: name for RateLimit-Policy header
     partition_key: "client_ip" # Options: "client_ip", "header:<name>", "context:<key>"
+    fail_open: false       # Optional: admit requests when the limiter cannot answer (default: refuse with 503)
 ```
 
 Returns IETF draft-ietf-httpapi-ratelimit-headers compliant headers:
 - `RateLimit-Policy`: Policy description (e.g., `default;q=100;w=60`)
-- `RateLimit`: Current limit status
+- `RateLimit`: Current limit status; `reset` is the seconds until a request is admitted again
 - `Retry-After`: Seconds until quota reset (only on 429)
 
 ### cors

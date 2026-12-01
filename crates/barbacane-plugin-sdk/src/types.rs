@@ -144,6 +144,24 @@ impl Request {
 /// A BTreeMap, not a HashMap, to keep the WASI random source out of plugins.
 pub type ResponseHeaders = BTreeMap<String, Vec<String>>;
 
+/// `headers` with each name lower-cased; names that differ only in case
+/// make one field list, in the map's order.
+fn lower_case_names(headers: ResponseHeaders) -> ResponseHeaders {
+    let mut out = ResponseHeaders::new();
+    for (name, values) in headers {
+        out.entry(name.to_ascii_lowercase())
+            .or_default()
+            .extend(values);
+    }
+    out
+}
+
+fn deserialize_headers<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<ResponseHeaders, D::Error> {
+    ResponseHeaders::deserialize(deserializer).map(lower_case_names)
+}
+
 /// An HTTP response as produced by plugins.
 ///
 /// Build one with [`Response::new`] and the `with_*` methods; the fields are
@@ -152,7 +170,10 @@ pub type ResponseHeaders = BTreeMap<String, Vec<String>>;
 #[non_exhaustive]
 pub struct Response {
     pub status: u16,
-    /// The header fields, by lower-case name, each with its values.
+    /// The header fields, by lower-case name, each with its values. Names
+    /// read from JSON are lower-cased, and names that differ only in case
+    /// make one field list.
+    #[serde(deserialize_with = "deserialize_headers")]
     pub headers: ResponseHeaders,
     /// Body travels via side-channel host functions (host_body_read/host_body_set),
     /// not embedded in JSON. Skipped during serde.
@@ -177,39 +198,48 @@ impl Response {
         self
     }
 
-    /// Replace the headers.
+    /// Replace the headers. Names are lower-cased.
     pub fn with_headers(mut self, headers: ResponseHeaders) -> Self {
-        self.headers = headers;
+        self.headers = lower_case_names(headers);
         self
     }
 
-    /// The first value of a header.
+    /// The first value of a header, by name in any case.
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.get(name)?.first().map(String::as_str)
+        self.headers
+            .get(&name.to_ascii_lowercase())?
+            .first()
+            .map(String::as_str)
     }
 
-    /// Every value of a header, in order; empty when it has none.
+    /// Every value of a header, in order, by name in any case; empty when it
+    /// has none.
     pub fn header_values(&self, name: &str) -> &[String] {
-        self.headers.get(name).map(Vec::as_slice).unwrap_or(&[])
+        self.headers
+            .get(&name.to_ascii_lowercase())
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 
-    /// Set a header to one value, replacing any it had.
+    /// Set a header to one value, replacing any it had. The name is
+    /// lower-cased.
     pub fn set_header(&mut self, name: impl Into<String>, value: impl Into<String>) {
-        self.headers.insert(name.into(), vec![value.into()]);
+        self.headers
+            .insert(name.into().to_ascii_lowercase(), vec![value.into()]);
     }
 
     /// Add a value to a header after the ones it has: one more field of that
-    /// name, such as another `set-cookie`.
+    /// name, such as another `set-cookie`. The name is lower-cased.
     pub fn append_header(&mut self, name: impl Into<String>, value: impl Into<String>) {
         self.headers
-            .entry(name.into())
+            .entry(name.into().to_ascii_lowercase())
             .or_default()
             .push(value.into());
     }
 
-    /// Remove a header, returning its values.
+    /// Remove a header, by name in any case, returning its values.
     pub fn remove_header(&mut self, name: &str) -> Option<Vec<String>> {
-        self.headers.remove(name)
+        self.headers.remove(&name.to_ascii_lowercase())
     }
 
     /// Set the body.
@@ -290,6 +320,31 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Header names are case-insensitive: every method and a response read
+    /// from JSON keep them lower-case, so `Cache-Control` set by one plugin
+    /// is the `cache-control` the next one reads, and two spellings of a
+    /// name make one field list.
+    #[test]
+    fn response_header_names_are_lower_case() {
+        let mut resp = Response::new(200).with_header("Cache-Control", "no-cache");
+        assert_eq!(resp.header("cache-control"), Some("no-cache"));
+        assert_eq!(resp.header("CACHE-CONTROL"), Some("no-cache"));
+        resp.append_header("Set-Cookie", "a=1");
+        resp.append_header("set-cookie", "b=2");
+        assert_eq!(resp.header_values("set-cookie"), ["a=1", "b=2"]);
+        assert_eq!(
+            resp.remove_header("Set-Cookie"),
+            Some(vec!["a=1".into(), "b=2".into()])
+        );
+
+        let read: Response = serde_json::from_str(
+            r#"{"status":200,"headers":{"Content-Type":["text/plain"],"content-type":["text/html"]}}"#,
+        )
+        .unwrap();
+        assert_eq!(read.headers.len(), 1, "{:?}", read.headers);
+        assert_eq!(read.header_values("content-type").len(), 2);
+    }
 
     #[test]
     fn streamed_response_has_status_zero() {

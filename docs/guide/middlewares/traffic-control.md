@@ -32,6 +32,7 @@ x-barbacane-middlewares:
 | `window` | integer | **required** | Window duration in seconds |
 | `policy_name` | string | `default` | Policy name for the `RateLimit-Policy` header |
 | `partition_key` | string | `client_ip` | Rate limit key source |
+| `fail_open` | boolean | `false` | When the gateway's rate limiter cannot answer, admit the request; by default it is refused with `503` and `urn:barbacane:error:rate-limiter-unavailable` |
 
 ### Partition key sources
 
@@ -52,7 +53,7 @@ The same four headers are also set on the request forwarded to the upstream. Whe
 
 On rate-limited requests (429):
 - `RateLimit-Policy` — IETF draft header
-- `RateLimit` — IETF draft combined header
+- `RateLimit` — IETF draft combined header; its `reset` is the seconds until a request is admitted again
 - `Retry-After` — Seconds until retry is allowed
 
 ### Counting

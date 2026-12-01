@@ -182,7 +182,7 @@ impl KafkaDispatcher {
         if let Some(ref ack) = self.ack_response {
             if let Some(ref custom_headers) = ack.headers {
                 for (k, v) in custom_headers {
-                    headers.insert(k.clone(), vec![v.clone()]);
+                    headers.insert(k.to_ascii_lowercase(), vec![v.clone()]);
                 }
             }
         }
@@ -327,6 +327,21 @@ mod tests {
         let json = serde_json::to_value(dispatcher.message(&create_test_request())).unwrap();
         assert_eq!(json["payload"], r#"{"name":"test"}"#);
         assert!(json.get("payload_base64").is_none());
+    }
+
+    /// An acknowledgement header is one field, by lower-case name: a
+    /// configured `Content-Type` replaces the plugin's.
+    #[test]
+    fn ack_headers_are_one_field_each_in_lower_case() {
+        let dispatcher: KafkaDispatcher = serde_json::from_value(serde_json::json!({
+            "brokers": "kafka:9092",
+            "topic": "orders",
+            "ack_response": {"headers": {"Content-Type": "text/plain", "X-Ack": "1"}}
+        }))
+        .unwrap();
+        let resp = dispatcher.accepted_response(&create_publish_result(true));
+        assert_eq!(resp.header_values("content-type"), ["text/plain"]);
+        assert_eq!(resp.header_values("x-ack"), ["1"]);
     }
 
     fn create_publish_result(success: bool) -> PublishResult {

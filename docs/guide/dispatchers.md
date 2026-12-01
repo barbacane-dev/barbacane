@@ -405,6 +405,8 @@ The `key` property supports dynamic expressions:
 | `$request.path.userId` | Extract key from path parameter |
 | `literal-value` | Use a literal string value |
 
+A record with a key goes to the partition Kafka's default partitioner picks for it (the key's murmur2 hash, modulo the topic's partitions), so the records of one key stay in order on one partition and consumers of other clients see them where they expect. A record without a key goes to the topic's partitions in turn. The partition count is read from the cluster and kept for a minute.
+
 ##### Custom Acknowledgment Response
 
 Override the default 202 Accepted response:
@@ -601,7 +603,7 @@ x-barbacane-dispatch:
 | `secret_access_key` | string | Yes | - | AWS secret access key. Supports `env://` references |
 | `region` | string | Yes | - | AWS region (e.g. `us-east-1`, `eu-west-1`) |
 | `session_token` | string | No | - | Session token for temporary credentials (STS / AssumeRole / IRSA). Supports `env://` references |
-| `endpoint` | string | No | - | Custom S3-compatible endpoint URL (e.g. `https://minio.internal:9000`). When set, path-style URLs are always used |
+| `endpoint` | string | No | - | Custom S3-compatible endpoint URL (e.g. `https://minio.internal:9000`), optionally with a path prefix that goes before the bucket (`https://gateway.internal/storage`). When set, path-style URLs are always used |
 | `force_path_style` | boolean | No | `false` | Use path-style URLs (`s3.{region}.amazonaws.com/{bucket}/{key}`) instead of virtual-hosted style. Automatically `true` when `endpoint` is set |
 | `bucket` | string | No | - | Hard-coded bucket name. When set, `bucket_param` is ignored. Use for single-bucket routes like `/assets/{key+}` |
 | `bucket_param` | string | No | `"bucket"` | Name of the path parameter that holds the bucket |
@@ -773,7 +775,7 @@ paths:
 
 ### ws-upstream
 
-Transparent WebSocket proxy. Upgrades the client connection to WebSocket and relays frames bidirectionally to an upstream WebSocket server. The gateway handles the full lifecycle: handshake, frame relay, and connection teardown.
+WebSocket proxy. Upgrades the client connection to WebSocket and relays frames bidirectionally to an upstream WebSocket server. The gateway handles the full lifecycle: handshake, frame relay, and connection teardown. The subprotocols the client offers (`Sec-WebSocket-Protocol`) reach the upstream, and the one it picks is returned in the client's `101`. No extension is negotiated: the relay passes frames as they are, so compression (`permessage-deflate`) is not offered to the upstream and not accepted from the client.
 
 ```yaml
 x-barbacane-dispatch:

@@ -1652,6 +1652,50 @@ async fn test_ws_relay_stays_alive_and_echoes_frames() {
     ws.close(None).await.expect("close failed");
 }
 
+/// The subprotocol the upstream picks comes back in the gateway's 101: a
+/// client that offered some fails the connection without it.
+#[tokio::test]
+// The handshake callback's signature is tungstenite's `Callback`.
+#[allow(clippy::result_large_err)]
+async fn test_ws_relay_returns_the_upstreams_subprotocol() {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let _ws = tokio_tungstenite::accept_hdr_async(
+                    tcp,
+                    |_req: &Request, mut resp: Response| {
+                        resp.headers_mut()
+                            .insert("sec-websocket-protocol", "chat".parse().unwrap());
+                        Ok(resp)
+                    },
+                )
+                .await;
+                std::future::pending::<()>().await;
+            });
+        }
+    });
+    let (_temp_dir, spec_path) = create_ws_spec(&format!("ws://127.0.0.1:{port}"));
+    let gateway = TestGateway::from_spec(spec_path.to_str().unwrap())
+        .await
+        .expect("failed to start gateway");
+
+    let mut request = format!("ws://127.0.0.1:{}/ws/echo", gateway.port())
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("sec-websocket-protocol", "chat, superchat".parse().unwrap());
+    let (_ws, response) = tokio_tungstenite::connect_async(request)
+        .await
+        .expect("the handshake completes with the chosen subprotocol");
+    assert_eq!(response.headers()["sec-websocket-protocol"], "chat");
+}
+
 /// The upstream handshake carries the scheme and host the gateway resolved:
 /// behind a trusted proxy, the ones the proxy reported.
 #[tokio::test]
