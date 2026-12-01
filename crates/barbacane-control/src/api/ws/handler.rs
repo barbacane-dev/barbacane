@@ -157,7 +157,11 @@ async fn handle_socket(
             project_id: registration.project_id,
             name: registration.name.clone(),
             artifact_id: claimed_artifact,
-            metadata: registration.metadata.clone(),
+            // Stored as an object: an absent or null `metadata` is empty.
+            metadata: match &registration.metadata {
+                serde_json::Value::Null => serde_json::json!({}),
+                metadata => metadata.clone(),
+            },
         })
         .await
     {

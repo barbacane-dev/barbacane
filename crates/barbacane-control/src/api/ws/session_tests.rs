@@ -303,3 +303,36 @@ async fn a_project_deleted_elsewhere_ends_its_sessions_for_good() {
     assert_eq!(notice["reason"], "project deleted", "{notice}");
     assert_eq!(notice["reconnect"], false, "{notice}");
 }
+
+/// Revoking a key through the API ends its sessions at once, as revoked.
+#[tokio::test]
+async fn revoking_a_key_through_the_api_ends_its_session() {
+    let Some((pool, base)) = serve().await else {
+        eprintln!("skip: database not available");
+        return;
+    };
+    let Session {
+        project,
+        key_id,
+        mut ws,
+        ..
+    } = registered_session(&pool, &base).await;
+
+    let revoked = reqwest::Client::new()
+        .delete(format!("{base}/projects/{project}/api-keys/{key_id}"))
+        .send()
+        .await
+        .expect("revoke");
+    assert_eq!(revoked.status(), 204);
+
+    // At once, well before the next recheck. The session's first recheck may
+    // land on the revocation too, and say `API key revoked or expired`.
+    let notice = disconnect_notice(&mut ws).await;
+    assert!(
+        notice["reason"]
+            .as_str()
+            .is_some_and(|r| r.starts_with("API key revoked")),
+        "{notice}"
+    );
+    assert_eq!(notice["reconnect"], true, "{notice}");
+}
