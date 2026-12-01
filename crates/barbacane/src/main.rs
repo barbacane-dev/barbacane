@@ -4530,9 +4530,10 @@ async fn run_reloads(
 }
 
 /// The project's deployment, fetched from the control plane with the data
-/// plane's key and kept in `artifact_dir` as the current artifact: how a data
-/// plane started without an artifact gets its first one. Returns its path and
-/// id.
+/// plane's key into `artifact_dir`: how a data plane started without an
+/// artifact gets its first one. Returns the downloaded file and the
+/// artifact's id; the caller promotes it to the current artifact once it
+/// loads.
 async fn bootstrap_deployment(
     config: &ConnectedModeConfig,
     artifact_dir: &Path,
@@ -4584,9 +4585,8 @@ async fn bootstrap_deployment(
         artifact_dir,
         barbacane_compiler::MAX_ARTIFACT_BYTES,
     )
-    .await?;
-    let current = hot_reload::promote(artifact_dir, deployment.artifact_id).await?;
-    Ok((current, deployment.artifact_id))
+    .await
+    .map(|downloaded| (downloaded, deployment.artifact_id))
 }
 
 /// Run the compile command.
@@ -5282,8 +5282,6 @@ struct ConnectedModeConfig {
     api_key: String,
     /// Optional name for this data plane.
     data_plane_name: Option<String>,
-    /// Artifact ID currently loaded (set after loading).
-    initial_artifact_id: Option<uuid::Uuid>,
     /// The CAs the control plane's certificate is checked against.
     trust: control_plane::ControlPlaneTrust,
 }
@@ -5391,71 +5389,103 @@ async fn run_serve(
     };
 
     // The artifact to start with. In connected mode: the last one deployed,
-    // kept in the artifact directory; else --artifact; with neither, the
-    // project's deployment, fetched from the control plane.
-    let mut connected_mode = connected_mode;
-    let current = connected_mode
-        .as_ref()
-        .and_then(|_| hot_reload::current_artifact(&artifact_dir));
-    let (initial_artifact, initial_artifact_id) = match (current, artifact, &connected_mode) {
-        (Some(current), _, _) => {
-            if let Some(artifact) = artifact {
-                eprintln!(
-                    "barbacane: loading the last deployed artifact {} in place of {artifact}",
-                    current.display(),
-                );
-            }
-            (current, hot_reload::current_artifact_id(&artifact_dir))
+    // kept in the artifact directory, while it loads; else --artifact; with
+    // neither, the project's deployment, fetched from the control plane and
+    // kept once it loads.
+    let load = |path: &Path| {
+        Gateway::load(
+            path,
+            dev,
+            limits.clone(),
+            allow_plaintext_upstream,
+            metrics.clone(),
+            &trust,
+            None,
+            plugin_instance_pool,
+        )
+    };
+    let load_failed = |e: String| {
+        eprintln!("error: {e}");
+        // Exit code 13 for secret resolution failures
+        if e.contains("failed to resolve secrets") {
+            ExitCode::from(13)
+        } else {
+            ExitCode::from(1)
         }
+    };
+    let kept = match connected_mode
+        .as_ref()
+        .and_then(|_| hot_reload::current_artifact(&artifact_dir))
+    {
+        Some(current) => match load(&current) {
+            Ok(gateway) => {
+                if let Some(artifact) = artifact {
+                    eprintln!(
+                        "barbacane: loaded the last deployed artifact {} in place of {artifact}",
+                        current.display(),
+                    );
+                }
+                Some((gateway, hot_reload::current_artifact_id(&artifact_dir)))
+            }
+            Err(e) => {
+                eprintln!(
+                    "barbacane: the last deployed artifact {} does not load ({e}); starting from {}",
+                    current.display(),
+                    if artifact.is_some() {
+                        "--artifact"
+                    } else {
+                        "the project's deployment"
+                    }
+                );
+                None
+            }
+        },
+        None => None,
+    };
+    let (gateway, initial_artifact_id) = match (kept, artifact, &connected_mode) {
+        (Some(kept), _, _) => kept,
         (None, Some(artifact), _) => {
             let path = Path::new(artifact);
             if !path.exists() {
                 eprintln!("error: artifact not found: {artifact}");
                 return ExitCode::from(1);
             }
-            (path.to_path_buf(), None)
+            match load(path) {
+                Ok(gateway) => (gateway, None),
+                Err(e) => return load_failed(e),
+            }
         }
         (None, None, Some(config)) => {
             eprintln!(
                 "barbacane: no artifact yet; fetching project {}'s deployment from the control plane",
                 config.project_id
             );
-            match bootstrap_deployment(config, &artifact_dir).await {
-                Ok((path, id)) => (path, Some(id)),
+            let (downloaded, id) = match bootstrap_deployment(config, &artifact_dir).await {
+                Ok(fetched) => fetched,
                 Err(e) => {
                     eprintln!("error: {e}");
                     return ExitCode::from(1);
                 }
+            };
+            let gateway = match load(&downloaded) {
+                Ok(gateway) => gateway,
+                Err(e) => {
+                    let _ = std::fs::remove_file(&downloaded);
+                    return load_failed(e);
+                }
+            };
+            if let Err(e) = hot_reload::promote(&artifact_dir, id).await {
+                eprintln!("error: {e}");
+                return ExitCode::from(1);
             }
+            (gateway, Some(id))
         }
         (None, None, None) => {
             eprintln!("error: --artifact is required without --control-plane");
             return ExitCode::from(1);
         }
     };
-    if let Some(config) = connected_mode.as_mut() {
-        config.initial_artifact_id = initial_artifact_id;
-    }
-    let gateway: SharedGateway = match Gateway::load(
-        &initial_artifact,
-        dev,
-        limits.clone(),
-        allow_plaintext_upstream,
-        metrics.clone(),
-        &trust,
-        None,
-        plugin_instance_pool,
-    ) {
-        Ok(g) => Arc::new(ArcSwap::new(Arc::new(g))),
-        Err(e) => {
-            eprintln!("error: {}", e);
-            // Exit code 13 for secret resolution failures
-            if e.contains("failed to resolve secrets") {
-                return ExitCode::from(13);
-            }
-            return ExitCode::from(1);
-        }
-    };
+    let gateway: SharedGateway = Arc::new(ArcSwap::new(Arc::new(gateway)));
 
     eprintln!(
         "barbacane: loaded {} route(s) from artifact",
@@ -5587,7 +5617,6 @@ async fn run_serve(
             project_id: config.project_id,
             api_key: config.api_key,
             data_plane_name: config.data_plane_name,
-            initial_artifact_id: config.initial_artifact_id,
             trust: config.trust,
         });
         let (rx, tx) = client.start(
@@ -6268,7 +6297,6 @@ async fn main() -> ExitCode {
                         project_id: project_uuid,
                         api_key: key.clone(),
                         data_plane_name: data_plane_name.clone(),
-                        initial_artifact_id: None,
                         trust,
                     })
                 }

@@ -42,6 +42,14 @@ impl ProjectsRepository {
             .await
     }
 
+    /// The project whose deployment is `artifact_id`, if one is.
+    pub async fn deploying(&self, artifact_id: Uuid) -> Result<Option<Project>, sqlx::Error> {
+        sqlx::query_as::<_, Project>("SELECT * FROM projects WHERE deployed_artifact_id = $1")
+            .bind(artifact_id)
+            .fetch_optional(&self.pool)
+            .await
+    }
+
     /// Get a project by ID.
     pub async fn get_by_id(&self, id: Uuid) -> Result<Option<Project>, sqlx::Error> {
         sqlx::query_as::<_, Project>("SELECT * FROM projects WHERE id = $1")

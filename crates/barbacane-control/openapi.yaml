@@ -714,7 +714,7 @@ paths:
     delete:
       tags: [Artifacts]
       summary: Delete artifact
-      description: Delete an artifact.
+      description: Delete an artifact. A project's deployed artifact cannot be deleted; deploy another one first.
       operationId: deleteArtifact
       parameters:
         - $ref: '#/components/parameters/artifactId'
@@ -725,6 +725,12 @@ paths:
           description: Artifact deleted
         '404':
           description: Artifact not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: The artifact is a project's deployment
           content:
             application/problem+json:
               schema:
@@ -1158,7 +1164,8 @@ paths:
   # WebSocket endpoint (documented for reference)
   /ws/data-plane:
     get:
-      security: []
+      security:
+        - dataPlaneKey: []
       tags: [DataPlanes]
       summary: Data plane WebSocket connection
       description: |
@@ -1166,46 +1173,72 @@ paths:
         to register with the control plane, send heartbeats, and receive artifact
         notifications.
 
+        The upgrade request carries the data plane's API key as a bearer token
+        (`Authorization: Bearer bbk_...`). An unknown, expired or revoked key, or
+        one without the `data-plane:connect` scope, is answered `401` before any
+        upgrade, and `503` when the key cannot be checked.
+
         **Protocol:**
-        1. Connect with WebSocket upgrade
-        2. Send `register` message with project_id and api_key
-        3. Receive `registered` confirmation with data_plane_id
-        4. Send periodic `heartbeat` messages (every 30 seconds)
-        5. Receive `artifact_available` when new deployments are triggered
+        1. Connect with a WebSocket upgrade carrying the key
+        2. Send `register` within 10 seconds, with the same key
+        3. Receive `registered` with the data plane's id; then `artifact_available`
+           when the data plane does not run the project's deployment
+        4. Send `heartbeat` every `heartbeat_interval_secs`
+        5. Receive `artifact_available` on each deploy, and answer with
+           `artifact_downloaded` once the artifact is loaded or refused
 
         **Messages (Data Plane → Control Plane):**
-        - `{"type": "register", "project_id": "uuid", "api_key": "bbk_...", "name": "optional-name"}`
-        - `{"type": "heartbeat", "artifact_id": "uuid"}`
+        - `{"type": "register", "project_id": "uuid", "api_key": "bbk_...", "name": "optional-name", "artifact_id": "uuid or null", "metadata": {}}`:
+          `artifact_id` is the artifact the data plane runs; `name` and
+          `metadata` are optional.
+        - `{"type": "heartbeat", "artifact_id": "uuid", "artifact_hash": "sha256:...", "uptime_secs": 0, "requests_total": 0}`
+        - `{"type": "artifact_downloaded", "artifact_id": "uuid", "success": true, "error": null}`:
+          the outcome of an `artifact_available`; `error` says why a refused
+          artifact was not loaded.
 
         A message is at most 64 KiB. A registration's `name` is at most 128
         characters and its `metadata` at most 4 KiB as JSON; a heartbeat's
         `artifact_hash` is at most 128 characters. A larger registration is
         refused; a larger message ends the connection.
 
-        A refused registration (unknown, expired or revoked key, key of another
-        project, key without the `data-plane:connect` scope) is answered
+        A registration with a key other than the upgrade's, or for another
+        project than the key's, is answered
         `{"type": "registration_failed", "reason": "registration refused"}`;
         the cause is in the control plane's log. An `artifact_id` a data plane
         claims is recorded only when the artifact belongs to its project.
 
         **Messages (Control Plane → Data Plane):**
         - `{"type": "registered", "data_plane_id": "uuid", "heartbeat_interval_secs": 30}`
+        - `{"type": "registration_failed", "reason": "registration refused"}`
         - `{"type": "artifact_available", "artifact_id": "uuid", "download_url": "/artifacts/{id}/download", "sha256": "..."}`
-        - `{"type": "heartbeat_ack"}`
+        - `{"type": "heartbeat_ack", "drift_detected": false}`: `drift_detected`
+          is true when the artifact hash the heartbeat reported is not the
+          project's deployment's.
+        - `{"type": "error", "message": "..."}`: a message the control plane
+          could not read.
         - `{"type": "disconnect", "reason": "...", "reconnect": true}`: the
           session ends, then the socket closes. `reason` is `API key revoked`,
           `API key revoked or expired`, `no message from the data plane`,
-          `data plane removed` or `control plane shutting down`; the data
-          plane registers again unless `reconnect` is false, which only
-          `data plane removed` says.
+          `data plane removed`, `project deleted` or `control plane shutting
+          down`; the data plane registers again unless `reconnect` is false,
+          which `data plane removed` and `project deleted` say.
       operationId: dataPlaneWebSocket
       x-cli: { skip: true }
       responses:
         '101':
-          description: >-
-            WebSocket upgrade. The connection is not authenticated until the
-            `register` message; a refused registration is answered
-            `registration_failed`, as described above.
+          description: WebSocket upgrade; the session follows the protocol above.
+        '401':
+          description: No valid data-plane API key
+          headers:
+            WWW-Authenticate:
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: The key could not be checked
 
   /projects/{projectId}/specs:
     get:

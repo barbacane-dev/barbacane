@@ -218,7 +218,7 @@ barbacane serve \
   --api-key dp_key_abc123
 ```
 
-Started without `--artifact`, the data plane fetches the project's deployment (`GET /projects/{id}/deployment` with its key), downloads it and serves it; it refuses to start when the project has none yet. Started with `--artifact`, it serves that file until the control plane sends the deployment, which it does when the data plane registers without it. Deployed artifacts are kept in the artifact directory, `--artifact-dir` (`BARBACANE_ARTIFACT_DIR`, `/var/lib/barbacane` in the image), else the directory of `--artifact`: the artifact as `current.bca` and its id as `current.id`. A data plane started again loads `current.bca` and registers as running it. The directory must be writable by the user the data plane runs as, uid 65532 in the image: a named volume mounted at `/var/lib/barbacane` is; a host directory bind-mounted there needs `chown 65532`.
+Started without `--artifact`, the data plane fetches the project's deployment (`GET /projects/{id}/deployment` with its key), downloads it and serves it; it refuses to start when the project has none yet. Started with `--artifact`, it serves that file until the control plane sends the deployment, which it does when the data plane registers without it. Deployed artifacts are kept in the artifact directory, `--artifact-dir` (`BARBACANE_ARTIFACT_DIR`, `/var/lib/barbacane` in the image), else the directory of `--artifact`: the artifact as `current.bca` and its id as `current.id`. A data plane started again loads `current.bca` and registers as running it. When `current.bca` does not load (the signing key was rotated, or it was compiled by an earlier release candidate), the data plane says so and starts from `--artifact`, else from the project's deployment, as if it had kept nothing. A deployment fetched at start is kept only once it loads. The directory must be writable by the user the data plane runs as, uid 65532 in the image: a named volume mounted at `/var/lib/barbacane` is; a host directory bind-mounted there needs `chown 65532`.
 
 The link carries the data plane's API key, so it uses `wss://`: the control plane serves plain HTTP, and TLS is terminated in front of it by a load balancer or reverse proxy. A `ws://` link is accepted to a loopback address only (`ws://localhost:9090/ws/data-plane` on a development machine), or with `--allow-plaintext-control-plane` on a network you trust.
 
@@ -241,7 +241,7 @@ The data plane presents its key as `Authorization: Bearer <key>` on the WebSocke
 
 Revoking a key (`DELETE /projects/{id}/api-keys/{key_id}`) ends the data plane sessions registered with it: each receives a `disconnect` message and the socket closes. Every session also rechecks its key at the heartbeat interval (30 seconds), so an expired key, or one revoked through another control-plane instance, ends the session too.
 
-The `disconnect` message says why (`API key revoked`, `API key revoked or expired`, `no message from the data plane`, `data plane removed`, `control plane shutting down`) and whether the data plane registers again (`reconnect`). It does, with backoff, except after `data plane removed`.
+The `disconnect` message says why (`API key revoked`, `API key revoked or expired`, `no message from the data plane`, `data plane removed`, `project deleted`, `control plane shutting down`) and whether the data plane registers again (`reconnect`). It does, with backoff, except after `data plane removed` and `project deleted`. The data plane also ends a session that brings it nothing for three heartbeat intervals (the control plane answers every heartbeat), and gives up a connection attempt after 10 seconds, then connects again with backoff.
 
 ### Disconnect a Data Plane
 
@@ -428,6 +428,8 @@ Tags:
 
 ### Docker Compose Example
 
+The data plane starts from the project's deployment, so create the project, its data-plane API key and a first deployment (`PROJECT_ID`, `DATA_PLANE_API_KEY`) before its first `up`. It waits for the control plane to be healthy, and restarts when it exits, as it does when the control plane cannot be reached at start.
+
 ```yaml
 services:
   postgres:
@@ -448,6 +450,12 @@ services:
       - ./signing.pk8:/run/secrets/signing.pk8:ro
     ports:
       - "9090:9090"  # API
+    healthcheck:
+      # The image has no shell: `barbacane-control health` calls GET /health.
+      test: ["CMD", "/usr/local/bin/barbacane-control", "health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     depends_on:
       - postgres
 
@@ -467,8 +475,10 @@ services:
       - artifacts:/var/lib/barbacane
     ports:
       - "8080:8080"
+    restart: on-failure
     depends_on:
-      - control-plane
+      control-plane:
+        condition: service_healthy
 
 volumes:
   pgdata:

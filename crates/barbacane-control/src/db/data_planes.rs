@@ -168,7 +168,7 @@ impl DataPlanesRepository {
         Ok(result.rows_affected() > 0)
     }
 
-    /// Mark all online data planes as offline.
+    /// Mark every connected data plane (`online` or `deploying`) offline.
     ///
     /// Called on startup since the in-memory connection manager is empty
     /// and no WebSocket connections exist yet.
@@ -177,7 +177,7 @@ impl DataPlanesRepository {
             r#"
             UPDATE data_planes
             SET status = 'offline', last_seen = NOW()
-            WHERE status = 'online'
+            WHERE status <> 'offline'
             "#,
         )
         .execute(&self.pool)
@@ -185,14 +185,14 @@ impl DataPlanesRepository {
         Ok(result.rows_affected())
     }
 
-    /// Mark stale data planes as offline (those not seen in the last N minutes).
+    /// Mark offline the connected data planes not seen in the last N minutes.
     pub async fn mark_stale_offline(&self, stale_minutes: i64) -> Result<u64, sqlx::Error> {
         let cutoff = Utc::now() - chrono::Duration::minutes(stale_minutes);
         let result = sqlx::query(
             r#"
             UPDATE data_planes
             SET status = 'offline'
-            WHERE status = 'online' AND last_seen < $1
+            WHERE status <> 'offline' AND last_seen < $1
             "#,
         )
         .bind(cutoff)
@@ -280,5 +280,58 @@ impl DataPlanesRepository {
         .await?;
 
         Ok(result.and_then(|(hash,)| hash))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{NewProject, ProjectsRepository};
+
+    /// A data plane left `deploying` when the control plane stopped is not
+    /// connected any more: the start-up and stale sweeps take it offline, as
+    /// they take an `online` one, so `deploy --wait` does not wait on it.
+    #[tokio::test]
+    async fn the_sweeps_take_a_deploying_data_plane_offline() {
+        let Some(pool) = crate::api::test_pool().await else {
+            eprintln!("skip: no database");
+            return;
+        };
+        let project = ProjectsRepository::new(pool.clone())
+            .create(NewProject {
+                name: format!("sweep-{}", Uuid::new_v4().simple()),
+                description: None,
+            })
+            .await
+            .expect("project");
+        let repo = DataPlanesRepository::new(pool.clone());
+        let register = || NewDataPlane {
+            project_id: project.id,
+            name: None,
+            artifact_id: None,
+            metadata: serde_json::json!({}),
+        };
+
+        let at_start = repo.create(register()).await.expect("data plane");
+        repo.mark_deploying(project.id).await.expect("deploying");
+        repo.mark_all_offline().await.expect("sweep");
+        let status = repo
+            .get(at_start.id)
+            .await
+            .expect("get")
+            .expect("row")
+            .status;
+        assert_eq!(status, "offline");
+
+        let stale = repo.create(register()).await.expect("data plane");
+        repo.mark_deploying(project.id).await.expect("deploying");
+        sqlx::query("UPDATE data_planes SET last_seen = NOW() - INTERVAL '1 hour' WHERE id = $1")
+            .bind(stale.id)
+            .execute(&pool)
+            .await
+            .expect("age it");
+        repo.mark_stale_offline(5).await.expect("sweep");
+        let status = repo.get(stale.id).await.expect("get").expect("row").status;
+        assert_eq!(status, "offline");
     }
 }

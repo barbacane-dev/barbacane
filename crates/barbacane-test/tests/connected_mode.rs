@@ -345,6 +345,22 @@ fn serve_connected(
     artifact: Option<&std::path::Path>,
     pubkey: Option<&str>,
 ) -> (LoggedChild, String) {
+    let mut process = spawn_connected(cp, project, key, artifact_dir, artifact, pubkey);
+    let port = process
+        .announced_port("listening on", STARTUP_TIMEOUT)
+        .unwrap_or_else(|| panic!("the data plane did not start:\n{}", process.log().text()));
+    (process, format!("http://{LISTEN_HOST}:{port}"))
+}
+
+/// The `barbacane serve` process [`serve_connected`] starts, not yet waited on.
+fn spawn_connected(
+    cp: &ControlPlane,
+    project: &str,
+    key: &str,
+    artifact_dir: &std::path::Path,
+    artifact: Option<&std::path::Path>,
+    pubkey: Option<&str>,
+) -> LoggedChild {
     let ws_url = format!("ws://{LISTEN_HOST}:{}/ws/data-plane", cp.port);
     let mut cmd =
         Command::new(barbacane_test::gateway::find_barbacane_binary().expect("barbacane is built"));
@@ -367,11 +383,7 @@ fn serve_connected(
         ])
         .arg("--artifact-dir")
         .arg(artifact_dir);
-    let mut process = LoggedChild::spawn(&mut cmd).expect("spawn the data plane");
-    let port = process
-        .announced_port("listening on", STARTUP_TIMEOUT)
-        .unwrap_or_else(|| panic!("the data plane did not start:\n{}", process.log().text()));
-    (process, format!("http://{LISTEN_HOST}:{port}"))
+    LoggedChild::spawn(&mut cmd).expect("spawn the data plane")
 }
 
 /// The artifact the project's first data plane registered with. A data plane
@@ -418,6 +430,82 @@ async fn a_data_plane_without_an_artifact_starts_from_the_deployment() {
         again.log().text()
     );
     again.kill_and_reap();
+}
+
+/// A data plane whose kept artifact no longer loads (the signing key was
+/// rotated, the artifact is from an earlier release) starts from the
+/// project's deployment and keeps that one instead.
+#[tokio::test]
+async fn a_kept_artifact_that_does_not_load_gives_way_to_the_deployment() {
+    let Some(cp) = barbacane_test::required(
+        ControlPlane::boot().await,
+        "a control plane on PostgreSQL (`DATABASE_URL`) with both binaries built",
+    ) else {
+        return;
+    };
+    let (project, key) = project_with_key(&cp);
+    let deployed = deploy_v2(&cp, &project);
+    let artifact_dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(artifact_dir.path().join("current.bca"), b"not an artifact").unwrap();
+    std::fs::write(
+        artifact_dir.path().join("current.id"),
+        uuid::Uuid::new_v4().to_string(),
+    )
+    .unwrap();
+
+    let (mut process, url) = serve_without_artifact(&cp, &project, &key, artifact_dir.path());
+    let resp = reqwest::get(format!("{url}/v2/status")).await.unwrap();
+    assert_eq!(resp.status(), 200, "{}", process.log().text());
+    assert_eq!(registered_artifact(&cp, &project).await, deployed.as_str());
+    assert_eq!(
+        std::fs::read_to_string(artifact_dir.path().join("current.id")).unwrap(),
+        deployed
+    );
+    barbacane_compiler::ArtifactArchive::read(&artifact_dir.path().join("current.bca"))
+        .expect("the deployment is kept in place of the broken artifact");
+    process.kill_and_reap();
+}
+
+/// A deployment the data plane refuses to load at start (here, unsigned, for
+/// a data plane that pins a key) is not kept: the next start fetches the
+/// deployment again rather than failing on the refused copy.
+#[tokio::test]
+async fn a_deployment_that_does_not_load_is_not_kept() {
+    let keys = tempfile::TempDir::new().unwrap();
+    let (_, pinned) = signing_key(keys.path(), "pinned");
+    let Some(cp) = barbacane_test::required(
+        ControlPlane::boot().await,
+        "a control plane on PostgreSQL (`DATABASE_URL`) with both binaries built",
+    ) else {
+        return;
+    };
+    let (project, key) = project_with_key(&cp);
+    deploy_v2(&cp, &project);
+    let artifact_dir = tempfile::TempDir::new().unwrap();
+
+    let mut process = spawn_connected(
+        &cp,
+        &project,
+        &key,
+        artifact_dir.path(),
+        None,
+        Some(&pinned),
+    );
+    let deadline = std::time::Instant::now() + STARTUP_TIMEOUT;
+    while !process.has_exited() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let status = process.exit_status();
+    assert!(
+        status.is_some_and(|s| !s.success()),
+        "the data plane refuses the unsigned deployment: {status:?}\n{}",
+        process.log().text()
+    );
+    assert!(
+        !artifact_dir.path().join("current.bca").exists(),
+        "{}",
+        process.log().text()
+    );
 }
 
 /// A data plane started on another artifact after a deploy, a new replica or

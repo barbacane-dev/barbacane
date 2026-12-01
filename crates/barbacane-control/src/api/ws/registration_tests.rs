@@ -142,7 +142,25 @@ async fn an_artifact_of_another_project_cannot_be_claimed() {
         None
     );
 
-    // Claimed after a download: ignored; the project's own artifact is recorded.
+    // The project's own artifact is recorded.
+    send(
+        &mut ws,
+        serde_json::json!({"type": "heartbeat", "artifact_id": own_artifact, "uptime_secs": 2, "requests_total": 0}),
+    )
+    .await;
+    assert_eq!(reply(&mut ws).await["type"], "heartbeat_ack");
+    let recorded = || async {
+        data_planes
+            .get(data_plane_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .artifact_id
+    };
+    assert_eq!(recorded().await, Some(own_artifact));
+
+    // Claimed after a download: ignored. A heartbeat that claims nothing,
+    // acknowledged after the claim was handled, leaves the record as it was.
     send(
         &mut ws,
         serde_json::json!({"type": "artifact_downloaded", "artifact_id": foreign_artifact, "success": true}),
@@ -150,19 +168,11 @@ async fn an_artifact_of_another_project_cannot_be_claimed() {
     .await;
     send(
         &mut ws,
-        serde_json::json!({"type": "heartbeat", "artifact_id": own_artifact, "uptime_secs": 2, "requests_total": 0}),
+        serde_json::json!({"type": "heartbeat", "uptime_secs": 3, "requests_total": 0}),
     )
     .await;
     assert_eq!(reply(&mut ws).await["type"], "heartbeat_ack");
-    assert_eq!(
-        data_planes
-            .get(data_plane_id)
-            .await
-            .unwrap()
-            .unwrap()
-            .artifact_id,
-        Some(own_artifact)
-    );
+    assert_eq!(recorded().await, Some(own_artifact));
 }
 
 #[tokio::test]
@@ -459,5 +469,34 @@ async fn drift_is_measured_against_the_deployment() {
         .await;
         let ack = reply(&mut ws).await;
         assert_eq!(ack["drift_detected"], drifted, "{hash}: {ack}");
+    }
+}
+
+/// A registration without `metadata`, or with `null`, is stored with an
+/// empty object, as the contract's `DataPlane.metadata` says.
+#[tokio::test]
+async fn a_registration_without_metadata_is_stored_with_an_empty_object() {
+    let Some((pool, url)) = serve().await else {
+        eprintln!("skip: database not available");
+        return;
+    };
+    let mine = project(&pool).await;
+    let api_key = key(&pool, mine, &["data-plane:connect"]).await;
+    let data_planes = DataPlanesRepository::new(pool.clone());
+    for registration in [
+        serde_json::json!({"type": "register", "project_id": mine, "api_key": api_key}),
+        serde_json::json!({"type": "register", "project_id": mine, "api_key": api_key, "metadata": null}),
+    ] {
+        let mut ws = connect(&url, &api_key).await;
+        send(&mut ws, registration.clone()).await;
+        let registered = reply(&mut ws).await;
+        assert_eq!(registered["type"], "registered", "{registered}");
+        let id: Uuid = registered["data_plane_id"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let record = data_planes.get(id).await.unwrap().unwrap();
+        assert_eq!(record.metadata, serde_json::json!({}), "{registration}");
     }
 }

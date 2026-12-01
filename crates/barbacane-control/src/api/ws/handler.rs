@@ -2,7 +2,7 @@
 
 use axum::{
     extract::{
-        ws::{close_code, CloseFrame, Message, WebSocket},
+        ws::{close_code, rejection::WebSocketUpgradeRejection, CloseFrame, Message, WebSocket},
         State, WebSocketUpgrade,
     },
     http::{HeaderMap, StatusCode},
@@ -38,9 +38,10 @@ const REGISTRATION_WINDOW: std::time::Duration = std::time::Duration::from_secs(
 /// WebSocket endpoint handler. The upgrade request carries the data plane's
 /// API key as a bearer token; a key that is unknown, expired or without the
 /// `data-plane:connect` scope is answered 401 before any upgrade, so a client
-/// without one holds no session.
+/// without one holds no session. The key is checked first: a request without
+/// one is 401 whatever its other headers.
 pub async fn ws_handler(
-    ws: WebSocketUpgrade,
+    ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
     headers: HeaderMap,
     State(state): State<AppState>,
 ) -> Response {
@@ -67,6 +68,10 @@ pub async fn ws_handler(
             tracing::error!(error = %e, "Failed to validate API key");
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
+    };
+    let ws = match ws {
+        Ok(ws) => ws,
+        Err(rejection) => return rejection.into_response(),
     };
     let token = token.to_string();
     ws.max_message_size(MAX_MESSAGE_BYTES)
@@ -112,7 +117,6 @@ async fn handle_socket(
     };
 
     // The registration names the key the upgrade presented.
-    let api_keys_repo = ApiKeysRepository::new(state.pool.clone());
     if !same_key(&registration.api_key, &token) {
         tracing::warn!(project_id = %registration.project_id, key_id = %api_key.id, "Registration refused: another API key than the upgrade's");
         let _ = sender.send(to_ws_message(&registration_refused())).await;
@@ -152,7 +156,11 @@ async fn handle_socket(
             project_id: registration.project_id,
             name: registration.name.clone(),
             artifact_id: claimed_artifact,
-            metadata: registration.metadata.clone(),
+            // Stored as an object: an absent or null `metadata` is empty.
+            metadata: match &registration.metadata {
+                serde_json::Value::Null => serde_json::json!({}),
+                metadata => metadata.clone(),
+            },
         })
         .await
     {
@@ -245,7 +253,7 @@ async fn handle_socket(
             }
 
             _ = recheck.tick() => {
-                match session_end(&api_keys_repo, &data_planes_repo, api_key.id, data_plane_id).await {
+                match session_end(&state.pool, api_key.id, project_id, data_plane_id).await {
                     Ok(None) => {}
                     Ok(Some(end)) => {
                         end_session(&mut sender, end).await;
@@ -352,25 +360,43 @@ async fn owned_artifact(
     Ok(owned.then_some(id))
 }
 
-/// Tell the data plane why its session ends, and whether to register again,
-/// then close the socket.
-/// Why the session of `data_plane_id` must end, if it must: its API key is no
-/// longer active, or its record is gone.
+/// Whether a registered session must end, and why: its record was deleted,
+/// alone or with its project, or its API key was revoked or expired.
 async fn session_end(
-    api_keys: &ApiKeysRepository,
-    data_planes: &DataPlanesRepository,
+    pool: &PgPool,
     key_id: Uuid,
+    project_id: Uuid,
     data_plane_id: Uuid,
 ) -> Result<Option<SessionEnd>, sqlx::Error> {
-    if !api_keys.is_active(key_id).await? {
-        return Ok(Some(SessionEnd::KeyInactive));
+    // A deleted record ends the session for good, a key revoked or expired
+    // while the record stays ends it for a retry with another key. The key is
+    // read first: a project deleted between the two reads, which takes both,
+    // then shows as the deletion it is.
+    let key_active = ApiKeysRepository::new(pool.clone())
+        .is_active(key_id)
+        .await?;
+    if DataPlanesRepository::new(pool.clone())
+        .get(data_plane_id)
+        .await?
+        .is_none()
+    {
+        let project = ProjectsRepository::new(pool.clone())
+            .get_by_id(project_id)
+            .await?;
+        return Ok(Some(if project.is_none() {
+            SessionEnd::ProjectDeleted
+        } else {
+            SessionEnd::Removed
+        }));
     }
-    if data_planes.get(data_plane_id).await?.is_none() {
-        return Ok(Some(SessionEnd::Removed));
+    if !key_active {
+        return Ok(Some(SessionEnd::KeyInactive));
     }
     Ok(None)
 }
 
+/// Tell the data plane why its session ends, and whether to register again,
+/// then close the socket.
 async fn end_session(
     sender: &mut futures_util::stream::SplitSink<WebSocket, Message>,
     end: SessionEnd,

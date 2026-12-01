@@ -24,6 +24,8 @@ pub enum SessionEnd {
     Silent,
     /// The data plane's record was deleted.
     Removed,
+    /// The data plane's project was deleted, with its keys.
+    ProjectDeleted,
     /// The control plane is shutting down.
     ShuttingDown,
 }
@@ -36,14 +38,15 @@ impl SessionEnd {
             Self::KeyInactive => "API key revoked or expired",
             Self::Silent => "no message from the data plane",
             Self::Removed => "data plane removed",
+            Self::ProjectDeleted => "project deleted",
             Self::ShuttingDown => "control plane shutting down",
         }
     }
 
-    /// Whether the data plane registers again: not once its record is
-    /// deleted.
+    /// Whether the data plane registers again: not once its record or its
+    /// project is deleted.
     pub fn reconnect(self) -> bool {
-        self != Self::Removed
+        !matches!(self, Self::Removed | Self::ProjectDeleted)
     }
 }
 
@@ -71,6 +74,9 @@ pub struct ConnectionManager {
     silence_limit: std::time::Duration,
     /// How often a session rechecks its API key and its record.
     recheck_period: std::time::Duration,
+    /// Per project, held from storing a deployment to sending it, so
+    /// concurrent deploys reach the data planes in the order they were stored.
+    deploy_locks: DashMap<Uuid, Arc<tokio::sync::Mutex<()>>>,
 }
 
 impl Default for ConnectionManager {
@@ -92,7 +98,15 @@ impl ConnectionManager {
             recheck_period: std::time::Duration::from_secs(u64::from(
                 super::protocol::DEFAULT_HEARTBEAT_INTERVAL_SECS,
             )),
+            deploy_locks: DashMap::new(),
         }
+    }
+
+    /// The project's deploy lock: held while a deployment is stored and
+    /// sent, so the data planes end on the deployment stored last.
+    pub async fn deploy_lock(&self, project_id: Uuid) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = Arc::clone(&self.deploy_locks.entry(project_id).or_default());
+        lock.lock_owned().await
     }
 
     /// A manager whose sessions end after `silence_limit` without a message.
@@ -200,6 +214,19 @@ impl ConnectionManager {
         }
     }
 
+    /// End the sessions of a deleted project's data planes. Returns how many
+    /// were signalled.
+    pub fn close_project(&self, project_id: Uuid) -> usize {
+        let mut closed = 0;
+        for id in self.list_for_project(project_id) {
+            if let Some(conn) = self.take(id) {
+                conn.close.send_replace(Some(SessionEnd::ProjectDeleted));
+                closed += 1;
+            }
+        }
+        closed
+    }
+
     /// Forget the connection of a session that ended.
     pub fn unregister(&self, data_plane_id: Uuid) {
         self.take(data_plane_id);
@@ -230,16 +257,21 @@ impl ConnectionManager {
             .unwrap_or(0)
     }
 
-    /// Send a message to a specific data plane.
+    /// Send a message to a specific data plane. The map's guard is released
+    /// before waiting for room in the session's channel, so a session that
+    /// ends meanwhile can unregister.
     pub async fn send(
         &self,
         data_plane_id: Uuid,
         message: ControlPlaneMessage,
     ) -> Result<(), mpsc::error::SendError<ControlPlaneMessage>> {
-        if let Some(conn) = self.connections.get(&data_plane_id) {
-            conn.tx.send(message).await
-        } else {
-            Err(mpsc::error::SendError(message))
+        let tx = self
+            .connections
+            .get(&data_plane_id)
+            .map(|conn| conn.tx.clone());
+        match tx {
+            Some(tx) => tx.send(message).await,
+            None => Err(mpsc::error::SendError(message)),
         }
     }
 
@@ -320,5 +352,42 @@ mod tests {
 
         manager.unregister(kept_id);
         assert_eq!(manager.connected(), 0);
+    }
+
+    /// A send waiting for room in a full session channel holds no lock, so
+    /// the session can be forgotten meanwhile (which then ends the wait).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_send_waiting_on_a_full_session_does_not_block_its_unregistering() {
+        let ack = || ControlPlaneMessage::HeartbeatAck {
+            drift_detected: false,
+        };
+        let manager = Arc::new(ConnectionManager::new());
+        let id = Uuid::new_v4();
+        let (tx, rx) = mpsc::channel(1);
+        manager.register(id, Uuid::new_v4(), Uuid::new_v4(), tx);
+        manager.send(id, ack()).await.expect("room for one");
+        let sending = tokio::spawn({
+            let manager = Arc::clone(&manager);
+            async move { manager.send(id, ack()).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        let unregistering = tokio::task::spawn_blocking({
+            let manager = Arc::clone(&manager);
+            move || manager.unregister(id)
+        });
+        let unregistered =
+            tokio::time::timeout(std::time::Duration::from_secs(2), unregistering).await;
+        // The session's receiver goes with it, which ends the waiting send.
+        drop(rx);
+        assert!(
+            unregistered.is_ok(),
+            "unregister waited on the pending send"
+        );
+        let sent = tokio::time::timeout(std::time::Duration::from_secs(2), sending)
+            .await
+            .expect("the send ends")
+            .expect("the task");
+        assert!(sent.is_err(), "the session is gone");
     }
 }

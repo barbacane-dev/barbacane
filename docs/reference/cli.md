@@ -1331,7 +1331,7 @@ Errors are RFC 9457 problems (`application/problem+json`), including a body that
 | **Artifacts** | |
 | `GET /artifacts` | List artifacts |
 | `GET /artifacts/{id}` | Get artifact metadata |
-| `DELETE /artifacts/{id}` | Delete an artifact |
+| `DELETE /artifacts/{id}` | Delete an artifact; `409` for a project's deployed artifact |
 | `GET /artifacts/{id}/download` | Download `.bca` file |
 | **Projects** | |
 | `POST /projects` | Create a new project |

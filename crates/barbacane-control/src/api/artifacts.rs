@@ -10,7 +10,7 @@ use axum::{
 };
 use uuid::Uuid;
 
-use crate::db::{ApiKey, ApiKeysRepository, Artifact, ArtifactsRepository};
+use crate::db::{ApiKey, ApiKeysRepository, Artifact, ArtifactsRepository, ProjectsRepository};
 use crate::error::ProblemDetails;
 
 use super::auth::{bearer_token, key_has_scope, scopes, unauthorized, AdminAuth};
@@ -186,8 +186,26 @@ pub async fn delete_artifact(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ProblemDetails> {
+    // The deployment stays: its data planes run it and new ones fetch it.
+    // The database refuses the delete too, should a deploy land in between.
+    if let Some(project) = ProjectsRepository::new(state.pool.clone())
+        .deploying(id)
+        .await?
+    {
+        return Err(ProblemDetails::conflict(format!(
+            "artifact {id} is the deployment of project {}; deploy another artifact before deleting it",
+            project.name
+        )));
+    }
     let repo = ArtifactsRepository::new(state.pool.clone());
-    let deleted = repo.delete(id).await?;
+    let deleted = match repo.delete(id).await {
+        Err(sqlx::Error::Database(e)) if e.is_foreign_key_violation() => {
+            return Err(ProblemDetails::conflict(format!(
+                "artifact {id} is a project's deployment; deploy another artifact before deleting it"
+            )));
+        }
+        result => result?,
+    };
     if deleted {
         Ok(StatusCode::NO_CONTENT)
     } else {
