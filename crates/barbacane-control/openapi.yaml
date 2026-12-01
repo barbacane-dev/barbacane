@@ -714,7 +714,7 @@ paths:
     delete:
       tags: [Artifacts]
       summary: Delete artifact
-      description: Delete an artifact.
+      description: Delete an artifact. A project's deployed artifact cannot be deleted; deploy another one first.
       operationId: deleteArtifact
       parameters:
         - $ref: '#/components/parameters/artifactId'
@@ -725,6 +725,12 @@ paths:
           description: Artifact deleted
         '404':
           description: Artifact not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: The artifact is a project's deployment
           content:
             application/problem+json:
               schema:

@@ -1262,7 +1262,7 @@ async fn deleting_a_project_deletes_its_artifacts() {
         .as_str()
         .and_then(|id| id.parse().ok())
         .expect("project id");
-    let artifacts = crate::db::ArtifactsRepository::new(pool);
+    let artifacts = crate::db::ArtifactsRepository::new(pool.clone());
     let artifact = artifacts
         .create(
             Some(project),
@@ -1273,6 +1273,10 @@ async fn deleting_a_project_deletes_its_artifacts() {
         )
         .await
         .expect("artifact");
+    crate::db::ProjectsRepository::new(pool.clone())
+        .set_deployment(project, artifact.id)
+        .await
+        .expect("deployed");
 
     let (status, _) = send(
         app,
@@ -1282,8 +1286,71 @@ async fn deleting_a_project_deletes_its_artifacts() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert!(
         artifacts.get(artifact.id).await.expect("query").is_none(),
-        "the artifact went with its project"
+        "the artifact went with its project, deployed or not"
     );
+}
+
+/// The artifact a project deploys cannot be deleted (409): its data planes
+/// run it, and a new one fetches it. Another artifact of the project can be.
+#[tokio::test]
+async fn the_deployed_artifact_cannot_be_deleted() {
+    let Some((app, pool)) = make_app_with_pool().await else {
+        eprintln!("skip: database not available");
+        return;
+    };
+    let project: Uuid = create_project(app.clone(), &unique_project_name())
+        .await
+        .parse()
+        .expect("project id");
+    let artifacts = crate::db::ArtifactsRepository::new(pool.clone());
+    let create = || async {
+        artifacts
+            .create(
+                Some(project),
+                json!({}),
+                b"artifact".to_vec(),
+                &"0".repeat(64),
+                "test",
+            )
+            .await
+    };
+    let deployed = create().await.expect("artifact");
+    let older = create().await.expect("artifact");
+    let projects = crate::db::ProjectsRepository::new(pool.clone());
+    projects
+        .set_deployment(project, deployed.id)
+        .await
+        .expect("deployed");
+
+    let (status, body) = send(
+        app.clone(),
+        empty_req(Method::DELETE, &format!("/artifacts/{}", deployed.id)),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    assert!(artifacts.get(deployed.id).await.expect("query").is_some());
+    let stored = projects
+        .get_by_id(project)
+        .await
+        .expect("query")
+        .expect("project");
+    assert_eq!(
+        stored.deployed_artifact_id,
+        Some(deployed.id),
+        "the deployment stays"
+    );
+
+    let (status, _) = send(
+        app,
+        empty_req(Method::DELETE, &format!("/artifacts/{}", older.id)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
 }
 
 /// `?name=` matches part of a name, case-insensitively; `%` and `_` in it
