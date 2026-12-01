@@ -361,56 +361,60 @@ impl OidcAuth {
     /// Handle incoming request - validate OIDC token.
     pub fn on_request(&mut self, req: Request) -> Action<Request> {
         match self.validate_request(&req) {
-            Ok(claims) => {
-                let mut modified_req = req;
-
-                if let Some(sub) = &claims.sub {
-                    modified_req
-                        .headers
-                        .insert("x-auth-sub".to_string(), sub.clone());
-                    // Standard consumer header for ACL and downstream middlewares,
-                    // and the same identity in the request context.
-                    modified_req
-                        .headers
-                        .insert("x-auth-consumer".to_string(), sub.clone());
-                    context::set(context::AUTH_SUB, sub);
-                }
-
-                if let Some(scope) = &claims.scope {
-                    modified_req
-                        .headers
-                        .insert("x-auth-scope".to_string(), scope.clone());
-                }
-
-                if self.groups_claim.is_some() {
-                    if let Ok(claims_value) = serde_json::to_value(&claims) {
-                        if let Some(groups) = self.extract_groups_from_claim(&claims_value) {
-                            modified_req
-                                .headers
-                                .insert("x-auth-consumer-groups".to_string(), groups.clone());
-                            context::set(context::AUTH_GROUPS, &groups);
-                        }
-                    }
-                } else if let Some(scope) = &claims.scope {
-                    let groups = groups::encode(scope.split_whitespace());
-                    if !groups.is_empty() {
-                        modified_req
-                            .headers
-                            .insert("x-auth-consumer-groups".to_string(), groups.clone());
-                        context::set(context::AUTH_GROUPS, &groups);
-                    }
-                }
-
-                if let Ok(claims_json) = serde_json::to_string(&claims) {
-                    modified_req
-                        .headers
-                        .insert("x-auth-claims".to_string(), claims_json);
-                }
-
-                Action::Continue(modified_req)
-            }
+            Ok(claims) => Action::Continue(self.admit(req, &claims)),
             Err(e) => Action::ShortCircuit(self.error_response(&e)),
         }
+    }
+
+    /// The request admitted with `claims`: the identity headers and context
+    /// the token gives it.
+    fn admit(&self, req: Request, claims: &JwtClaims) -> Request {
+        let mut modified_req = req;
+
+        if let Some(sub) = &claims.sub {
+            modified_req
+                .headers
+                .insert("x-auth-sub".to_string(), sub.clone());
+            // Standard consumer header for ACL and downstream middlewares,
+            // and the same identity in the request context.
+            modified_req
+                .headers
+                .insert("x-auth-consumer".to_string(), sub.clone());
+            context::set(context::AUTH_SUB, sub);
+        }
+
+        if let Some(scope) = &claims.scope {
+            modified_req
+                .headers
+                .insert("x-auth-scope".to_string(), scope.clone());
+        }
+
+        if self.groups_claim.is_some() {
+            if let Ok(claims_value) = serde_json::to_value(claims) {
+                if let Some(groups) = self.extract_groups_from_claim(&claims_value) {
+                    modified_req
+                        .headers
+                        .insert("x-auth-consumer-groups".to_string(), groups.clone());
+                    context::set(context::AUTH_GROUPS, &groups);
+                }
+            }
+        } else if let Some(scope) = &claims.scope {
+            let groups = groups::encode(scope.split_whitespace());
+            if !groups.is_empty() {
+                modified_req
+                    .headers
+                    .insert("x-auth-consumer-groups".to_string(), groups.clone());
+                context::set(context::AUTH_GROUPS, &groups);
+            }
+        }
+
+        if let Ok(claims_json) = serde_json::to_string(claims) {
+            modified_req
+                .headers
+                .insert("x-auth-claims".to_string(), claims_json);
+        }
+
+        modified_req
     }
 
     /// Pass through responses unchanged.
@@ -1996,14 +2000,11 @@ mod tests {
         );
     }
 
-    // --- Consumer header mapping tests ---
-    // These test the header insertion logic by simulating what on_request does
-    // after successful validation (we can't call on_request directly because
-    // it requires host functions for discovery/JWKS/signature verification).
+    // --- groups_claim tests ---
 
-    #[test]
-    fn consumer_header_from_sub() {
-        let claims = JwtClaims {
+    /// Claims with a subject, a scope and the extra claims given.
+    fn claims_of(scope: Option<&str>, extra: serde_json::Value) -> JwtClaims {
+        JwtClaims {
             sub: Some("alice".to_string()),
             iss: None,
             aud: None,
@@ -2011,58 +2012,40 @@ mod tests {
             nbf: None,
             iat: None,
             jti: None,
-            scope: None,
-            extra: BTreeMap::new(),
-        };
-
-        let mut headers = BTreeMap::new();
-        if let Some(sub) = &claims.sub {
-            headers.insert("x-auth-sub".to_string(), sub.clone());
-            headers.insert("x-auth-consumer".to_string(), sub.clone());
+            scope: scope.map(str::to_string),
+            extra: serde_json::from_value(extra).expect("an object"),
         }
-
-        assert_eq!(headers.get("x-auth-consumer").unwrap(), "alice");
-        assert_eq!(headers.get("x-auth-sub").unwrap(), "alice");
     }
 
+    /// An admitted request carries the subject as the consumer, the scope,
+    /// and the groups: from the scope by default.
     #[test]
-    fn consumer_groups_from_scope() {
-        let claims = JwtClaims {
-            sub: Some("bob".to_string()),
-            iss: None,
-            aud: None,
-            exp: None,
-            nbf: None,
-            iat: None,
-            jti: None,
-            scope: Some("read write admin".to_string()),
-            extra: BTreeMap::new(),
-        };
-
-        let mut headers = BTreeMap::new();
-        if let Some(sub) = &claims.sub {
-            headers.insert("x-auth-consumer".to_string(), sub.clone());
-        }
-        if let Some(scope) = &claims.scope {
-            headers.insert("x-auth-scope".to_string(), scope.clone());
-            let groups = scope.split_whitespace().collect::<Vec<_>>().join(",");
-            if !groups.is_empty() {
-                headers.insert("x-auth-consumer-groups".to_string(), groups.clone());
-                context::set(context::AUTH_GROUPS, &groups);
-            }
-        }
-
-        assert_eq!(headers.get("x-auth-consumer").unwrap(), "bob");
-        assert_eq!(
-            headers.get("x-auth-consumer-groups").unwrap(),
-            "read,write,admin"
+    fn an_admitted_request_carries_the_identity_and_the_scope_groups() {
+        let plugin = create_test_config_with_groups_claim(None, None);
+        let req = plugin.admit(
+            Request::new("GET", "/"),
+            &claims_of(Some("read write admin"), serde_json::json!({})),
         );
-        assert_eq!(headers.get("x-auth-scope").unwrap(), "read write admin");
+        assert_eq!(req.headers["x-auth-sub"], "alice");
+        assert_eq!(req.headers["x-auth-consumer"], "alice");
+        assert_eq!(req.headers["x-auth-scope"], "read write admin");
+        assert_eq!(req.headers["x-auth-consumer-groups"], "read,write,admin");
     }
 
-    // --- groups_claim tests ---
-    // These test extract_groups_from_claim and the on_request branching logic
-    // by simulating the header insertion after successful validation.
+    /// `groups_claim` replaces the scope's groups; the scope header stays.
+    #[test]
+    fn groups_claim_replaces_the_scope_groups() {
+        let plugin = create_test_config_with_groups_claim(Some("roles"), None);
+        let req = plugin.admit(
+            Request::new("GET", "/"),
+            &claims_of(
+                Some("read write"),
+                serde_json::json!({"roles": ["admin", "moderator"]}),
+            ),
+        );
+        assert_eq!(req.headers["x-auth-scope"], "read write");
+        assert_eq!(req.headers["x-auth-consumer-groups"], "admin,moderator");
+    }
 
     fn create_test_config_with_groups_claim(
         groups_claim: Option<&str>,
@@ -2129,97 +2112,10 @@ mod tests {
     }
 
     #[test]
-    fn groups_claim_replaces_scope_groups() {
-        let config = create_test_config_with_groups_claim(Some("roles"), None);
-        let claims = JwtClaims {
-            sub: Some("user1".to_string()),
-            iss: None,
-            aud: None,
-            exp: None,
-            nbf: None,
-            iat: None,
-            jti: None,
-            scope: Some("read write".to_string()),
-            extra: {
-                let mut m = BTreeMap::new();
-                m.insert(
-                    "roles".to_string(),
-                    serde_json::json!(["admin", "moderator"]),
-                );
-                m
-            },
-        };
-
-        let mut headers = BTreeMap::new();
-
-        // x-auth-scope always from scope claim
-        if let Some(scope) = &claims.scope {
-            headers.insert("x-auth-scope".to_string(), scope.clone());
-        }
-
-        // groups_claim replaces scope-based groups
-        if config.groups_claim.is_some() {
-            if let Ok(claims_value) = serde_json::to_value(&claims) {
-                if let Some(groups) = config.extract_groups_from_claim(&claims_value) {
-                    headers.insert("x-auth-consumer-groups".to_string(), groups.clone());
-                    context::set(context::AUTH_GROUPS, &groups);
-                }
-            }
-        }
-
-        assert_eq!(headers.get("x-auth-scope").unwrap(), "read write");
-        assert_eq!(
-            headers.get("x-auth-consumer-groups").unwrap(),
-            "admin,moderator"
-        );
-    }
-
-    #[test]
     fn groups_claim_missing_claim_no_header() {
         let config = create_test_config_with_groups_claim(Some("roles"), None);
         let claims_value = serde_json::json!({"sub": "user1", "scope": "read"});
         let groups = config.extract_groups_from_claim(&claims_value);
         assert!(groups.is_none());
-    }
-
-    #[test]
-    fn no_groups_claim_falls_back_to_scope() {
-        let config = create_test_config_with_groups_claim(None, None);
-        let claims = JwtClaims {
-            sub: Some("user1".to_string()),
-            iss: None,
-            aud: None,
-            exp: None,
-            nbf: None,
-            iat: None,
-            jti: None,
-            scope: Some("read write".to_string()),
-            extra: BTreeMap::new(),
-        };
-
-        let mut headers = BTreeMap::new();
-
-        if let Some(scope) = &claims.scope {
-            headers.insert("x-auth-scope".to_string(), scope.clone());
-        }
-
-        // No groups_claim — fall back to scope-based groups
-        if config.groups_claim.is_some() {
-            if let Ok(claims_value) = serde_json::to_value(&claims) {
-                if let Some(groups) = config.extract_groups_from_claim(&claims_value) {
-                    headers.insert("x-auth-consumer-groups".to_string(), groups.clone());
-                    context::set(context::AUTH_GROUPS, &groups);
-                }
-            }
-        } else if let Some(scope) = &claims.scope {
-            let groups = scope.split_whitespace().collect::<Vec<_>>().join(",");
-            if !groups.is_empty() {
-                headers.insert("x-auth-consumer-groups".to_string(), groups.clone());
-                context::set(context::AUTH_GROUPS, &groups);
-            }
-        }
-
-        assert_eq!(headers.get("x-auth-scope").unwrap(), "read write");
-        assert_eq!(headers.get("x-auth-consumer-groups").unwrap(), "read,write");
     }
 }

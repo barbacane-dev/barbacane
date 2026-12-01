@@ -64,42 +64,9 @@ impl WsUpstreamDispatcher {
             );
         }
 
-        // Build the upstream URL
-        let upstream_path = match &self.path {
-            Some(template) => match self.substitute_path_params(template, &req.path_params) {
-                Ok(filled) => filled,
-                Err(e) => {
-                    return self.error_response(
-                        400,
-                        "Bad Request",
-                        "invalid path parameter",
-                        &e.to_string(),
-                    )
-                }
-            },
-            None => req.path.clone(),
-        };
-
-        let base_url = self.url.trim_end_matches('/');
-        let full_url = if upstream_path.starts_with('/') {
-            format!("{}{}", base_url, upstream_path)
-        } else {
-            format!("{}/{}", base_url, upstream_path)
-        };
-
-        // Append query string if present
-        let full_url = match &req.query {
-            Some(qs) if !qs.is_empty() => format!("{}?{}", full_url, qs),
-            _ => full_url,
-        };
-
-        let headers = forwarding::upstream_headers(&req);
-
-        // Build and serialize upgrade request
-        let ws_request = WsUpgradeRequest {
-            url: full_url,
-            connect_timeout_ms: (self.connect_timeout * 1000.0) as u64,
-            headers,
+        let ws_request = match self.upgrade_request(&req) {
+            Ok(ws_request) => ws_request,
+            Err(response) => return response,
         };
 
         let request_json = match serde_json::to_vec(&ws_request) {
@@ -131,6 +98,48 @@ impl WsUpstreamDispatcher {
 
         // Success — return 101 sentinel. The host runtime takes over frame relay.
         Response::new(101)
+    }
+
+    /// The upstream handshake for `req`: the URL, from `path` or the request's
+    /// path, with its query, and the headers forwarded.
+    fn upgrade_request(&self, req: &Request) -> Result<WsUpgradeRequest, Response> {
+        // Build the upstream URL
+        let upstream_path = match &self.path {
+            Some(template) => match self.substitute_path_params(template, &req.path_params) {
+                Ok(filled) => filled,
+                Err(e) => {
+                    return Err(self.error_response(
+                        400,
+                        "Bad Request",
+                        "invalid path parameter",
+                        &e.to_string(),
+                    ))
+                }
+            },
+            None => req.path.clone(),
+        };
+
+        let base_url = self.url.trim_end_matches('/');
+        let full_url = if upstream_path.starts_with('/') {
+            format!("{}{}", base_url, upstream_path)
+        } else {
+            format!("{}/{}", base_url, upstream_path)
+        };
+
+        // Append query string if present
+        let full_url = match &req.query {
+            Some(qs) if !qs.is_empty() => format!("{}?{}", full_url, qs),
+            _ => full_url,
+        };
+
+        let headers = forwarding::upstream_headers(req);
+
+        // Build and serialize upgrade request
+        Ok(WsUpgradeRequest {
+            url: full_url,
+            connect_timeout_ms: (self.connect_timeout * 1000.0) as u64,
+            headers,
+        })
     }
 
     /// Read error details from host_http_read_result after a failed host_ws_upgrade.
@@ -355,7 +364,7 @@ mod tests {
 
     #[test]
     fn dispatch_with_path_template() {
-        let mut dispatcher = WsUpstreamDispatcher {
+        let dispatcher = WsUpstreamDispatcher {
             url: "ws://service:8080".to_string(),
             connect_timeout: 5.0,
             path: Some("/ws/{room}".to_string()),
@@ -365,14 +374,13 @@ mod tests {
         params.insert("room".to_string(), "general".to_string());
         let req = make_request("GET", "/chat/general", ws_headers(), None, params);
 
-        // Returns 502 because native stub returns -1
-        let response = dispatcher.dispatch(req);
-        assert_eq!(response.status, 502);
+        let upgrade = dispatcher.upgrade_request(&req).expect("an upgrade");
+        assert_eq!(upgrade.url, "ws://service:8080/ws/general");
     }
 
     #[test]
     fn dispatch_with_query_string() {
-        let mut dispatcher = WsUpstreamDispatcher {
+        let dispatcher = WsUpstreamDispatcher {
             url: "ws://service:8080/ws".to_string(),
             connect_timeout: 5.0,
             path: None,
@@ -386,13 +394,13 @@ mod tests {
             BTreeMap::new(),
         );
 
-        let response = dispatcher.dispatch(req);
-        assert_eq!(response.status, 502);
+        let upgrade = dispatcher.upgrade_request(&req).expect("an upgrade");
+        assert_eq!(upgrade.url, "ws://service:8080/ws/ws?token=abc123");
     }
 
     #[test]
     fn dispatch_filters_hop_by_hop_headers() {
-        let mut dispatcher = WsUpstreamDispatcher {
+        let dispatcher = WsUpstreamDispatcher {
             url: "ws://service:8080/ws".to_string(),
             connect_timeout: 5.0,
             path: None,
@@ -405,10 +413,10 @@ mod tests {
 
         let req = make_request("GET", "/ws", headers, None, BTreeMap::new());
 
-        // We can't inspect the forwarded headers directly (native stub fails),
-        // but we verify dispatch runs without panicking
-        let response = dispatcher.dispatch(req);
-        assert_eq!(response.status, 502);
+        let upgrade = dispatcher.upgrade_request(&req).expect("an upgrade");
+        assert_eq!(upgrade.headers["x-custom"], "should-forward");
+        assert!(!upgrade.headers.contains_key("keep-alive"));
+        assert!(!upgrade.headers.contains_key("transfer-encoding"));
     }
 
     // -- Error response format tests --

@@ -96,6 +96,25 @@ mod tests {
             .with_headers(headers)
     }
 
+    /// A body that declares no length (chunked), or a smaller one than it
+    /// has, is refused by its actual size.
+    #[test]
+    fn a_body_is_measured_whatever_its_declared_length() {
+        let mut plugin = test_plugin();
+        let body = vec![b'x'; 1025];
+        let chunked = Request::new("POST", "/test").with_body(body.clone());
+        let mut understated = Request::new("POST", "/test").with_body(body);
+        understated
+            .headers
+            .insert("content-length".to_string(), "10".to_string());
+        for req in [chunked, understated] {
+            match plugin.on_request(req) {
+                Action::ShortCircuit(resp) => assert_eq!(resp.status, 413),
+                Action::Continue(_) => panic!("expected 413"),
+            }
+        }
+    }
+
     fn request_with_content_length(content_length: u64) -> Request {
         let mut headers = BTreeMap::new();
         headers.insert("content-length".to_string(), content_length.to_string());

@@ -648,9 +648,11 @@ mod tests {
         plugin.on_request(test_request());
         plugin.on_response(test_response());
 
-        // Verify an HTTP call was made (body payload travels via side-channel)
-        let calls = host::get_http_calls();
-        assert_eq!(calls.len(), 1);
+        // The log entry is the call's body, sent through the side channel.
+        let bodies = host::get_http_bodies();
+        assert_eq!(bodies.len(), 1);
+        let entry: serde_json::Value = serde_json::from_slice(&bodies[0]).expect("a JSON entry");
+        assert_eq!(entry["service"], "my-api", "{entry}");
     }
 
     #[test]

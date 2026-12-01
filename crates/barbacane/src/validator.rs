@@ -224,35 +224,8 @@ impl RequestLimits {
         Ok(())
     }
 
-    /// Validate header count and individual header sizes.
-    pub fn validate_headers(
-        &self,
-        headers: &HashMap<String, String>,
-    ) -> Result<(), ValidationError2> {
-        if headers.len() > self.max_headers {
-            return Err(ValidationError2::TooManyHeaders {
-                count: headers.len(),
-                limit: self.max_headers,
-            });
-        }
-
-        for (name, value) in headers {
-            let header_size = name.len() + value.len();
-            if header_size > self.max_header_size {
-                return Err(ValidationError2::HeaderTooLarge {
-                    name: name.clone(),
-                    size: header_size,
-                    limit: self.max_header_size,
-                });
-            }
-        }
-
-        Ok(())
-    }
-
-    /// Validate the raw header count. Unlike `validate_headers`, which operates
-    /// on a name→value map that collapses duplicate names, this counts the total
-    /// number of header lines so repeated names cannot undercount the limit.
+    /// Validate the raw header count: every header line, so repeated names
+    /// count once each.
     pub fn validate_header_count(&self, count: usize) -> Result<(), ValidationError2> {
         if count > self.max_headers {
             return Err(ValidationError2::TooManyHeaders {
@@ -285,34 +258,6 @@ impl RequestLimits {
             });
         }
         Ok(())
-    }
-
-    /// Validate all limits at once. Returns errors for all limit violations.
-    pub fn validate_all(
-        &self,
-        uri: &str,
-        headers: &HashMap<String, String>,
-        body_len: usize,
-    ) -> Result<(), Vec<ValidationError2>> {
-        let mut errors = Vec::new();
-
-        if let Err(e) = self.validate_uri(uri) {
-            errors.push(e);
-        }
-
-        if let Err(e) = self.validate_headers(headers) {
-            errors.push(e);
-        }
-
-        if let Err(e) = self.validate_body_size(body_len) {
-            errors.push(e);
-        }
-
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(errors)
-        }
     }
 }
 
@@ -1340,6 +1285,31 @@ mod tests {
     // Request Limits Tests
     // ========================
 
+    /// The limits the gateway applies to each header line: the count of
+    /// lines, repeated names included, and each line's name and value.
+    #[test]
+    fn header_lines_are_counted_and_measured_one_by_one() {
+        let limits = RequestLimits {
+            max_headers: 2,
+            max_header_size: 10,
+            ..RequestLimits::default()
+        };
+        assert!(limits.validate_header_count(2).is_ok());
+        assert!(matches!(
+            limits.validate_header_count(3),
+            Err(ValidationError2::TooManyHeaders { count: 3, limit: 2 })
+        ));
+        assert!(limits.validate_header_size("x-a", 10).is_ok());
+        assert!(matches!(
+            limits.validate_header_size("x-a", 11),
+            Err(ValidationError2::HeaderTooLarge {
+                size: 11,
+                limit: 10,
+                ..
+            })
+        ));
+    }
+
     #[test]
     fn validate_uri_length_ok() {
         let limits = RequestLimits::default();
@@ -1359,56 +1329,6 @@ mod tests {
         assert!(matches!(
             result.unwrap_err(),
             ValidationError2::UriTooLong { .. }
-        ));
-    }
-
-    #[test]
-    fn validate_header_count_ok() {
-        let limits = RequestLimits::default();
-        let headers: HashMap<String, String> = (0..10)
-            .map(|i| (format!("Header-{}", i), "value".to_string()))
-            .collect();
-        assert!(limits.validate_headers(&headers).is_ok());
-    }
-
-    #[test]
-    fn validate_header_count_too_many() {
-        let limits = RequestLimits {
-            max_headers: 5,
-            ..Default::default()
-        };
-        let headers: HashMap<String, String> = (0..10)
-            .map(|i| (format!("Header-{}", i), "value".to_string()))
-            .collect();
-        let result = limits.validate_headers(&headers);
-        assert!(result.is_err());
-        assert!(matches!(
-            result.unwrap_err(),
-            ValidationError2::TooManyHeaders { .. }
-        ));
-    }
-
-    #[test]
-    fn validate_header_size_ok() {
-        let limits = RequestLimits::default();
-        let mut headers = HashMap::new();
-        headers.insert("Content-Type".to_string(), "application/json".to_string());
-        assert!(limits.validate_headers(&headers).is_ok());
-    }
-
-    #[test]
-    fn validate_header_size_too_large() {
-        let limits = RequestLimits {
-            max_header_size: 20,
-            ..Default::default()
-        };
-        let mut headers = HashMap::new();
-        headers.insert("X-Very-Long-Header".to_string(), "a".repeat(100));
-        let result = limits.validate_headers(&headers);
-        assert!(result.is_err());
-        assert!(matches!(
-            result.unwrap_err(),
-            ValidationError2::HeaderTooLarge { .. }
         ));
     }
 
@@ -1543,35 +1463,6 @@ mod tests {
     // ========================
     // Request Limits Tests
     // ========================
-
-    #[test]
-    fn validate_all_limits() {
-        let limits = RequestLimits {
-            max_uri_length: 10,
-            max_headers: 2,
-            max_body_size: 50,
-            ..Default::default()
-        };
-
-        let mut headers = HashMap::new();
-        headers.insert("A".to_string(), "1".to_string());
-
-        // All within limits
-        assert!(limits.validate_all("/short", &headers, 10).is_ok());
-
-        // URI too long
-        let result = limits.validate_all("/this/is/a/very/long/uri", &headers, 10);
-        assert!(result.is_err());
-        assert_eq!(result.unwrap_err().len(), 1);
-
-        // Multiple violations
-        let many_headers: HashMap<String, String> = (0..5)
-            .map(|i| (format!("H{}", i), "v".to_string()))
-            .collect();
-        let result = limits.validate_all("/this/is/a/very/long/uri", &many_headers, 100);
-        assert!(result.is_err());
-        assert_eq!(result.unwrap_err().len(), 3); // URI + headers + body
-    }
 
     // ========================
     // AsyncAPI Message Validation Tests

@@ -183,6 +183,10 @@ mod tests {
             assert!(replayable(&wasm), "{name} is not replayable");
             checked += 1;
         }
+        // Under CI the build artifacts carry the plugins, so none found is a
+        // failure there, not a pass.
+        let ci = std::env::var("CI").is_ok_and(|v| !v.is_empty() && v != "false");
+        assert!(checked > 0 || !ci, "no official plugin is built");
         eprintln!("{checked} official plugins checked");
     }
     fn module(body: &str) -> Vec<u8> {

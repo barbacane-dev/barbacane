@@ -180,65 +180,68 @@ impl OAuth2Auth {
     /// Handle incoming request - validate OAuth2 token via introspection.
     pub fn on_request(&mut self, req: Request) -> Action<Request> {
         match self.validate_request(&req) {
-            Ok(introspection) => {
-                // Add auth context to request headers for downstream use
-                let mut modified_req = req;
-
-                if let Some(sub) = &introspection.sub {
-                    modified_req
-                        .headers
-                        .insert("x-auth-sub".to_string(), sub.clone());
-                }
-
-                if let Some(scope) = &introspection.scope {
-                    modified_req
-                        .headers
-                        .insert("x-auth-scope".to_string(), scope.clone());
-                    // Each space-separated scope is a group.
-                    let groups = groups::encode(scope.split_whitespace());
-                    if !groups.is_empty() {
-                        modified_req
-                            .headers
-                            .insert("x-auth-consumer-groups".to_string(), groups.clone());
-                        context::set(context::AUTH_GROUPS, &groups);
-                    }
-                }
-
-                if let Some(client_id) = &introspection.client_id {
-                    modified_req
-                        .headers
-                        .insert("x-auth-client-id".to_string(), client_id.clone());
-                }
-
-                if let Some(username) = &introspection.username {
-                    modified_req
-                        .headers
-                        .insert("x-auth-username".to_string(), username.clone());
-                }
-
-                // Standard consumer header: sub takes precedence, then username
-                let consumer = introspection
-                    .sub
-                    .as_ref()
-                    .or(introspection.username.as_ref());
-                if let Some(consumer_id) = consumer {
-                    modified_req
-                        .headers
-                        .insert("x-auth-consumer".to_string(), consumer_id.clone());
-                    context::set(context::AUTH_SUB, consumer_id);
-                }
-
-                // Serialize full introspection response for downstream
-                if let Ok(claims_json) = serde_json::to_string(&introspection) {
-                    modified_req
-                        .headers
-                        .insert("x-auth-claims".to_string(), claims_json);
-                }
-
-                Action::Continue(modified_req)
-            }
+            Ok(introspection) => Action::Continue(self.admit(req, &introspection)),
             Err(e) => Action::ShortCircuit(self.error_response(&e)),
         }
+    }
+
+    /// The request admitted with `introspection`: the identity headers and
+    /// context the token gives it.
+    fn admit(&self, req: Request, introspection: &IntrospectionResponse) -> Request {
+        let mut modified_req = req;
+
+        if let Some(sub) = &introspection.sub {
+            modified_req
+                .headers
+                .insert("x-auth-sub".to_string(), sub.clone());
+        }
+
+        if let Some(scope) = &introspection.scope {
+            modified_req
+                .headers
+                .insert("x-auth-scope".to_string(), scope.clone());
+            // Each space-separated scope is a group.
+            let groups = groups::encode(scope.split_whitespace());
+            if !groups.is_empty() {
+                modified_req
+                    .headers
+                    .insert("x-auth-consumer-groups".to_string(), groups.clone());
+                context::set(context::AUTH_GROUPS, &groups);
+            }
+        }
+
+        if let Some(client_id) = &introspection.client_id {
+            modified_req
+                .headers
+                .insert("x-auth-client-id".to_string(), client_id.clone());
+        }
+
+        if let Some(username) = &introspection.username {
+            modified_req
+                .headers
+                .insert("x-auth-username".to_string(), username.clone());
+        }
+
+        // Standard consumer header: sub takes precedence, then username
+        let consumer = introspection
+            .sub
+            .as_ref()
+            .or(introspection.username.as_ref());
+        if let Some(consumer_id) = consumer {
+            modified_req
+                .headers
+                .insert("x-auth-consumer".to_string(), consumer_id.clone());
+            context::set(context::AUTH_SUB, consumer_id);
+        }
+
+        // Serialize full introspection response for downstream
+        if let Ok(claims_json) = serde_json::to_string(introspection) {
+            modified_req
+                .headers
+                .insert("x-auth-claims".to_string(), claims_json);
+        }
+
+        modified_req
     }
 
     /// Pass through responses unchanged.
@@ -954,61 +957,47 @@ mod tests {
 
     // --- Consumer header mapping tests ---
 
-    #[test]
-    fn consumer_header_from_sub() {
-        let introspection = IntrospectionResponse {
+    fn identity(
+        sub: Option<&str>,
+        username: Option<&str>,
+        scope: Option<&str>,
+    ) -> IntrospectionResponse {
+        IntrospectionResponse {
             active: true,
-            scope: Some("read write".to_string()),
+            scope: scope.map(str::to_string),
             client_id: Some("app1".to_string()),
-            username: Some("alice".to_string()),
+            username: username.map(str::to_string),
             token_type: None,
             exp: None,
             iat: None,
             nbf: None,
-            sub: Some("user-123".to_string()),
+            sub: sub.map(str::to_string),
             aud: None,
             iss: None,
             jti: None,
             extra: Default::default(),
-        };
-
-        // Simulate on_request header logic: sub takes precedence over username
-        let consumer = introspection
-            .sub
-            .as_ref()
-            .or(introspection.username.as_ref());
-        assert_eq!(consumer.unwrap(), "user-123");
+        }
     }
 
+    /// The consumer is the token's `sub`, else its `username`, and each
+    /// scope is a group.
     #[test]
-    fn consumer_header_fallback_to_username() {
-        let introspection = IntrospectionResponse {
-            active: true,
-            scope: None,
-            client_id: Some("app1".to_string()),
-            username: Some("alice".to_string()),
-            token_type: None,
-            exp: None,
-            iat: None,
-            nbf: None,
-            sub: None,
-            aud: None,
-            iss: None,
-            jti: None,
-            extra: Default::default(),
-        };
+    fn an_admitted_request_carries_the_consumer_and_the_scope_groups() {
+        let plugin = create_test_config();
+        let req = plugin.admit(
+            Request::new("GET", "/"),
+            &identity(Some("user-123"), Some("alice"), Some("read write admin")),
+        );
+        assert_eq!(req.headers["x-auth-consumer"], "user-123");
+        assert_eq!(req.headers["x-auth-username"], "alice");
+        assert_eq!(req.headers["x-auth-client-id"], "app1");
+        assert_eq!(req.headers["x-auth-consumer-groups"], "read,write,admin");
 
-        let consumer = introspection
-            .sub
-            .as_ref()
-            .or(introspection.username.as_ref());
-        assert_eq!(consumer.unwrap(), "alice");
-    }
-
-    #[test]
-    fn consumer_groups_from_scope() {
-        let scope = "read write admin";
-        let groups = scope.split_whitespace().collect::<Vec<_>>().join(",");
-        assert_eq!(groups, "read,write,admin");
+        let req = plugin.admit(
+            Request::new("GET", "/"),
+            &identity(None, Some("alice"), None),
+        );
+        assert_eq!(req.headers["x-auth-consumer"], "alice");
+        assert!(!req.headers.contains_key("x-auth-consumer-groups"));
     }
 }

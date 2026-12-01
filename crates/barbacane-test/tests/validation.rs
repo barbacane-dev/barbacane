@@ -281,33 +281,69 @@ async fn test_limits_body_size_within_limit() {
     assert_eq!(resp.status(), 201);
 }
 
+/// The status line of the response to `head` followed by `body`, sent over a
+/// raw connection: writes stop at the first error, as a server that answered
+/// early may close the connection while the body is still being sent.
+async fn raw_status(port: u16, head: &str, body: Vec<Vec<u8>>) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect("connect");
+    stream.write_all(head.as_bytes()).await.expect("headers");
+    for chunk in body {
+        if stream.write_all(&chunk).await.is_err() {
+            break;
+        }
+    }
+    let mut response = Vec::new();
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        stream.read_to_end(&mut response),
+    )
+    .await;
+    String::from_utf8_lossy(&response)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// A body declared larger than the limit is answered 413 from its headers.
 #[tokio::test]
 async fn test_limits_body_size_exceeds_limit() {
     let gateway = TestGateway::from_spec(&fixture("validation.yaml"))
         .await
         .expect("failed to start gateway");
-
-    // Create a body larger than 1MB (default limit)
-    let large_body = format!(
-        r#"{{"name":"Test","email":"test@example.com","data":"{}"}}"#,
-        "x".repeat(1024 * 1024 + 1000)
+    let head = format!(
+        "POST /users HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        1024 * 1024 + 1
     );
+    let status = raw_status(gateway.port(), &head, vec![]).await;
+    assert!(status.starts_with("HTTP/1.1 413"), "{status}");
+}
 
-    // Server may either:
-    // 1. Return 413 Payload Too Large before the client finishes sending
-    // 2. Close the connection early (connection reset, broken pipe, etc.)
-    // Both are valid behaviors for rejecting oversized bodies
-    match gateway.post("/users", &large_body).await {
-        Ok(resp) => {
-            assert_eq!(resp.status(), 413);
-            let body: serde_json::Value = resp.json().await.unwrap();
-            assert_eq!(body["type"], "urn:barbacane:error:payload-too-large");
-        }
-        Err(_) => {
-            // Any connection error is acceptable when the server rejects a large body
-            // early. The exact error depends on timing and OS behavior.
-        }
-    }
+/// A chunked body, which declares no length, is cut at the limit and
+/// answered 413 too.
+#[tokio::test]
+async fn a_chunked_body_over_the_limit_is_refused() {
+    let gateway = TestGateway::from_spec(&fixture("validation.yaml"))
+        .await
+        .expect("failed to start gateway");
+    let head = "POST /users HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+    let chunk = vec![b'x'; 64 * 1024];
+    let mut body: Vec<Vec<u8>> = (0..18)
+        .map(|_| {
+            [
+                format!("{:x}\r\n", chunk.len()).into_bytes(),
+                chunk.clone(),
+                b"\r\n".to_vec(),
+            ]
+            .concat()
+        })
+        .collect();
+    body.push(b"0\r\n\r\n".to_vec());
+    let status = raw_status(gateway.port(), head, body).await;
+    assert!(status.starts_with("HTTP/1.1 413"), "{status}");
 }
 
 /// Values are checked as the types their schemas name: a query parameter as
