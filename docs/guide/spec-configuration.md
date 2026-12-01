@@ -584,7 +584,7 @@ Errors you might see (the [CLI reference](../reference/cli.md#error-codes) lists
 |------------|---------|
 | E1010 | Routing conflict: two operations the router files as one route, in one spec or several. Paths compare by their non-empty segments, under their servers' base paths (`/users/` is `/users`), and an AsyncAPI `send` is a `POST`, a `receive` a `GET` |
 | E1020 | Missing `x-barbacane-dispatch` on operation (`validate` warns, `compile` refuses) |
-| E1031 | Plaintext `http://` or `ws://` upstream URL (use HTTPS or WSS, or `--allow-plaintext` at compile time) |
+| E1031 | Plaintext `http://` or `ws://` URL a dispatcher or middleware calls (use HTTPS or WSS, or `--allow-plaintext` at compile time) |
 | E1054 | Invalid path template (unbalanced braces, empty param name, `/` in a param name, duplicate param, `{param+}` not last segment, multiple wildcards, more than one parameter in a segment), or a path parameter the template does not name |
 
 ### Request values

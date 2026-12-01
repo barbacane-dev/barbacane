@@ -259,7 +259,7 @@ plugins and builds an artifact.
 | E1018 | Extension | An operation's `x-sunset` or `x-deprecation` is not an HTTP-date, an RFC 3339 date-time or a date, or its sunset is earlier than its deprecation |
 | E1020 | Extension | Operation missing `x-barbacane-dispatch` |
 | E1023 | Plugin | A plugin's configuration does not satisfy the JSON Schema the plugin publishes for it |
-| E1031 | Extension | Plaintext `http://` or `ws://` upstream URL not allowed (use `--allow-plaintext` to override) |
+| E1031 | Extension | Plaintext `http://` or `ws://` URL a dispatcher or middleware calls (`url`, `endpoints[].url`, `endpoint`, `opa_url`, `issuer_url`, `introspection_endpoint`) not allowed (use `--allow-plaintext` to override) |
 | E1032 | Security | An operation runs an authentication middleware that reads none of the schemes its `security` requirement names |
 | E1033 | Security | An operation requires a credential and runs no authentication middleware (warning) |
 | E1040 | Manifest | Plugin used in spec but not declared in `barbacane.yaml` |

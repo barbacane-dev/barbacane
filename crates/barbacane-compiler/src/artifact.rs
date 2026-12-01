@@ -1278,18 +1278,23 @@ fn compile_inner(
                 ))
             })?;
 
-            // Check for plaintext HTTP and WebSocket upstream URLs (E1031)
+            let mut middlewares = resolve_middlewares(&spec.global_middlewares, &op.middlewares);
+
+            // Plaintext HTTP and WebSocket URLs the dispatcher or a middleware
+            // calls (E1031)
             if !options.allow_plaintext {
-                let urls = extract_upstream_urls(&dispatch.config);
-                if let Some(url) = urls.iter().find(|u| is_plaintext_url(u)) {
-                    return Err(CompileError::PlaintextUpstream(format!(
-                        "{} {} in '{}' - upstream URL: {}",
-                        op.method, op.path, spec_file, url
-                    )));
+                let configs = std::iter::once(&dispatch.config)
+                    .chain(middlewares.iter().map(|mw| &mw.config));
+                for config in configs {
+                    let urls = extract_upstream_urls(config);
+                    if let Some(url) = urls.iter().find(|u| is_plaintext_url(u)) {
+                        return Err(CompileError::PlaintextUpstream(format!(
+                            "{} {} in '{}' - upstream URL: {}",
+                            op.method, op.path, spec_file, url
+                        )));
+                    }
                 }
             }
-
-            let mut middlewares = resolve_middlewares(&spec.global_middlewares, &op.middlewares);
 
             // Validate middleware names (E1011)
             for (idx, mw) in middlewares.iter().enumerate() {
@@ -2211,13 +2216,25 @@ fn is_plaintext_url(url: &str) -> bool {
     url.starts_with("http://") || url.starts_with("ws://")
 }
 
-/// The upstream URLs a dispatch config names: `url`, `upstream` when it is a
-/// URL rather than a name, and the `url` of every entry of `endpoints`.
+/// The config fields that name a URL the gateway calls: dispatcher upstreams,
+/// `s3`'s and `http-log`'s `endpoint`, `opa-authz`'s `opa_url`, `oidc-auth`'s
+/// `issuer_url` and `oauth2-auth`'s `introspection_endpoint`.
+const URL_FIELDS: &[&str] = &[
+    "url",
+    "endpoint",
+    "opa_url",
+    "issuer_url",
+    "introspection_endpoint",
+];
+
+/// The URLs a plugin config names: the [`URL_FIELDS`], `upstream` when it is
+/// a URL rather than a name, and the `url` of every entry of `endpoints`.
 fn extract_upstream_urls(config: &serde_json::Value) -> Vec<String> {
-    let mut urls = Vec::new();
-    if let Some(url) = config.get("url").and_then(|v| v.as_str()) {
-        urls.push(url.to_string());
-    }
+    let mut urls: Vec<String> = URL_FIELDS
+        .iter()
+        .filter_map(|field| config.get(*field).and_then(|v| v.as_str()))
+        .map(str::to_string)
+        .collect();
     if let Some(upstream) = config.get("upstream").and_then(|v| v.as_str()) {
         if upstream.starts_with("http://") || upstream.starts_with("https://") {
             urls.push(upstream.to_string());
@@ -5010,6 +5027,59 @@ paths:
                 assert!(message.contains("http://b.internal:8080"), "{message}")
             }
             other => panic!("expected E1031, got {other:?}"),
+        }
+    }
+
+    /// E1031 applies to every URL the gateway calls: `s3`'s `endpoint`, and
+    /// the URLs of middlewares (`opa_url`, `issuer_url`, `endpoint`,
+    /// `introspection_endpoint`).
+    #[test]
+    fn compile_rejects_plaintext_urls_of_every_plugin() {
+        let cases = [
+            (
+                "x-barbacane-dispatch: { name: s3, config: { region: us-east-1, endpoint: 'http://minio:9000' } }",
+                "http://minio:9000",
+            ),
+            (
+                "x-barbacane-middlewares: [{ name: opa-authz, config: { opa_url: 'http://opa:8181/v1/data/authz/allow' } }]",
+                "http://opa:8181",
+            ),
+            (
+                "x-barbacane-middlewares: [{ name: oidc-auth, config: { issuer_url: 'http://idp/realm' } }]",
+                "http://idp/realm",
+            ),
+            (
+                "x-barbacane-middlewares: [{ name: http-log, config: { endpoint: 'http://logs:9000' } }]",
+                "http://logs:9000",
+            ),
+            (
+                "x-barbacane-middlewares: [{ name: oauth2-auth, config: { introspection_endpoint: 'http://idp/introspect' } }]",
+                "http://idp/introspect",
+            ),
+        ];
+        for (extension, url) in cases {
+            let temp = TempDir::new().unwrap();
+            let dispatch = if extension.starts_with("x-barbacane-dispatch") {
+                String::new()
+            } else {
+                "      x-barbacane-dispatch: { name: mock, config: {} }\n".to_string()
+            };
+            let spec_content = format!(
+                "openapi: \"3.1.0\"\ninfo: {{ title: Test API, version: \"1.0.0\" }}\npaths:\n  /x:\n    get:\n      {extension}\n{dispatch}"
+            );
+            let spec_path = create_test_spec(temp.path(), "test.yaml", &spec_content);
+            let output_path = temp.path().join("artifact.bca");
+            match compile(
+                &[spec_path.as_path()],
+                &[],
+                &output_path,
+                &CompileOptions::default(),
+            ) {
+                Err(CompileError::PlaintextUpstream(message)) => {
+                    assert!(message.contains(url), "{message}")
+                }
+                other => panic!("{url}: expected E1031, got {other:?}"),
+            }
         }
     }
 
