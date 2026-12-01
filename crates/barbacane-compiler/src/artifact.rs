@@ -1103,7 +1103,7 @@ fn compile_inner(
                 plugin_validators.insert(*name, validator);
             }
             Err(e) => warnings.push(CompileWarning {
-                code: "E1071".to_string(),
+                code: "E1075".to_string(),
                 message: format!(
                     "plugin '{name}' publishes a config schema the validator cannot build, so \
                      its configuration is not checked: {e}"
@@ -5129,6 +5129,42 @@ paths:
                 ),
             ]
         );
+    }
+
+    /// A config schema the validator cannot build is reported with its own
+    /// code (E1075), not as a bundle without its manifest (E1071).
+    #[test]
+    fn compile_warns_of_a_config_schema_it_cannot_build() {
+        let temp = TempDir::new().unwrap();
+        let spec_path = create_test_spec(
+            temp.path(),
+            "test.yaml",
+            "openapi: \"3.1.0\"\ninfo: { title: T, version: \"1\" }\npaths:\n  /x:\n    get:\n      x-barbacane-dispatch: { name: mock }\n",
+        );
+        let mock = PluginBundle {
+            name: "mock".to_string(),
+            version: "1.0.0".to_string(),
+            plugin_type: "dispatcher".to_string(),
+            category: Some("dispatcher".to_string()),
+            implements: vec![],
+            wasm_bytes: crate::abi::test_module("dispatcher"),
+            body_access: false,
+            host_functions: vec![],
+            limits: DeclaredLimits::default(),
+            secret_fields: vec![],
+            config_schema: Some(serde_json::json!({"type": 12})),
+        };
+        let warnings = compile(
+            &[spec_path.as_path()],
+            &[mock],
+            &temp.path().join("artifact.bca"),
+            &CompileOptions::default(),
+        )
+        .expect("a warning, not a refusal")
+        .warnings;
+        let codes: Vec<&str> = warnings.iter().map(|w| w.code.as_str()).collect();
+        assert_eq!(codes, ["E1075"], "{warnings:?}");
+        assert!(warnings[0].message.contains("plugin 'mock'"));
     }
 
     /// A body schema the gateway does not apply is reported (E1073).
