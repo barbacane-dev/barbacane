@@ -48,6 +48,6 @@ The response's own `Vary` is honoured ([RFC 9111 §4.1](https://www.rfc-editor.o
 
 A response to a request carrying `Authorization` is stored only when it explicitly allows a shared cache to reuse it, through `public`, `s-maxage` or `must-revalidate` ([RFC 9111 §3.5](https://www.rfc-editor.org/rfc/rfc9111#section-3.5)), or when `vary` lists `authorization`, which keys each entry to its credential. Without either, one user's response could be served to another.
 
-The cache is shared by every route of the gateway and holds at most 10,000 entries and 256 MiB, counting keys, headers and bodies; a response over 8 MiB is not stored. Past either bound, expired entries are evicted first, then those closest to expiry.
+Routes whose `cache` entries have the same configuration share their cached responses; a `cache` entry with another configuration, and every other plugin, has its own. The gateway's cache holds at most 10,000 entries and 256 MiB across all of them (this plugin's responses, `ldap-auth` outcomes, `oidc-auth` keys), counting keys, headers and bodies; a response over 8 MiB is not stored. Past either bound, expired entries are evicted first; then the configurations holding the most give up their entries closest to expiry, down to a common level, so a flood of distinct keys on one route evicts that route's entries before any other's. A hot reload keeps the entries of the configurations the new artifact runs and drops the others; a configuration change starts afresh.
 
 Entries expire after `ttl` seconds. `max-age` in the response is not interpreted.
