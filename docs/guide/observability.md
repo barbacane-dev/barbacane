@@ -157,7 +157,7 @@ An `https://` endpoint is reached over TLS, on either protocol, trusting the sys
 ### Trace Context Propagation
 
 - A request's `traceparent` and `tracestate` (W3C Trace Context) name the parent of its span; without a valid `traceparent` the request starts a trace. The response's `x-trace-id` is the trace id.
-- Plugins and upstreams receive a `traceparent` and `tracestate` that name the request's span as their parent, in place of the client's.
+- Plugins and upstreams receive a `traceparent` and `tracestate` that name the request's span as their parent, in place of the client's: the HTTP upstreams of `http-upstream`, `lambda`, `fire-and-forget` and `ws-upstream`, and the messages `kafka` and `nats` publish. `s3` sends AWS only its signed headers.
 - They receive `x-request-id` holding the request id the gateway logs and answers with: the client's when it is well-formed, a generated one otherwise.
 
 ### Span Structure
