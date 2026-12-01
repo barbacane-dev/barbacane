@@ -644,6 +644,7 @@ dependencies = [
  "tokio-tungstenite",
  "toml 0.8.23",
  "tracing",
+ "tracing-subscriber",
  "uuid",
  "wasmparser 0.254.2",
  "wasmtime",
