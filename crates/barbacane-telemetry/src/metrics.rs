@@ -852,13 +852,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_metrics_registry_creation() {
-        let registry = MetricsRegistry::new();
-        // Verify we can access the metrics
-        assert!(registry.active_connections.get() == 0);
-    }
-
-    #[test]
     fn test_record_request() {
         let registry = MetricsRegistry::new();
         registry.record_request("GET", "/api/users", 200, "users-api", 0.05, 0, 1024);

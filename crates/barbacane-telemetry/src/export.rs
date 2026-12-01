@@ -99,6 +99,52 @@ pub fn shutdown() {
 mod tests {
     use super::*;
 
+    /// `--trace-sampling 0` records no trace the gateway starts, and keeps a
+    /// trace a sampled `traceparent` started; `1` records every one.
+    #[test]
+    fn sampling_applies_to_the_traces_the_gateway_starts() {
+        use opentelemetry::trace::{
+            SpanContext, SpanId, TraceContextExt, TraceFlags, TraceId, TraceState, Tracer as _,
+            TracerProvider as _,
+        };
+        use opentelemetry_sdk::trace::InMemorySpanExporter;
+
+        let recorded = |rate: f64, parent: Option<TraceFlags>| {
+            let exporter = InMemorySpanExporter::default();
+            let provider = SdkTracerProvider::builder()
+                .with_sampler(sampler(rate))
+                .with_simple_exporter(exporter.clone())
+                .build();
+            let tracer = provider.tracer("test");
+            let cx = match parent {
+                Some(flags) => {
+                    opentelemetry::Context::new().with_remote_span_context(SpanContext::new(
+                        TraceId::from(7),
+                        SpanId::from(7),
+                        flags,
+                        true,
+                        TraceState::default(),
+                    ))
+                }
+                None => opentelemetry::Context::new(),
+            };
+            drop(tracer.start_with_context("request", &cx));
+            exporter.get_finished_spans().expect("spans").len()
+        };
+        assert_eq!(recorded(0.0, None), 0, "a trace the gateway starts");
+        assert_eq!(recorded(1.0, None), 1);
+        assert_eq!(
+            recorded(0.0, Some(TraceFlags::SAMPLED)),
+            1,
+            "a sampled parent"
+        );
+        assert_eq!(
+            recorded(1.0, Some(TraceFlags::default())),
+            0,
+            "an unsampled parent"
+        );
+    }
+
     /// A loopback port, and the first byte a client sends to it.
     fn first_byte_received() -> (u16, std::sync::mpsc::Receiver<u8>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
