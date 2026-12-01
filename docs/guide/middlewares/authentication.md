@@ -54,6 +54,7 @@ To verify against keys an identity provider publishes at a JWKS URL, with rotati
 | `audience` | string | - | Expected `aud` claim. Tokens not matching are rejected. Strongly recommended |
 | `clock_skew_seconds` | integer | `60` | Tolerance in seconds for `exp`/`nbf` validation |
 | `groups_claim` | string | - | Claim name to extract consumer groups from (e.g., `"roles"`, `"groups"`). Value is set as `x-auth-consumer-groups` |
+| `groups_claim_separator` | string | - | Splits a string-valued `groups_claim` into several groups (e.g. `" "` for a space-separated list). Without it, a string claim is one group, commas and spaces included; an array claim is one group per item |
 | `skip_signature_validation` | boolean | `false` | Test only: ignored by the compiled plugin, so it cannot disable verification |
 
 ### Context headers

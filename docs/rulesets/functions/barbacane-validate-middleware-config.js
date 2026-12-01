@@ -127,6 +127,7 @@ const schemas = {
       clock_skew_seconds: { type: "integer", minimum: 0 },
       skip_signature_validation: { type: "boolean" },
       groups_claim: { type: "string" },
+      groups_claim_separator: { type: "string" },
       public_key_jwk: { type: "object" },
     },
     additionalProperties: false,
