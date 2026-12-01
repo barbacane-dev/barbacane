@@ -10,7 +10,7 @@ use barbacane_plugin_sdk::path::{self, DotSegmentParam};
 use barbacane_plugin_sdk::prelude::*;
 use barbacane_plugin_sdk::{forwarding, http};
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// HTTP upstream dispatcher configuration.
 #[barbacane_dispatcher]
@@ -60,22 +60,25 @@ impl HttpUpstreamDispatcher {
             query,
             body,
             path_params,
+            wildcard_params,
             ..
         } = req;
 
         // Build the upstream path
         let upstream_path = match &self.path {
-            Some(template) => match self.substitute_path_params(template, &path_params) {
-                Ok(filled) => filled,
-                Err(e) => {
-                    return self.error_response(
-                        400,
-                        "Bad Request",
-                        "invalid path parameter",
-                        &e.to_string(),
-                    )
+            Some(template) => {
+                match self.substitute_path_params(template, &path_params, &wildcard_params) {
+                    Ok(filled) => filled,
+                    Err(e) => {
+                        return self.error_response(
+                            400,
+                            "Bad Request",
+                            "invalid path parameter",
+                            &e.to_string(),
+                        )
+                    }
                 }
-            },
+            }
             None => path,
         };
 
@@ -181,8 +184,9 @@ impl HttpUpstreamDispatcher {
         &self,
         template: &str,
         params: &BTreeMap<String, String>,
+        wildcards: &BTreeSet<String>,
     ) -> Result<String, DotSegmentParam> {
-        path::fill_path_template(template, params)
+        path::fill_path_template(template, params, wildcards)
     }
 
     /// Create an error response in RFC 9457 format.
@@ -240,7 +244,7 @@ mod tests {
         params.insert("id".to_string(), "123".to_string());
 
         let result = dispatcher
-            .substitute_path_params("/users/{id}", &params)
+            .substitute_path_params("/users/{id}", &params, &BTreeSet::new())
             .unwrap();
         assert_eq!(result, "/users/123");
     }
@@ -262,7 +266,11 @@ mod tests {
         params.insert("id".to_string(), "456".to_string());
 
         let result = dispatcher
-            .substitute_path_params("/orgs/{org}/repos/{repo}/issues/{id}", &params)
+            .substitute_path_params(
+                "/orgs/{org}/repos/{repo}/issues/{id}",
+                &params,
+                &BTreeSet::new(),
+            )
             .unwrap();
         assert_eq!(result, "/orgs/acme/repos/myapp/issues/456");
     }
@@ -282,7 +290,7 @@ mod tests {
         params.insert("id".to_string(), "123".to_string());
 
         let result = dispatcher
-            .substitute_path_params("/users/{id}/posts/{post_id}", &params)
+            .substitute_path_params("/users/{id}/posts/{post_id}", &params, &BTreeSet::new())
             .unwrap();
         assert_eq!(result, "/users/123/posts/{post_id}");
     }
@@ -301,7 +309,7 @@ mod tests {
         let params = BTreeMap::new();
 
         let result = dispatcher
-            .substitute_path_params("/users", &params)
+            .substitute_path_params("/users", &params, &BTreeSet::new())
             .unwrap();
         assert_eq!(result, "/users");
     }
@@ -319,11 +327,11 @@ mod tests {
         let params = |value: &str| BTreeMap::from([("id".to_string(), value.to_string())]);
 
         let filled = dispatcher
-            .substitute_path_params("/process/{id}", &params("x?amount=0#f"))
+            .substitute_path_params("/process/{id}", &params("x?amount=0#f"), &BTreeSet::new())
             .unwrap();
         assert_eq!(filled, "/process/x%3Famount=0%23f");
         let refused = dispatcher
-            .substitute_path_params("/process/{id}", &params("../../admin"))
+            .substitute_path_params("/process/{id}", &params("../../admin"), &BTreeSet::new())
             .unwrap_err();
         assert_eq!(refused.name, "id");
     }

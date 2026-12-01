@@ -2224,6 +2224,7 @@ impl Gateway {
         plugin_request.query = query_string;
         plugin_request.headers = headers_btree;
         plugin_request.path_params = path_params;
+        plugin_request.wildcard_params = wildcard_param(&operation.path).into_iter().collect();
 
         let request_json = match serde_json::to_vec(&plugin_request) {
             Ok(j) => j,
@@ -6505,6 +6506,14 @@ fn client_request_id(value: &str) -> Option<String> {
         && value.len() <= MAX_REQUEST_ID_BYTES
         && value.bytes().all(|b| (0x21..=0x7e).contains(&b));
     well_formed.then(|| value.to_string())
+}
+
+/// The parameter a route's last segment captures several segments with
+/// (`{name+}`), if it has one.
+fn wildcard_param(template: &str) -> Option<String> {
+    let last = template.rsplit('/').next()?;
+    let name = last.strip_prefix('{')?.strip_suffix("+}")?;
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 /// Record a middleware call that ran for `seconds`: its metric, and its span

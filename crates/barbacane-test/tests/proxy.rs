@@ -2205,6 +2205,8 @@ async fn test_a_path_parameter_stays_within_its_upstream_path() {
 
     assert_eq!(raw_get_status(port, "/files/report.v2.pdf").await, 200);
     assert_eq!(raw_get_status(port, "/files/x%3Famount%3D0").await, 200);
+    // An encoded `/` stays within the parameter's one segment.
+    assert_eq!(raw_get_status(port, "/files/1%2Fsecrets").await, 200);
     assert_eq!(
         raw_get_status(port, "/files/..%2F..%2Fadmin%2Fusers").await,
         400
@@ -2212,7 +2214,11 @@ async fn test_a_path_parameter_stays_within_its_upstream_path() {
 
     assert_eq!(
         received_targets(&upstream).await,
-        ["/public/report.v2.pdf", "/public/x%3Famount=0"]
+        [
+            "/public/report.v2.pdf",
+            "/public/x%3Famount=0",
+            "/public/1%2Fsecrets"
+        ]
     );
 }
 
@@ -2242,6 +2248,8 @@ async fn test_a_dot_segment_never_reaches_the_upstream() {
         "/raw/a/..%2F..%2Fadmin",
         "/wild/a/..%2F..%2Fsecret",
         "/wild/%2e%2e/secret",
+        "/raw/..;/admin/users",
+        "/wild/..;jsessionid=1/secret",
     ] {
         assert_eq!(raw_get_status(port, target).await, 400, "{target}");
     }
