@@ -5274,8 +5274,6 @@ struct ConnectedModeConfig {
     api_key: String,
     /// Optional name for this data plane.
     data_plane_name: Option<String>,
-    /// Artifact ID currently loaded (set after loading).
-    initial_artifact_id: Option<uuid::Uuid>,
     /// The CAs the control plane's certificate is checked against.
     trust: control_plane::ControlPlaneTrust,
 }
@@ -5386,7 +5384,6 @@ async fn run_serve(
     // kept in the artifact directory, while it loads; else --artifact; with
     // neither, the project's deployment, fetched from the control plane and
     // kept once it loads.
-    let mut connected_mode = connected_mode;
     let load = |path: &Path| {
         Gateway::load(
             path,
@@ -5480,9 +5477,6 @@ async fn run_serve(
             return ExitCode::from(1);
         }
     };
-    if let Some(config) = connected_mode.as_mut() {
-        config.initial_artifact_id = initial_artifact_id;
-    }
     let gateway: SharedGateway = Arc::new(ArcSwap::new(Arc::new(gateway)));
 
     eprintln!(
@@ -5615,7 +5609,6 @@ async fn run_serve(
             project_id: config.project_id,
             api_key: config.api_key,
             data_plane_name: config.data_plane_name,
-            initial_artifact_id: config.initial_artifact_id,
             trust: config.trust,
         });
         let (rx, tx) = client.start(
@@ -6296,7 +6289,6 @@ async fn main() -> ExitCode {
                         project_id: project_uuid,
                         api_key: key.clone(),
                         data_plane_name: data_plane_name.clone(),
-                        initial_artifact_id: None,
                         trust,
                     })
                 }

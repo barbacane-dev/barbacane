@@ -204,7 +204,6 @@ pub struct ControlPlaneConfig {
     pub project_id: Uuid,
     pub api_key: String,
     pub data_plane_name: Option<String>,
-    pub initial_artifact_id: Option<Uuid>,
     pub trust: ControlPlaneTrust,
 }
 
@@ -360,6 +359,18 @@ impl ControlPlaneClient {
         }
     }
 
+    /// The registration a session opens with, naming the artifact the data
+    /// plane runs now.
+    fn registration(&self, artifact_id_rx: &watch::Receiver<Option<Uuid>>) -> DataPlaneMessage {
+        DataPlaneMessage::Register {
+            project_id: self.config.project_id,
+            api_key: self.config.api_key.clone(),
+            name: self.config.data_plane_name.clone(),
+            artifact_id: *artifact_id_rx.borrow(),
+            metadata: serde_json::json!({}),
+        }
+    }
+
     /// Attempt to connect and handle messages.
     async fn try_connect(
         &self,
@@ -384,14 +395,7 @@ impl ControlPlaneClient {
 
         let (mut sender, mut receiver) = ws_stream.split();
 
-        // Send registration message
-        let register_msg = DataPlaneMessage::Register {
-            project_id: self.config.project_id,
-            api_key: self.config.api_key.clone(),
-            name: self.config.data_plane_name.clone(),
-            artifact_id: self.config.initial_artifact_id,
-            metadata: serde_json::json!({}),
-        };
+        let register_msg = self.registration(artifact_id_rx);
 
         let register_json = match serde_json::to_string(&register_msg) {
             Ok(j) => j,
@@ -799,7 +803,6 @@ mod tests {
             project_id: Uuid::new_v4(),
             api_key: "key".to_string(),
             data_plane_name: None,
-            initial_artifact_id: None,
             trust: ControlPlaneTrust::default(),
         });
         let (_shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -1039,20 +1042,31 @@ mod tests {
         assert!(!notification.sha256.is_empty());
     }
 
+    /// A session registers with the artifact the data plane runs at that
+    /// moment: after a hot reload, the reloaded one, not the one it started
+    /// with, so a reconnect is not sent the deployment it already runs.
     #[test]
-    fn test_control_plane_config_creation() {
-        let config = ControlPlaneConfig {
+    fn a_session_registers_with_the_artifact_running_now() {
+        let started = Uuid::new_v4();
+        let client = ControlPlaneClient::new(ControlPlaneConfig {
             control_plane_url: "ws://localhost:9090/ws/data-plane".to_string(),
             project_id: Uuid::new_v4(),
             api_key: "test-api-key".to_string(),
             data_plane_name: Some("test-plane".to_string()),
-            initial_artifact_id: None,
             trust: ControlPlaneTrust::default(),
-        };
-
-        assert!(config.control_plane_url.starts_with("ws://"));
-        assert_eq!(config.api_key, "test-api-key");
-        assert_eq!(config.data_plane_name.as_deref(), Some("test-plane"));
+        });
+        let (tx, rx) = watch::channel(Some(started));
+        let reloaded = Uuid::new_v4();
+        tx.send(Some(reloaded)).unwrap();
+        match client.registration(&rx) {
+            DataPlaneMessage::Register {
+                artifact_id, name, ..
+            } => {
+                assert_eq!(artifact_id, Some(reloaded));
+                assert_eq!(name.as_deref(), Some("test-plane"));
+            }
+            other => panic!("expected a registration, got {other:?}"),
+        }
     }
 
     #[test]
