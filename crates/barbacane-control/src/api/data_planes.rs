@@ -145,6 +145,10 @@ pub async fn deploy_to_data_planes(
     // Build download URL
     let download_url = format!("/artifacts/{}/download", artifact.id);
 
+    // One deploy of the project at a time, from storing to sending, so its
+    // data planes end on the deployment stored last.
+    let _deploying = state.connection_manager.deploy_lock(project_id).await;
+
     // The deployment is the project's: every data plane that registers later
     // is sent it too.
     ProjectsRepository::new(state.pool.clone())

@@ -71,6 +71,9 @@ pub struct ConnectionManager {
     silence_limit: std::time::Duration,
     /// How often a session rechecks its API key and its record.
     recheck_period: std::time::Duration,
+    /// Per project, held from storing a deployment to sending it, so
+    /// concurrent deploys reach the data planes in the order they were stored.
+    deploy_locks: DashMap<Uuid, Arc<tokio::sync::Mutex<()>>>,
 }
 
 impl Default for ConnectionManager {
@@ -92,7 +95,15 @@ impl ConnectionManager {
             recheck_period: std::time::Duration::from_secs(u64::from(
                 super::protocol::DEFAULT_HEARTBEAT_INTERVAL_SECS,
             )),
+            deploy_locks: DashMap::new(),
         }
+    }
+
+    /// The project's deploy lock: held while a deployment is stored and
+    /// sent, so the data planes end on the deployment stored last.
+    pub async fn deploy_lock(&self, project_id: Uuid) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = Arc::clone(&self.deploy_locks.entry(project_id).or_default());
+        lock.lock_owned().await
     }
 
     /// A manager whose sessions end after `silence_limit` without a message.
