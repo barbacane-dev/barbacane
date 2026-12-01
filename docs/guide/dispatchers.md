@@ -603,7 +603,7 @@ x-barbacane-dispatch:
 | `secret_access_key` | string | Yes | - | AWS secret access key. Supports `env://` references |
 | `region` | string | Yes | - | AWS region (e.g. `us-east-1`, `eu-west-1`) |
 | `session_token` | string | No | - | Session token for temporary credentials (STS / AssumeRole / IRSA). Supports `env://` references |
-| `endpoint` | string | No | - | Custom S3-compatible endpoint URL (e.g. `https://minio.internal:9000`). When set, path-style URLs are always used |
+| `endpoint` | string | No | - | Custom S3-compatible endpoint URL (e.g. `https://minio.internal:9000`), optionally with a path prefix that goes before the bucket (`https://gateway.internal/storage`). When set, path-style URLs are always used |
 | `force_path_style` | boolean | No | `false` | Use path-style URLs (`s3.{region}.amazonaws.com/{bucket}/{key}`) instead of virtual-hosted style. Automatically `true` when `endpoint` is set |
 | `bucket` | string | No | - | Hard-coded bucket name. When set, `bucket_param` is ignored. Use for single-bucket routes like `/assets/{key+}` |
 | `bucket_param` | string | No | `"bucket"` | Name of the path parameter that holds the bucket |
