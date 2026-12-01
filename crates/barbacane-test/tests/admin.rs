@@ -124,3 +124,20 @@ async fn test_metrics_not_on_main_port() {
         "Metrics should not be served on the main traffic port"
     );
 }
+
+/// Load balancers probe with `HEAD` as well as `GET`: both health endpoints
+/// answer it like `GET`.
+#[tokio::test]
+async fn a_health_probe_with_head_is_answered_like_get() {
+    let gateway = TestGateway::from_spec(&fixture("minimal.yaml"))
+        .await
+        .expect("failed to start gateway");
+    let client = reqwest::Client::new();
+    for url in [
+        format!("{}/health", gateway.admin_base_url()),
+        format!("{}/__barbacane/health", gateway.base_url()),
+    ] {
+        let resp = client.head(&url).send().await.unwrap();
+        assert_eq!(resp.status(), 200, "{url}");
+    }
+}

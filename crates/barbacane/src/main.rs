@@ -3044,16 +3044,17 @@ impl Gateway {
             return Response::builder()
                 .status(StatusCode::NO_CONTENT)
                 .header("access-control-allow-origin", "*")
-                .header("access-control-allow-methods", "GET, OPTIONS")
+                .header("access-control-allow-methods", "GET, HEAD, OPTIONS")
                 .header("access-control-allow-headers", "content-type, accept")
                 .header("access-control-max-age", "86400")
                 .body(Full::new(Bytes::new()))
                 .expect("valid response");
         }
 
-        if method != Method::GET {
+        // HEAD is answered like GET; the server sends no body.
+        if method != Method::GET && method != Method::HEAD {
             return self.method_not_allowed_response(
-                vec!["GET".to_string()],
+                vec!["GET".to_string(), "HEAD".to_string()],
                 method.as_str(),
                 path,
             );
