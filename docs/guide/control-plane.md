@@ -241,7 +241,7 @@ The data plane presents its key as `Authorization: Bearer <key>` on the WebSocke
 
 Revoking a key (`DELETE /projects/{id}/api-keys/{key_id}`) ends the data plane sessions registered with it: each receives a `disconnect` message and the socket closes. Every session also rechecks its key at the heartbeat interval (30 seconds), so an expired key, or one revoked through another control-plane instance, ends the session too.
 
-The `disconnect` message says why (`API key revoked`, `API key revoked or expired`, `no message from the data plane`, `data plane removed`, `project deleted`, `control plane shutting down`) and whether the data plane registers again (`reconnect`). It does, with backoff, except after `data plane removed` and `project deleted`.
+The `disconnect` message says why (`API key revoked`, `API key revoked or expired`, `no message from the data plane`, `data plane removed`, `project deleted`, `control plane shutting down`) and whether the data plane registers again (`reconnect`). It does, with backoff, except after `data plane removed` and `project deleted`. The data plane also ends a session that brings it nothing for three heartbeat intervals (the control plane answers every heartbeat), and gives up a connection attempt after 10 seconds, then connects again with backoff.
 
 ### Disconnect a Data Plane
 

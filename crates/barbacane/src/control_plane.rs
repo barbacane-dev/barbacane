@@ -145,6 +145,9 @@ impl ControlPlaneTrust {
 }
 
 /// Connect to the control plane's WebSocket at `url`, presenting `api_key`.
+/// How long connecting to the control plane may take, upgrade included.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
 pub(crate) async fn connect(
     url: &str,
     api_key: &str,
@@ -154,10 +157,11 @@ pub(crate) async fn connect(
     String,
 > {
     let request = upgrade_request(url, api_key)?;
-    let (stream, _response) =
-        connect_async_tls_with_config(request, None, false, trust.connector())
-            .await
-            .map_err(|e| format!("WebSocket connection failed: {e}"))?;
+    let attempt = connect_async_tls_with_config(request, None, false, trust.connector());
+    let (stream, _response) = tokio::time::timeout(CONNECT_TIMEOUT, attempt)
+        .await
+        .map_err(|_| format!("WebSocket connection timed out after {CONNECT_TIMEOUT:?}"))?
+        .map_err(|e| format!("WebSocket connection failed: {e}"))?;
     Ok(stream)
 }
 
@@ -481,6 +485,10 @@ impl ControlPlaneClient {
         let mut heartbeat_interval =
             tokio::time::interval(heartbeat_period(heartbeat_interval_secs));
         let start_time = std::time::Instant::now();
+        // The control plane answers every heartbeat: nothing from it for three
+        // periods means it is gone, even though the connection was not closed.
+        let silence_limit = 3 * heartbeat_period(heartbeat_interval_secs);
+        let mut heard = tokio::time::Instant::now();
 
         // Main message loop — we are now registered, so any disconnect
         // should trigger reconnection (ConnectionLost), not give up.
@@ -493,6 +501,13 @@ impl ControlPlaneClient {
                         let _ = sender.close().await;
                         return ConnectOutcome::Shutdown;
                     }
+                }
+
+                _ = tokio::time::sleep_until(heard + silence_limit) => {
+                    let _ = sender.close().await;
+                    return ConnectOutcome::ConnectionLost(format!(
+                        "no message from the control plane for {silence_limit:?}"
+                    ));
                 }
 
                 // Heartbeat timer
@@ -549,6 +564,7 @@ impl ControlPlaneClient {
 
                 // Incoming messages
                 result = receiver.next() => {
+                    heard = tokio::time::Instant::now();
                     match result {
                         Some(Ok(Message::Text(text))) => {
                             match serde_json::from_str::<ControlPlaneMessage>(&text) {
@@ -829,6 +845,84 @@ mod tests {
         assert!(ended >= 2, "any other end: it registers again ({ended})");
     }
 
+    /// A control plane that stops answering, without closing the connection,
+    /// ends the session after three heartbeat periods without a message, so
+    /// the data plane connects again rather than keep a dead session.
+    #[tokio::test]
+    async fn a_silent_control_plane_ends_the_session() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            let _register = ws.next().await;
+            let registered = serde_json::json!({
+                "type": "registered",
+                "data_plane_id": Uuid::new_v4(),
+                "heartbeat_interval_secs": 1,
+            });
+            let _ = ws.send(Message::Text(registered.to_string().into())).await;
+            // Heartbeats are read and never answered.
+            while ws.next().await.is_some() {}
+        });
+
+        let client = ControlPlaneClient::new(ControlPlaneConfig {
+            control_plane_url: format!("ws://127.0.0.1:{port}/ws/data-plane"),
+            project_id: Uuid::new_v4(),
+            api_key: "key".to_string(),
+            data_plane_name: None,
+            trust: ControlPlaneTrust::default(),
+        });
+        let (_shutdown_tx, mut shutdown_rx) = watch::channel(false);
+        let (artifact_tx, _artifact_rx) = mpsc::channel(1);
+        let (_response_tx, mut response_rx) = mpsc::channel(1);
+        let (_hash_tx, hash_rx) = watch::channel(None);
+        let (_id_tx, id_rx) = watch::channel(None);
+        let drift = Arc::new(AtomicBool::new(false));
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(10),
+            client.try_connect(
+                &mut shutdown_rx,
+                &artifact_tx,
+                &mut response_rx,
+                &hash_rx,
+                &id_rx,
+                &drift,
+            ),
+        )
+        .await
+        .expect("the session ends");
+        match outcome {
+            ConnectOutcome::ConnectionLost(reason) => {
+                assert!(reason.contains("no message"), "{reason}")
+            }
+            _ => panic!("expected the session to be lost"),
+        }
+    }
+
+    /// A control plane that accepts the connection and never answers the
+    /// upgrade fails the attempt within the connect timeout.
+    #[tokio::test]
+    async fn an_unanswered_upgrade_times_out() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (_tcp, _) = listener.accept().await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let attempt = tokio::time::timeout(
+            CONNECT_TIMEOUT + Duration::from_secs(2),
+            connect(
+                &format!("ws://127.0.0.1:{port}/ws/data-plane"),
+                "key",
+                &ControlPlaneTrust::default(),
+            ),
+        )
+        .await
+        .expect("the attempt ends within the connect timeout");
+        assert!(attempt.is_err());
+    }
+
     #[test]
     fn the_upgrade_presents_the_api_key() {
         let request = upgrade_request("wss://control.example/ws/data-plane", "bbk_key").unwrap();
@@ -1009,39 +1103,6 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn test_artifact_downloaded_response_creation() {
-        let artifact_id = Uuid::new_v4();
-
-        let success_response = ArtifactDownloadedResponse {
-            artifact_id,
-            success: true,
-            error: None,
-        };
-        assert!(success_response.success);
-        assert!(success_response.error.is_none());
-
-        let failure_response = ArtifactDownloadedResponse {
-            artifact_id,
-            success: false,
-            error: Some("download failed".to_string()),
-        };
-        assert!(!failure_response.success);
-        assert_eq!(failure_response.error.as_deref(), Some("download failed"));
-    }
-
-    #[test]
-    fn test_artifact_notification_creation() {
-        let notification = ArtifactNotification {
-            artifact_id: Uuid::new_v4(),
-            download_url: "http://example.com/artifact.bca".to_string(),
-            sha256: "abc123".to_string(),
-        };
-
-        assert!(!notification.download_url.is_empty());
-        assert!(!notification.sha256.is_empty());
-    }
-
     /// A session registers with the artifact the data plane runs at that
     /// moment: after a hot reload, the reloaded one, not the one it started
     /// with, so a reconnect is not sent the deployment it already runs.
@@ -1137,16 +1198,47 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_drift_flag_updated_by_heartbeat_ack() {
-        let drift_flag = Arc::new(AtomicBool::new(false));
+    /// The drift the control plane reports in a heartbeat acknowledgement
+    /// sets the data plane's drift flag.
+    #[tokio::test]
+    async fn a_heartbeat_ack_sets_the_drift_flag() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            let _register = ws.next().await;
+            let registered = serde_json::json!({
+                "type": "registered",
+                "data_plane_id": Uuid::new_v4(),
+                "heartbeat_interval_secs": 1,
+            });
+            let _ = ws.send(Message::Text(registered.to_string().into())).await;
+            let ack = serde_json::json!({"type": "heartbeat_ack", "drift_detected": true});
+            while ws.next().await.is_some() {
+                let _ = ws.send(Message::Text(ack.to_string().into())).await;
+            }
+        });
 
-        // Simulate receiving drift_detected = true
-        drift_flag.store(true, Ordering::Relaxed);
-        assert!(drift_flag.load(Ordering::Relaxed));
-
-        // Simulate receiving drift_detected = false
-        drift_flag.store(false, Ordering::Relaxed);
-        assert!(!drift_flag.load(Ordering::Relaxed));
+        let client = ControlPlaneClient::new(ControlPlaneConfig {
+            control_plane_url: format!("ws://127.0.0.1:{port}/ws/data-plane"),
+            project_id: Uuid::new_v4(),
+            api_key: "key".to_string(),
+            data_plane_name: None,
+            trust: ControlPlaneTrust::default(),
+        });
+        let drift = Arc::new(AtomicBool::new(false));
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (_hash_tx, hash_rx) = watch::channel(None);
+        let (_id_tx, id_rx) = watch::channel(None);
+        let _channels = client.start(shutdown_rx, hash_rx, id_rx, Arc::clone(&drift));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !drift.load(Ordering::Relaxed) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            drift.load(Ordering::Relaxed),
+            "the ack's drift reaches the flag"
+        );
     }
 }
