@@ -1,14 +1,14 @@
-//! Prometheus text exposition format rendering.
-//!
-//! Exposes metrics at `/__barbacane/metrics` in Prometheus text format.
+//! The metrics exposition, in OpenMetrics text, which Prometheus reads.
 
 use crate::MetricsRegistry;
 use prometheus_client::encoding::text::encode;
 
-/// Content-Type header value for Prometheus text format.
-pub const PROMETHEUS_CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
+/// Content-Type of the exposition: OpenMetrics text, the format
+/// [`render_metrics`] writes.
+pub const PROMETHEUS_CONTENT_TYPE: &str =
+    "application/openmetrics-text; version=1.0.0; charset=utf-8";
 
-/// Render the metrics registry to Prometheus text format.
+/// Render the metrics registry as OpenMetrics text.
 ///
 /// Runs on every `/__barbacane/metrics` scrape, so it must never panic: on the
 /// (practically unreachable) encoding error, log and return what was rendered so
@@ -24,6 +24,19 @@ pub fn render_metrics(registry: &MetricsRegistry) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The body is OpenMetrics text (`# EOF`, counter families named without
+    /// `_total`), and the content type says so, so a scraper parses the
+    /// metric types as they are.
+    #[test]
+    fn the_content_type_names_the_format_of_the_body() {
+        let output = render_metrics(&MetricsRegistry::new());
+        assert!(output.ends_with("# EOF\n"), "{output}");
+        assert!(
+            PROMETHEUS_CONTENT_TYPE.starts_with("application/openmetrics-text; version=1.0.0"),
+            "{PROMETHEUS_CONTENT_TYPE}"
+        );
+    }
 
     #[test]
     fn test_render_metrics_empty() {

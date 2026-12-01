@@ -1186,6 +1186,18 @@ async fn metrics_count_requests_by_route_template() {
         .await
         .expect("a response");
 
+    let resp = app
+        .clone()
+        .oneshot(empty_req(Method::GET, "/metrics"))
+        .await
+        .expect("a response");
+    assert!(
+        resp.headers()["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("application/openmetrics-text; version=1.0.0"),
+        "the body is OpenMetrics text"
+    );
     let (status, body) = send(app, empty_req(Method::GET, "/metrics")).await;
     assert_eq!(status, StatusCode::OK);
     let text = String::from_utf8_lossy(&body);

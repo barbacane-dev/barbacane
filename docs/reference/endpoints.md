@@ -181,23 +181,22 @@ Returns the gateway health status with uptime.
 GET /metrics
 ```
 
-Returns gateway metrics in Prometheus text exposition format.
+Returns gateway metrics in OpenMetrics text (`Content-Type: application/openmetrics-text; version=1.0.0`), which Prometheus reads. A counter's family is named without `_total`, and its samples with it.
 
 #### Response
 
 ```
-# HELP barbacane_requests_total Total number of HTTP requests processed
-# TYPE barbacane_requests_total counter
+# HELP barbacane_requests Total number of HTTP requests processed.
+# TYPE barbacane_requests counter
 barbacane_requests_total{method="GET",path="/users",status="200",api="users"} 42
-
-# HELP barbacane_request_duration_seconds HTTP request duration in seconds
+# HELP barbacane_request_duration_seconds HTTP request duration in seconds.
 # TYPE barbacane_request_duration_seconds histogram
 barbacane_request_duration_seconds_bucket{method="GET",path="/users",status="200",api="users",le="0.01"} 35
 ...
-
-# HELP barbacane_active_connections Number of currently active connections
+# HELP barbacane_active_connections Number of currently active connections.
 # TYPE barbacane_active_connections gauge
 barbacane_active_connections 5
+# EOF
 ```
 
 #### Available Metrics

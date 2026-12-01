@@ -29,15 +29,15 @@ async fn test_metrics_endpoint_returns_prometheus_format() {
     let resp = gateway.admin_get("/metrics").await.unwrap();
     assert_eq!(resp.status(), 200);
 
-    // Check content type is Prometheus format
+    // The body is OpenMetrics text, and the content type says so.
     let content_type = resp
         .headers()
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     assert!(
-        content_type.contains("text/plain"),
-        "Expected Prometheus text format, got: {}",
+        content_type.starts_with("application/openmetrics-text; version=1.0.0"),
+        "Expected the OpenMetrics content type, got: {}",
         content_type
     );
 
