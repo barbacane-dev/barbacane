@@ -112,6 +112,9 @@ impl PluginMetrics {
         get: impl Fn(&Kind) -> Result<T, Rejection>,
     ) -> Result<T, Rejection> {
         let name = family_name(plugin, metric).ok_or(Rejection::InvalidName)?;
+        if name == crate::metrics::PLUGIN_METRICS_DROPPED {
+            return Err(Rejection::NameConflict);
+        }
         let owned_by = |entry: &Entry| entry.plugin == plugin && entry.metric == metric;
         if let Some(entry) = self.families.read().get(&name) {
             return if owned_by(entry) {
@@ -277,5 +280,17 @@ mod tests {
             Some(Rejection::TypeConflict)
         );
         assert_eq!(metrics.counter("a", "b_c", &labels).expect("same").get(), 1);
+    }
+
+    /// A plugin metric cannot take the name of a family the gateway exports:
+    /// a plugin `metrics` with a counter `dropped` would be
+    /// `barbacane_plugin_metrics_dropped`.
+    #[test]
+    fn a_plugin_metric_cannot_take_a_built_in_family_name() {
+        let metrics = PluginMetrics::default();
+        assert_eq!(
+            metrics.counter("metrics", "dropped", &vec![]).err(),
+            Some(Rejection::NameConflict)
+        );
     }
 }
