@@ -1988,6 +1988,7 @@ fn parse_message(
 
     let content_type = msg_obj
         .get("contentType")
+        .or_else(|| spec_root.get("defaultContentType"))
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
 
@@ -2609,6 +2610,39 @@ operations:
             body.content["text/plain"].schema.is_none(),
             "a message without a payload"
         );
+    }
+
+    /// A message without `contentType` takes the document's
+    /// `defaultContentType`.
+    #[test]
+    fn a_message_takes_the_default_content_type() {
+        let yaml = r#"
+asyncapi: "3.0.0"
+info: { title: Orders, version: "1.0.0" }
+defaultContentType: application/cloudevents+json
+channels:
+  orders:
+    address: orders
+    messages:
+      Created:
+        payload: { type: object, required: [sku], properties: { sku: { type: string } } }
+      Raw:
+        contentType: text/plain
+operations:
+  publish:
+    action: send
+    channel: { $ref: '#/channels/orders' }
+    x-barbacane-dispatch: { name: nats, config: { subject: orders } }
+"#;
+        let spec = parse_spec(yaml).unwrap();
+        let body = spec.operations[0].request_body.as_ref().unwrap();
+        let types: Vec<&str> = body.content.keys().map(String::as_str).collect();
+        assert_eq!(types, ["application/cloudevents+json", "text/plain"]);
+        assert!(send_body_accepts(
+            &spec,
+            "application/cloudevents+json",
+            serde_json::json!({"sku": "A1"})
+        ));
     }
 
     #[test]

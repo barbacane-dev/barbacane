@@ -458,7 +458,7 @@ A parameter with a `schema`, as AsyncAPI 2 writes it, is validated against that 
 
 Message payloads are validated against the schema before dispatch. Invalid messages receive a 400 response with validation details.
 
-A `send` operation's body is valid when it matches one of the operation's messages (the channel's messages when the operation names none) of its content type. A payload written as a Multi Format Schema Object is applied when its `schemaFormat` is JSON Schema, AsyncAPI or OpenAPI; a payload in another format (Avro, RAML, Protobuf) is not applied, and compilation warns with `E1073`.
+A `send` operation's body is valid when it matches one of the operation's messages (the channel's messages when the operation names none) of its content type. A message's content type is its `contentType`, else the document's `defaultContentType`, else `application/json`. A payload written as a Multi Format Schema Object is applied when its `schemaFormat` is JSON Schema, AsyncAPI or OpenAPI; a payload in another format (Avro, RAML, Protobuf) is not applied, and compilation warns with `E1073`.
 
 ### HTTP Method Mapping
 
