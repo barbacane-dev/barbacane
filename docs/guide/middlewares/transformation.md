@@ -342,7 +342,7 @@ x-barbacane-middlewares:
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
 | `status_code` | integer | `302` | Default HTTP status code for redirects (301, 302, 307, 308) |
-| `preserve_query` | boolean | `true` | Append the original query string to the redirect target |
+| `preserve_query` | boolean | `true` | Join the request's query to the redirect target's: after the target's own query with `&`, before its fragment |
 | `rules` | array | **required** | Redirect rules evaluated in order; first match wins |
 
 ### Rule properties

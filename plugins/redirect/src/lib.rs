@@ -75,7 +75,10 @@ impl Redirect {
 
         if let Some(prefix) = &rule.prefix {
             let remainder = strip_path_prefix(&req.path, prefix)?;
-            let location = join_below(&rule.target, remainder);
+            // The remainder joins the target's path, before its query and fragment.
+            let tail = rule.target.find(['?', '#']).unwrap_or(rule.target.len());
+            let (path, rest) = rule.target.split_at(tail);
+            let location = format!("{}{rest}", join_below(path, remainder));
             return Some(self.build_location(&location, "", &req.query));
         }
 
@@ -83,15 +86,31 @@ impl Redirect {
         Some(self.build_location(&rule.target, "", &req.query))
     }
 
+    /// `target` with `suffix` after its path and, when the query is kept,
+    /// the request's query joined to the target's own, before its fragment.
     fn build_location(&self, target: &str, suffix: &str, query: &Option<String>) -> String {
-        let mut location = format!("{target}{suffix}");
-        if self.preserve_query {
-            if let Some(qs) = query {
-                if !qs.is_empty() {
-                    location.push('?');
-                    location.push_str(qs);
-                }
-            }
+        let (rest, fragment) = match target.split_once('#') {
+            Some((rest, fragment)) => (rest, Some(fragment)),
+            None => (target, None),
+        };
+        let (path, own_query) = match rest.split_once('?') {
+            Some((path, own)) => (path, Some(own)),
+            None => (rest, None),
+        };
+        let request_query = query.as_deref().filter(|_| self.preserve_query);
+        let queries: Vec<&str> = own_query
+            .into_iter()
+            .chain(request_query)
+            .filter(|q| !q.is_empty())
+            .collect();
+        let mut location = format!("{path}{suffix}");
+        if !queries.is_empty() {
+            location.push('?');
+            location.push_str(&queries.join("&"));
+        }
+        if let Some(fragment) = fragment {
+            location.push('#');
+            location.push_str(fragment);
         }
         location
     }
@@ -159,6 +178,44 @@ mod tests {
 
     fn plugin_from_json(json: serde_json::Value) -> Redirect {
         serde_json::from_value(json).expect("valid config")
+    }
+
+    /// A target's own query and fragment are kept: the request's query joins
+    /// the target's with `&`, before the fragment, and a prefix's remainder
+    /// joins the target's path.
+    #[test]
+    fn a_target_with_a_query_or_a_fragment_keeps_them() {
+        let location = |rule: serde_json::Value, path: &str, query: Option<&str>| {
+            let mut plugin = plugin_from_json(serde_json::json!({ "rules": [rule] }));
+            match plugin.on_request(make_request(path, query)) {
+                Action::ShortCircuit(r) => r.header("location").unwrap().to_string(),
+                _ => panic!("expected ShortCircuit"),
+            }
+        };
+        assert_eq!(
+            location(
+                serde_json::json!({"path": "/old", "target": "https://example.com/new?x=1"}),
+                "/old",
+                Some("y=2")
+            ),
+            "https://example.com/new?x=1&y=2"
+        );
+        assert_eq!(
+            location(
+                serde_json::json!({"path": "/old", "target": "https://example.com/new#top"}),
+                "/old",
+                Some("y=2")
+            ),
+            "https://example.com/new?y=2#top"
+        );
+        assert_eq!(
+            location(
+                serde_json::json!({"prefix": "/v1", "target": "https://example.com/v2?from=v1#doc"}),
+                "/v1/users",
+                Some("y=2")
+            ),
+            "https://example.com/v2/users?from=v1&y=2#doc"
+        );
     }
 
     // --- Exact path matching ---
