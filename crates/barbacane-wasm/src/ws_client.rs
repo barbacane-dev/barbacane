@@ -157,6 +157,8 @@ mod tests {
     /// no extension is offered upstream: the relay passes frames as they are,
     /// so a compressed one (permessage-deflate) would break it.
     #[tokio::test]
+    // The handshake callback's signature is tungstenite's `Callback`.
+    #[allow(clippy::result_large_err)]
     async fn the_subprotocol_comes_back_and_no_extension_is_offered() {
         use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 
