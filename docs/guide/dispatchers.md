@@ -405,6 +405,8 @@ The `key` property supports dynamic expressions:
 | `$request.path.userId` | Extract key from path parameter |
 | `literal-value` | Use a literal string value |
 
+A record with a key goes to the partition Kafka's default partitioner picks for it (the key's murmur2 hash, modulo the topic's partitions), so the records of one key stay in order on one partition and consumers of other clients see them where they expect. A record without a key goes to the topic's partitions in turn. The partition count is read from the cluster and kept for a minute.
+
 ##### Custom Acknowledgment Response
 
 Override the default 202 Accepted response:

@@ -15,8 +15,9 @@ use rskafka::record::Record;
 use rskafka::BackoffConfig;
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Default Kafka broker port, used when an address omits one.
 const DEFAULT_KAFKA_PORT: u16 = 9092;
@@ -27,6 +28,10 @@ const MAX_KAFKA_CONNECTIONS: usize = 256;
 
 /// Timeout for an individual produce operation.
 const PRODUCE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long a topic's partition count is used before it is read again, so
+/// partitions an operator adds are used within it.
+const PARTITIONS_TTL: Duration = Duration::from_secs(60);
 
 /// Kafka publisher with connection caching.
 ///
@@ -42,6 +47,10 @@ pub struct KafkaPublisher {
     /// The egress relay every broker connection goes through while `permit` is
     /// set, started with the first connection.
     relay: Mutex<Option<SocketAddr>>,
+    /// Partition counts by broker list and topic, with when they were read.
+    partitions: Mutex<HashMap<(String, String), (usize, Instant)>>,
+    /// The next partition a record without a key goes to.
+    next_partition: AtomicUsize,
 }
 
 impl KafkaPublisher {
@@ -67,6 +76,8 @@ impl KafkaPublisher {
             clients: Mutex::new(HashMap::new()),
             permit,
             relay: Mutex::new(None),
+            partitions: Mutex::new(HashMap::new()),
+            next_partition: AtomicUsize::new(0),
         })
     }
 
@@ -97,8 +108,14 @@ impl KafkaPublisher {
     ) -> Result<PublishResult, BrokerError> {
         let client = self.get_or_connect(brokers).await?;
 
+        let partitions = self.partition_count(&client, brokers, topic).await;
+        let partition = choose_partition(
+            key.as_deref().map(str::as_bytes),
+            partitions,
+            &self.next_partition,
+        );
         let partition_client = client
-            .partition_client(topic.to_string(), 0, UnknownTopicHandling::Retry)
+            .partition_client(topic.to_string(), partition, UnknownTopicHandling::Retry)
             .await
             .map_err(|e| BrokerError::ConnectionFailed(e.to_string()))?;
 
@@ -126,9 +143,34 @@ impl KafkaPublisher {
             success: true,
             error: None,
             topic: topic.to_string(),
-            partition: Some(0),
+            partition: Some(partition),
             offset,
         })
+    }
+
+    /// The number of partitions of `topic`, read from the cluster at most
+    /// every [`PARTITIONS_TTL`]; 1 when the cluster does not list the topic
+    /// (yet), which leaves its records on partition 0.
+    async fn partition_count(&self, client: &Client, brokers: &str, topic: &str) -> usize {
+        let key = (brokers.to_string(), topic.to_string());
+        if let Some((count, read)) = self.partitions.lock().get(&key) {
+            if read.elapsed() < PARTITIONS_TTL {
+                return *count;
+            }
+        }
+        let listed = client.list_topics().await.ok().and_then(|topics| {
+            topics
+                .into_iter()
+                .find(|t| t.name == topic)
+                .map(|t| t.partitions.len())
+        });
+        match listed {
+            Some(count) if count > 0 => {
+                self.partitions.lock().insert(key, (count, Instant::now()));
+                count
+            }
+            _ => 1,
+        }
     }
 
     /// Get a cached client or establish a new one.
@@ -287,9 +329,94 @@ mod drop_safety_tests {
     }
 }
 
+/// The partition of a record: by its key's murmur2 hash, as Kafka's default
+/// partitioner picks it, so the records of one key keep their order; in turn
+/// for a record without a key.
+fn choose_partition(key: Option<&[u8]>, partitions: usize, next: &AtomicUsize) -> i32 {
+    let count = partitions.max(1);
+    let index = match key {
+        Some(key) => (murmur2(key) & 0x7fff_ffff) as usize % count,
+        None => next.fetch_add(1, Ordering::Relaxed) % count,
+    };
+    i32::try_from(index).unwrap_or(0)
+}
+
+/// Kafka's murmur2 hash (`org.apache.kafka.common.utils.Utils.murmur2`).
+fn murmur2(data: &[u8]) -> u32 {
+    const SEED: u32 = 0x9747_b28c;
+    const M: u32 = 0x5bd1_e995;
+    let mut h = SEED ^ data.len() as u32;
+    let (chunks, tail) = data.as_chunks::<4>();
+    for chunk in chunks {
+        let mut k = u32::from_le_bytes(*chunk);
+        k = k.wrapping_mul(M);
+        k ^= k >> 24;
+        k = k.wrapping_mul(M);
+        h = h.wrapping_mul(M);
+        h ^= k;
+    }
+    if !tail.is_empty() {
+        if tail.len() == 3 {
+            h ^= u32::from(tail[2]) << 16;
+        }
+        if tail.len() >= 2 {
+            h ^= u32::from(tail[1]) << 8;
+        }
+        h ^= u32::from(tail[0]);
+        h = h.wrapping_mul(M);
+    }
+    h ^= h >> 13;
+    h = h.wrapping_mul(M);
+    h ^= h >> 15;
+    h
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The hash is Kafka's: the values of its own `UtilsTest.testMurmur2`.
+    #[test]
+    fn murmur2_is_kafkas() {
+        for (data, expected) in [
+            (&b"21"[..], -973_932_308_i32),
+            (b"foobar", -790_332_482),
+            (b"a-little-bit-long-string", -985_981_536),
+            (b"a-little-bit-longer-string", -1_486_304_829),
+            (
+                b"lkjh234lh9fiuh90y23oiuhsafujhadof229phr9h19h89h8",
+                -58_897_971,
+            ),
+            (b"abc", 479_470_107),
+        ] {
+            assert_eq!(
+                murmur2(data) as i32,
+                expected,
+                "{}",
+                String::from_utf8_lossy(data)
+            );
+        }
+    }
+
+    /// A key always goes to the same partition, keys spread over them, and
+    /// records without a key go to each partition in turn.
+    #[test]
+    fn records_are_spread_over_the_partitions() {
+        let next = AtomicUsize::new(0);
+        let order = choose_partition(Some(b"order-42"), 6, &next);
+        assert_eq!(choose_partition(Some(b"order-42"), 6, &next), order);
+        let used: std::collections::BTreeSet<i32> = (0..100)
+            .map(|i| choose_partition(Some(format!("order-{i}").as_bytes()), 6, &next))
+            .collect();
+        assert_eq!(used.len(), 6, "{used:?}");
+        let keyless: Vec<i32> = (0..4).map(|_| choose_partition(None, 3, &next)).collect();
+        assert_eq!(keyless, [0, 1, 2, 0]);
+        assert_eq!(
+            choose_partition(Some(b"x"), 0, &next),
+            0,
+            "no partition listed"
+        );
+    }
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
