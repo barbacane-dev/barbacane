@@ -135,7 +135,7 @@ barbacane dev [OPTIONS]
 | `--max-body-size` | No | `1048576` | Maximum request body size in bytes |
 | `--max-headers` | No | `100` | Maximum number of request headers. See [Request Limits](#request-limits) |
 | `--max-header-size` | No | `8192` | Maximum size of a single header (name and value) in bytes |
-| `--max-uri-length` | No | `8192` | Maximum URI length in bytes |
+| `--max-uri-length` | No | `8192` | Maximum length in bytes of the request's path and query, on every protocol |
 
 Dev mode is always enabled (verbose errors, plaintext HTTP upstreams allowed).
 
@@ -644,7 +644,7 @@ The examples below assume the key is set.
 | `--max-body-size` | No | `1048576` | Maximum request body size in bytes (1MB) |
 | `--max-headers` | No | `100` | Maximum number of request headers. See [Request Limits](#request-limits) |
 | `--max-header-size` | No | `8192` | Maximum size of a single header (name and value) in bytes (8KB) |
-| `--max-uri-length` | No | `8192` | Maximum URI length in bytes (8KB) |
+| `--max-uri-length` | No | `8192` | Maximum length in bytes of the request's path and query, on every protocol (8KB) |
 | `--allow-plaintext-upstream` | No | `false` | Allow `http://` and `ws://` upstream URLs (dev only) |
 | `--allow-unsigned` | No | `false` | Load artifacts no trusted key has signed, when `BARBACANE_TRUSTED_PUBKEY` is unset (development and testing only; every load logs a warning) |
 | `--tls-cert` | No | - | Path to TLS certificate file (PEM format) |

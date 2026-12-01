@@ -1554,7 +1554,13 @@ impl Gateway {
         request_id: String,
         trace_id: String,
     ) -> Result<Response<AnyBody>, Infallible> {
-        let uri_string = req.uri().to_string();
+        // The request target as an origin-form `path?query`: an HTTP/2 URI
+        // also carries scheme and authority, which the URI limit and the WAF
+        // do not count.
+        let uri_string = req.uri().path_and_query().map_or_else(
+            || req.uri().path().to_string(),
+            |pq| pq.as_str().to_string(),
+        );
         let path = req.uri().path().to_string();
         let query_string = req.uri().query().map(|s| s.to_string());
         let method = req.method().clone();
