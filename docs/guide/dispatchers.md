@@ -775,7 +775,7 @@ paths:
 
 ### ws-upstream
 
-Transparent WebSocket proxy. Upgrades the client connection to WebSocket and relays frames bidirectionally to an upstream WebSocket server. The gateway handles the full lifecycle: handshake, frame relay, and connection teardown.
+WebSocket proxy. Upgrades the client connection to WebSocket and relays frames bidirectionally to an upstream WebSocket server. The gateway handles the full lifecycle: handshake, frame relay, and connection teardown. The subprotocols the client offers (`Sec-WebSocket-Protocol`) reach the upstream, and the one it picks is returned in the client's `101`. No extension is negotiated: the relay passes frames as they are, so compression (`permessage-deflate`) is not offered to the upstream and not accepted from the client.
 
 ```yaml
 x-barbacane-dispatch:

@@ -2930,7 +2930,7 @@ impl Gateway {
                     )
                     .await
                     {
-                        Ok(stream) => stream,
+                        Ok(upstream) => upstream,
                         Err(err) => {
                             tracing::warn!(
                                 error = %err,
@@ -2942,6 +2942,8 @@ impl Gateway {
                             )));
                         }
                     };
+
+                    let upstream_protocol = ws_upstream.protocol.clone();
 
                     // Run on_response for observability (modifications
                     // discarded). A middleware that fails refuses the upgrade.
@@ -2987,7 +2989,7 @@ impl Gateway {
                         // Relay frames bidirectionally.
                         Self::relay_websocket(
                             client_ws,
-                            ws_upstream,
+                            ws_upstream.stream,
                             shutdown,
                             WEBSOCKET_IDLE_TIMEOUT,
                         )
@@ -3002,6 +3004,11 @@ impl Gateway {
                         .header("connection", "Upgrade");
                     if let Some(accept) = &ws_accept {
                         builder = builder.header("sec-websocket-accept", accept.as_str());
+                    }
+                    // The subprotocol the upstream chose from the client's
+                    // offer; a client that offered some fails without it.
+                    if let Some(protocol) = &upstream_protocol {
+                        builder = builder.header("sec-websocket-protocol", protocol.as_str());
                     }
                     let response = builder
                         .body(BoxBody::new(Full::new(Bytes::new())))
