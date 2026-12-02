@@ -82,9 +82,13 @@ jobs:
           fi
           binary=target/x86_64-unknown-linux-gnu/release/yaml_differential
           for finding in "${findings[@]}"; do
-            message=$("$binary" -timeout=10 -rss_limit_mb=2048 "$finding" 2>&1 \
-              | grep -m1 -oE 'a difference of no known class: .{0,160}|ERROR: libFuzzer: [a-z-]+' \
-              || echo "no message")
+            # A panic prints its location, then its message on the next line.
+            message=$("$binary" -timeout=10 -rss_limit_mb=2048 "$finding" 2>&1 | awk '
+              /panicked at / { sub(/.*panicked at /, ""); location = $0; getline text
+                               print location " " substr(text, 1, 200); found = 1; exit }
+              /ERROR: libFuzzer: / { match($0, /ERROR: libFuzzer: [a-z-]+/)
+                                     print substr($0, RSTART, RLENGTH); found = 1; exit }
+              END { if (!found) print "no message" }')
             printf '%s\t%s\t%s\n' "$(stat -c %s "$finding")" "$finding" "$message"
           done > findings.tsv
           # One line per distinct message, digits normalised, with how many
