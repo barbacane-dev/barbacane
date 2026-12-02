@@ -696,9 +696,12 @@ fn base_media_type(content_type: &str) -> String {
 /// before it, so a path that holds one can name another path than the one it
 /// was routed by.
 pub fn has_dot_segment(path: &str) -> bool {
-    percent_decode(path)
-        .split(['/', '\\'])
-        .any(|segment| segment == "." || segment == "..")
+    percent_decode(path).split(['/', '\\']).any(|segment| {
+        // Before any `;` path parameters, which a servlet container strips
+        // before it resolves the path (`..;` is `..` to Tomcat and Jetty).
+        let name = segment.split(';').next().unwrap_or(segment);
+        name == "." || name == ".."
+    })
 }
 
 /// Percent-decoding of a query component: `%XX` escapes, and `+` as a space
@@ -862,6 +865,25 @@ mod tests {
         assert!(validator
             .validate_query_params(Some("other=1&other=2&role=user"))
             .is_ok());
+    }
+
+    /// A segment whose part before a `;` is `.` or `..` is a dot segment: a
+    /// servlet container (Tomcat, Jetty) strips the `;` parameters before it
+    /// resolves the path.
+    #[test]
+    fn a_dot_segment_with_path_parameters_is_one() {
+        for path in [
+            "/public/..;/admin",
+            "/public/..;x=1/admin",
+            "/a/.;/b",
+            "/a/..%3B/b",
+            "/a/%2e%2e;/b",
+        ] {
+            assert!(has_dot_segment(path), "{path}");
+        }
+        for path in ["/a/b;c=1", "/a/...;/b", "/a/..b;/c", "/a;/b"] {
+            assert!(!has_dot_segment(path), "{path}");
+        }
     }
 
     #[test]

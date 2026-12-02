@@ -8,7 +8,7 @@ use barbacane_plugin_sdk::forwarding;
 use barbacane_plugin_sdk::path::{self, DotSegmentParam};
 use barbacane_plugin_sdk::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// WebSocket upstream dispatcher configuration.
 #[barbacane_dispatcher]
@@ -105,17 +105,20 @@ impl WsUpstreamDispatcher {
     fn upgrade_request(&self, req: &Request) -> Result<WsUpgradeRequest, Response> {
         // Build the upstream URL
         let upstream_path = match &self.path {
-            Some(template) => match self.substitute_path_params(template, &req.path_params) {
-                Ok(filled) => filled,
-                Err(e) => {
-                    return Err(self.error_response(
-                        400,
-                        "Bad Request",
-                        "invalid path parameter",
-                        &e.to_string(),
-                    ))
+            Some(template) => {
+                match self.substitute_path_params(template, &req.path_params, &req.wildcard_params)
+                {
+                    Ok(filled) => filled,
+                    Err(e) => {
+                        return Err(self.error_response(
+                            400,
+                            "Bad Request",
+                            "invalid path parameter",
+                            &e.to_string(),
+                        ))
+                    }
                 }
-            },
+            }
             None => req.path.clone(),
         };
 
@@ -161,8 +164,9 @@ impl WsUpstreamDispatcher {
         &self,
         template: &str,
         params: &BTreeMap<String, String>,
+        wildcards: &BTreeSet<String>,
     ) -> Result<String, DotSegmentParam> {
-        path::fill_path_template(template, params)
+        path::fill_path_template(template, params, wildcards)
     }
 
     /// Create an error response in RFC 9457 format.
@@ -340,7 +344,7 @@ mod tests {
         let mut params = BTreeMap::new();
         params.insert("room".to_string(), "general".to_string());
         let result = dispatcher
-            .substitute_path_params("/ws/{room}", &params)
+            .substitute_path_params("/ws/{room}", &params, &BTreeSet::new())
             .unwrap();
         assert_eq!(result, "/ws/general");
     }
@@ -357,7 +361,7 @@ mod tests {
         params.insert("org".to_string(), "acme".to_string());
         params.insert("channel".to_string(), "alerts".to_string());
         let result = dispatcher
-            .substitute_path_params("/ws/{org}/{channel}", &params)
+            .substitute_path_params("/ws/{org}/{channel}", &params, &BTreeSet::new())
             .unwrap();
         assert_eq!(result, "/ws/acme/alerts");
     }
@@ -431,11 +435,11 @@ mod tests {
         let params = |value: &str| BTreeMap::from([("room".to_string(), value.to_string())]);
 
         let filled = dispatcher
-            .substitute_path_params("/ws/{room}", &params("lobby?admin=1"))
+            .substitute_path_params("/ws/{room}", &params("lobby?admin=1"), &BTreeSet::new())
             .unwrap();
         assert_eq!(filled, "/ws/lobby%3Fadmin=1");
         let refused = dispatcher
-            .substitute_path_params("/ws/{room}", &params("../internal"))
+            .substitute_path_params("/ws/{room}", &params("../internal"), &BTreeSet::new())
             .unwrap_err();
         assert_eq!(refused.name, "room");
     }
@@ -565,7 +569,7 @@ mod tests {
         let mut params = BTreeMap::new();
         params.insert("room".to_string(), "general".to_string());
         let result = dispatcher
-            .substitute_path_params("/ws/{room}/sub/{unknown}", &params)
+            .substitute_path_params("/ws/{room}/sub/{unknown}", &params, &BTreeSet::new())
             .unwrap();
         assert_eq!(result, "/ws/general/sub/{unknown}");
     }

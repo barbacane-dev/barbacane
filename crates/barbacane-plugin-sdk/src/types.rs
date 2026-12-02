@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Serde helper that encodes `Option<Vec<u8>>` as a base64 string in JSON.
 ///
@@ -64,6 +64,11 @@ pub struct Request {
     /// report.
     pub client_ip: String,
     pub path_params: BTreeMap<String, String>,
+    /// The path parameters that capture several segments (`{name+}` in the
+    /// route): a `/` in their values separates segments. A `/` in any other
+    /// parameter's value was an encoded `%2F` within one segment.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub wildcard_params: BTreeSet<String>,
 }
 
 impl Request {
@@ -78,6 +83,7 @@ impl Request {
             body: None,
             client_ip: String::new(),
             path_params: BTreeMap::new(),
+            wildcard_params: BTreeSet::new(),
         }
     }
 
@@ -378,6 +384,7 @@ mod tests {
             body: Some(b"hello".to_vec()),
             client_ip: "127.0.0.1".into(),
             path_params: BTreeMap::new(),
+            wildcard_params: Default::default(),
         };
         assert_eq!(req.body_str(), Some("hello"));
     }
@@ -392,6 +399,7 @@ mod tests {
             body: Some(vec![0xFF, 0xFE]),
             client_ip: "127.0.0.1".into(),
             path_params: BTreeMap::new(),
+            wildcard_params: Default::default(),
         };
         assert_eq!(req.body_str(), None);
     }
@@ -412,6 +420,7 @@ mod tests {
             body: Some(vec![0x00, 0xFF, 0x80, 0x7F]),
             client_ip: "127.0.0.1".into(),
             path_params: BTreeMap::new(),
+            wildcard_params: Default::default(),
         };
         let json = serde_json::to_string(&req).unwrap();
         assert!(!json.contains("body"), "body should not appear in JSON");
@@ -445,6 +454,7 @@ mod tests {
             body: None,
             client_ip: "127.0.0.1".into(),
             path_params: BTreeMap::new(),
+            wildcard_params: Default::default(),
         };
         let json = serde_json::to_string(&original).unwrap();
         let decoded: Request = serde_json::from_str(&json).unwrap();
@@ -475,6 +485,7 @@ mod tests {
             body: Some(b"payload".to_vec()), // set in memory, but skipped in JSON
             client_ip: "127.0.0.1".into(),
             path_params: BTreeMap::new(),
+            wildcard_params: Default::default(),
         };
 
         let mw_output = serde_json::json!({
@@ -507,6 +518,7 @@ mod tests {
                 p.insert("channel_id".into(), "123".into());
                 p
             },
+            wildcard_params: Default::default(),
         };
         let json = serde_json::to_vec(&req).unwrap();
 
@@ -605,6 +617,7 @@ mod tests {
             body: Some(b"hello world".to_vec()),
             client_ip: "127.0.0.1".into(),
             path_params: BTreeMap::new(),
+            wildcard_params: Default::default(),
         };
         assert_eq!(req.body_string(), Some("hello world".to_string()));
     }
@@ -619,6 +632,7 @@ mod tests {
             body: Some(vec![0xFF, 0xFE]),
             client_ip: "127.0.0.1".into(),
             path_params: BTreeMap::new(),
+            wildcard_params: Default::default(),
         };
         assert_eq!(req.body_string(), None);
     }
@@ -633,6 +647,7 @@ mod tests {
             body: None,
             client_ip: "127.0.0.1".into(),
             path_params: BTreeMap::new(),
+            wildcard_params: Default::default(),
         };
         req.set_body_text("{\"key\":\"value\"}");
         assert_eq!(req.body_str(), Some("{\"key\":\"value\"}"));
