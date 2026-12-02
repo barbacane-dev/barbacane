@@ -154,7 +154,7 @@ async fn a_request_is_published_as_a_record() {
 }
 
 /// With the egress guard on, the plugin may not reach a broker on loopback:
-/// the request fails and the topic stays empty.
+/// the request fails without naming the broker and the topic stays empty.
 #[tokio::test]
 async fn the_egress_guard_keeps_the_plugin_from_a_loopback_broker() {
     let Some((brokers, client)) = broker().await else {
@@ -176,6 +176,7 @@ async fn the_egress_guard_keeps_the_plugin_from_a_loopback_broker() {
     assert_eq!(resp.status(), 502);
     let body: serde_json::Value = resp.json().await.expect("json");
     assert_eq!(body["type"], "urn:barbacane:error:kafka-publish-failed");
+    assert_eq!(body["detail"], "the broker did not accept the message");
 
     let (records, high_watermark) = partition(&client, &topic)
         .await

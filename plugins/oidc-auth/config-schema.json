@@ -57,6 +57,7 @@
     },
     "groups_claim_separator": {
       "type": "string",
+      "minLength": 1,
       "description": "Separator for splitting a string-valued groups claim into multiple groups. Only used when the claim value is a string, not a JSON array. If omitted, a string claim is treated as a single group."
     }
   },

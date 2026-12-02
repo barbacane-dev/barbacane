@@ -489,6 +489,8 @@ On successful publish, returns 202 Accepted:
 |--------|-----------|
 | 502 Bad Gateway | Kafka publish failed |
 
+The `502` (`urn:barbacane:error:kafka-publish-failed`) does not say why the publish failed; the data plane logs the cause as a `Kafka publish failed` warning.
+
 ### nats
 
 Publishes messages to NATS subjects. Designed for AsyncAPI specs using the sync-to-async bridge pattern. Uses a pure-Rust NATS client with connection caching and a dedicated runtime.
@@ -581,6 +583,8 @@ On successful publish, returns 202 Accepted:
 | Status | Condition |
 |--------|-----------|
 | 502 Bad Gateway | NATS publish failed |
+
+The `502` (`urn:barbacane:error:nats-publish-failed`) does not say why the publish failed; the data plane logs the cause as a `NATS publish failed` warning.
 
 ### s3
 

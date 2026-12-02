@@ -54,8 +54,6 @@ struct BrokerMessage {
 #[derive(Deserialize)]
 struct PublishResult {
     success: bool,
-    #[serde(default)]
-    error: Option<String>,
     topic: String,
 }
 
@@ -114,23 +112,20 @@ impl NatsDispatcher {
             );
         }
 
-        // Parse the publish result
-        let publish_result: PublishResult = match serde_json::from_slice(
-            &result_buf[..(bytes_read as usize).min(result_buf.len())],
-        ) {
-            Ok(r) => r,
-            Err(e) => return self.error_response(502, "invalid publish result", &e.to_string()),
-        };
+        self.publish_response(&result_buf[..(bytes_read as usize).min(result_buf.len())])
+    }
 
-        if !publish_result.success {
-            let detail = publish_result
-                .error
-                .unwrap_or_else(|| "unknown error".to_string());
-            return self.error_response(502, "NATS publish failed", &detail);
+    /// The response to a publish the host reported as `result`. The cause of
+    /// a failure goes to the gateway log, not to the client.
+    fn publish_response(&self, result: &[u8]) -> Response {
+        match serde_json::from_slice::<PublishResult>(result) {
+            Ok(published) if published.success => self.accepted_response(&published),
+            _ => self.error_response(
+                502,
+                "NATS publish failed",
+                "the broker did not accept the message",
+            ),
         }
-
-        // Build the 202 Accepted response
-        self.accepted_response(&publish_result)
     }
 
     /// Build the 202 Accepted response.
@@ -265,7 +260,6 @@ mod tests {
         .unwrap();
         let resp = dispatcher.accepted_response(&PublishResult {
             success: true,
-            error: None,
             topic: "test.subject".to_string(),
         });
         assert_eq!(resp.header_values("content-type"), ["text/plain"]);
@@ -334,7 +328,6 @@ mod tests {
         let dispatcher = create_test_config();
         let result = PublishResult {
             success: true,
-            error: None,
             topic: "test.subject".to_string(),
         };
 
@@ -369,7 +362,6 @@ mod tests {
         let dispatcher: NatsDispatcher = serde_json::from_value(config_json).unwrap();
         let result = PublishResult {
             success: true,
-            error: None,
             topic: "test.subject".to_string(),
         };
 
@@ -392,7 +384,6 @@ mod tests {
         let dispatcher = create_test_config();
         let result = PublishResult {
             success: true,
-            error: None,
             topic: "test.subject".to_string(),
         };
 
@@ -588,5 +579,30 @@ mod tests {
         let body: serde_json::Value =
             serde_json::from_slice(response.body.as_ref().expect("body")).expect("problem+json");
         assert_eq!(body["type"], "urn:barbacane:error:internal-error");
+    }
+
+    /// A failed publish answers 502 without the host's error text, which can
+    /// name brokers and the egress policy; the gateway logs it.
+    #[test]
+    fn a_failed_publish_does_not_reveal_its_cause() {
+        let dispatcher: NatsDispatcher = serde_json::from_value(serde_json::json!({
+            "url": "nats://nats:4222",
+            "subject": "orders"
+        }))
+        .unwrap();
+        let failure = serde_json::json!({
+            "success": false,
+            "error": "broker target blocked by SSRF policy: 10.0.0.7:9092",
+            "topic": "orders"
+        });
+        for result in [
+            serde_json::to_vec(&failure).unwrap(),
+            br#"{"success": "10.0.0.7:9092"}"#.to_vec(),
+        ] {
+            let response = dispatcher.publish_response(&result);
+            assert_eq!(response.status, 502);
+            let body = String::from_utf8_lossy(response.body.as_deref().unwrap_or_default());
+            assert!(!body.contains("10.0.0.7"), "{body}");
+        }
     }
 }

@@ -28,6 +28,11 @@
       "type": "string",
       "description": "Claim name to extract consumer groups from (e.g. 'roles', 'groups'). Value is set as x-auth-consumer-groups (comma-separated)."
     },
+    "groups_claim_separator": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Separator for splitting a string-valued groups claim into multiple groups. Only used when the claim value is a string, not a JSON array. If omitted, a string claim is treated as a single group."
+    },
     "public_key_jwk": {
       "type": "object",
       "additionalProperties": true,

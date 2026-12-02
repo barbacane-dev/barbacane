@@ -54,6 +54,7 @@ To verify against keys an identity provider publishes at a JWKS URL, with rotati
 | `audience` | string | - | Expected `aud` claim. Tokens not matching are rejected. Strongly recommended |
 | `clock_skew_seconds` | integer | `60` | Tolerance in seconds for `exp`/`nbf` validation |
 | `groups_claim` | string | - | Claim name to extract consumer groups from (e.g., `"roles"`, `"groups"`). Value is set as `x-auth-consumer-groups` |
+| `groups_claim_separator` | string | - | Splits a string-valued `groups_claim` into several groups (e.g. `" "` for a space-separated list). Without it, a string claim is one group, commas and spaces included; an array claim is one group per item |
 | `skip_signature_validation` | boolean | `false` | Test only: ignored by the compiled plugin, so it cannot disable verification |
 
 ### Context headers
@@ -153,7 +154,7 @@ Sets headers for downstream:
 
 - `401 Unauthorized` — Missing token, invalid token, or inactive token
 - `403 Forbidden` — Token lacks required scopes
-- `503 Service Unavailable` (`urn:barbacane:error:introspection-unavailable`) — The introspection endpoint cannot be reached or answers something the plugin cannot read
+- `503 Service Unavailable` (`urn:barbacane:error:introspection-unavailable`) — The introspection endpoint cannot be reached or answers something the plugin cannot read; the data plane logs the cause as a `token introspection failed` warning
 
 Includes RFC 6750 `WWW-Authenticate` header with error details.
 

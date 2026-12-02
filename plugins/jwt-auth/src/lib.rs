@@ -34,6 +34,11 @@ pub struct JwtAuth {
     #[serde(default)]
     groups_claim: Option<String>,
 
+    /// Splits a string-valued `groups_claim` into several groups. Without
+    /// it, a string claim is one group (an array claim is one group per item).
+    #[serde(default)]
+    groups_claim_separator: Option<String>,
+
     /// Skip signature validation. **Test only** — this flag is ignored in the
     /// compiled WASM plugin (it is honored solely under `#[cfg(test)]`), so a
     /// production deployment can never be configured to accept unsigned tokens.
@@ -188,6 +193,22 @@ impl JwtError {
 }
 
 impl JwtAuth {
+    /// The groups a `groups_claim` value names.
+    fn groups_of<'a>(&self, value: &'a serde_json::Value) -> Vec<&'a str> {
+        match value {
+            serde_json::Value::Array(arr) => arr.iter().filter_map(|v| v.as_str()).collect(),
+            serde_json::Value::String(s) => match self.groups_claim_separator.as_deref() {
+                Some(separator) => s
+                    .split(separator)
+                    .map(str::trim)
+                    .filter(|group| !group.is_empty())
+                    .collect(),
+                None => vec![s.as_str()],
+            },
+            _ => Vec::new(),
+        }
+    }
+
     /// Handle incoming request - validate JWT token.
     pub fn on_request(&mut self, req: Request) -> Action<Request> {
         match self.validate_request(&req) {
@@ -214,17 +235,7 @@ impl JwtAuth {
                 // Extract consumer groups from configured claim
                 if let Some(ref groups_claim) = self.groups_claim {
                     if let Some(groups_val) = claims.extra.get(groups_claim) {
-                        let names: Vec<&str> = match groups_val {
-                            serde_json::Value::Array(arr) => {
-                                arr.iter().filter_map(|v| v.as_str()).collect()
-                            }
-                            // A string claim is a comma- or space-separated list.
-                            serde_json::Value::String(s) if s.contains(',') => {
-                                s.split(',').map(str::trim).collect()
-                            }
-                            serde_json::Value::String(s) => s.split_whitespace().collect(),
-                            _ => Vec::new(),
-                        };
+                        let names = self.groups_of(groups_val);
                         let groups_csv = groups::encode(names);
                         if !groups_csv.is_empty() {
                             modified_req
@@ -550,6 +561,7 @@ mod tests {
             audience: None,
             clock_skew_seconds: 60,
             groups_claim: None,
+            groups_claim_separator: None,
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -565,6 +577,7 @@ mod tests {
             audience: None,
             clock_skew_seconds: 60,
             groups_claim: None,
+            groups_claim_separator: None,
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -580,6 +593,7 @@ mod tests {
             audience: None,
             clock_skew_seconds: 60,
             groups_claim: None,
+            groups_claim_separator: None,
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -595,6 +609,7 @@ mod tests {
             audience: None,
             clock_skew_seconds: 60,
             groups_claim: None,
+            groups_claim_separator: None,
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -610,6 +625,7 @@ mod tests {
             audience: None,
             clock_skew_seconds: 60,
             groups_claim: None,
+            groups_claim_separator: None,
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -625,6 +641,7 @@ mod tests {
             audience: None,
             clock_skew_seconds: 60,
             groups_claim: None,
+            groups_claim_separator: None,
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -645,6 +662,7 @@ mod tests {
             audience: None,
             clock_skew_seconds: 60,
             groups_claim: None,
+            groups_claim_separator: None,
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -659,6 +677,7 @@ mod tests {
             audience: None,
             clock_skew_seconds: 60,
             groups_claim: None,
+            groups_claim_separator: None,
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -673,6 +692,7 @@ mod tests {
             audience: None,
             clock_skew_seconds: 60,
             groups_claim: None,
+            groups_claim_separator: None,
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -690,6 +710,7 @@ mod tests {
             audience: None,
             clock_skew_seconds: 60,
             groups_claim: None,
+            groups_claim_separator: None,
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -708,6 +729,7 @@ mod tests {
             audience: None,
             clock_skew_seconds: 60,
             groups_claim: None,
+            groups_claim_separator: None,
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -726,6 +748,7 @@ mod tests {
             audience: None,
             clock_skew_seconds: 60,
             groups_claim: None,
+            groups_claim_separator: None,
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -745,6 +768,7 @@ mod tests {
             audience: None,
             clock_skew_seconds: 60,
             groups_claim: None,
+            groups_claim_separator: None,
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -765,6 +789,7 @@ mod tests {
             audience: Some("test-audience".to_string()),
             clock_skew_seconds: 60,
             groups_claim: None,
+            groups_claim_separator: None,
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -789,6 +814,7 @@ mod tests {
             audience: None,
             clock_skew_seconds: 60,
             groups_claim: None,
+            groups_claim_separator: None,
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -814,6 +840,7 @@ mod tests {
             audience: None,
             clock_skew_seconds: 60,
             groups_claim: None,
+            groups_claim_separator: None,
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -839,6 +866,7 @@ mod tests {
             audience: None,
             clock_skew_seconds: 60,
             groups_claim: None,
+            groups_claim_separator: None,
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -864,6 +892,7 @@ mod tests {
             audience: Some("expected-audience".to_string()),
             clock_skew_seconds: 60,
             groups_claim: None,
+            groups_claim_separator: None,
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -890,6 +919,7 @@ mod tests {
             audience: None,
             clock_skew_seconds: 60,
             groups_claim: None,
+            groups_claim_separator: None,
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -932,6 +962,7 @@ mod tests {
             audience: None,
             clock_skew_seconds: 60,
             groups_claim: None,
+            groups_claim_separator: None,
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -962,6 +993,7 @@ mod tests {
             audience: None,
             clock_skew_seconds: 60,
             groups_claim: None,
+            groups_claim_separator: None,
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -1040,6 +1072,7 @@ mod tests {
             audience: None,
             clock_skew_seconds: 60,
             groups_claim: None,
+            groups_claim_separator: None,
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -1080,6 +1113,7 @@ mod tests {
             audience: None,
             clock_skew_seconds: 60,
             groups_claim: None,
+            groups_claim_separator: None,
             skip_signature_validation: false,
             public_key_jwk: None,
         };
@@ -1101,6 +1135,7 @@ mod tests {
             audience: None,
             clock_skew_seconds: 60,
             groups_claim: None,
+            groups_claim_separator: None,
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -1123,6 +1158,7 @@ mod tests {
             audience: None,
             clock_skew_seconds: 60,
             groups_claim: None,
+            groups_claim_separator: None,
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -1150,6 +1186,7 @@ mod tests {
             audience: None,
             clock_skew_seconds: 60,
             groups_claim: None,
+            groups_claim_separator: None,
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -1168,6 +1205,7 @@ mod tests {
             audience: None,
             clock_skew_seconds: 60,
             groups_claim: None,
+            groups_claim_separator: None,
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -1191,6 +1229,7 @@ mod tests {
             audience: None,
             clock_skew_seconds: 60,
             groups_claim: None,
+            groups_claim_separator: None,
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -1218,6 +1257,7 @@ mod tests {
             audience: None,
             clock_skew_seconds: 60,
             groups_claim: Some("roles".to_string()),
+            groups_claim_separator: None,
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -1248,6 +1288,7 @@ mod tests {
             audience: None,
             clock_skew_seconds: 60,
             groups_claim: Some("roles".to_string()),
+            groups_claim_separator: None,
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -1268,13 +1309,14 @@ mod tests {
     }
 
     #[test]
-    fn test_on_request_groups_claim_space_separated_string() {
+    fn test_on_request_groups_claim_split_on_the_separator() {
         mock_time::set_mock_timestamp(1000);
         let mut config = JwtAuth {
             issuer: None,
             audience: None,
             clock_skew_seconds: 60,
             groups_claim: Some("permissions".to_string()),
+            groups_claim_separator: Some(" ".to_string()),
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -1305,6 +1347,7 @@ mod tests {
             audience: None,
             clock_skew_seconds: 60,
             groups_claim: Some("roles".to_string()),
+            groups_claim_separator: None,
             skip_signature_validation: true,
             public_key_jwk: None,
         };
@@ -1333,6 +1376,35 @@ mod tests {
         }"#;
         let config: JwtAuth = serde_json::from_str(json).unwrap();
         assert_eq!(config.groups_claim, Some("roles".to_string()));
+    }
+
+    /// A string group claim is one group, so a group named by an LDAP DN
+    /// (`CN=Blocked,OU=Groups,DC=corp`) stays whole and an `acl` entry naming
+    /// it matches; `groups_claim_separator` splits a string that lists
+    /// several. An array is one group per item.
+    #[test]
+    fn a_string_group_claim_is_one_group_unless_a_separator_is_set() {
+        let mut auth = JwtAuth {
+            issuer: None,
+            audience: None,
+            clock_skew_seconds: 60,
+            groups_claim: Some("groups".to_string()),
+            groups_claim_separator: None,
+            skip_signature_validation: true,
+            public_key_jwk: None,
+        };
+        let dn = serde_json::json!("CN=Blocked,OU=Groups,DC=corp");
+        assert_eq!(auth.groups_of(&dn), ["CN=Blocked,OU=Groups,DC=corp"]);
+        assert_eq!(
+            auth.groups_of(&serde_json::json!("admin editor")),
+            ["admin editor"]
+        );
+        assert_eq!(auth.groups_of(&serde_json::json!(["a", "b"])), ["a", "b"]);
+        auth.groups_claim_separator = Some(",".to_string());
+        assert_eq!(
+            auth.groups_of(&serde_json::json!("a, b,c")),
+            ["a", "b", "c"]
+        );
     }
 }
 

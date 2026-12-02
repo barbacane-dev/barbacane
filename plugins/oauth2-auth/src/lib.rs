@@ -160,7 +160,7 @@ impl OAuth2Error {
         match self {
             OAuth2Error::MissingToken => "Bearer token required".to_string(),
             OAuth2Error::InvalidAuthHeader => "Invalid Authorization header format".to_string(),
-            OAuth2Error::IntrospectionFailed(msg) => format!("Token introspection failed: {}", msg),
+            OAuth2Error::IntrospectionFailed(_) => "Token introspection is unavailable".to_string(),
             OAuth2Error::TokenInactive => "Token is not active".to_string(),
             OAuth2Error::InsufficientScope => "Token does not have required scopes".to_string(),
             OAuth2Error::InvalidAudience => "Token audience mismatch".to_string(),
@@ -181,7 +181,14 @@ impl OAuth2Auth {
     pub fn on_request(&mut self, req: Request) -> Action<Request> {
         match self.validate_request(&req) {
             Ok(introspection) => Action::Continue(self.admit(req, &introspection)),
-            Err(e) => Action::ShortCircuit(self.error_response(&e)),
+            Err(e) => {
+                if let OAuth2Error::IntrospectionFailed(cause) = &e {
+                    barbacane_plugin_sdk::log::warn(&format!(
+                        "token introspection failed: {cause}"
+                    ));
+                }
+                Action::ShortCircuit(self.error_response(&e))
+            }
         }
     }
 
@@ -999,5 +1006,22 @@ mod tests {
         );
         assert_eq!(req.headers["x-auth-consumer"], "alice");
         assert!(!req.headers.contains_key("x-auth-consumer-groups"));
+    }
+
+    /// A 503 names no cause: the introspection endpoint's status and the
+    /// values of a response that does not parse go to the gateway log.
+    #[test]
+    fn an_introspection_failure_does_not_reveal_its_cause() {
+        let config = create_test_config();
+        for cause in [
+            "endpoint returned status 418",
+            r#"invalid introspection response: invalid type: string "s3cr3t", expected a boolean"#,
+        ] {
+            let response =
+                config.error_response(&OAuth2Error::IntrospectionFailed(cause.to_string()));
+            assert_eq!(response.status, 503);
+            let body = String::from_utf8_lossy(response.body.as_deref().unwrap_or_default());
+            assert!(!body.contains("418") && !body.contains("s3cr3t"), "{body}");
+        }
     }
 }
