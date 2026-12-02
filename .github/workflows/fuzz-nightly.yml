@@ -98,9 +98,13 @@ jobs:
           fi
           binary="target/x86_64-unknown-linux-gnu/release/$TARGET"
           for finding in "${findings[@]}"; do
-            message=$("$binary" -timeout=10 -rss_limit_mb=2048 "$finding" 2>&1 \
-              | grep -m1 -oE "panicked at .{0,160}|ERROR: libFuzzer: [a-z-]+" \
-              || echo "no message")
+            # A panic prints its location, then its message on the next line.
+            message=$("$binary" -timeout=10 -rss_limit_mb=2048 "$finding" 2>&1 | awk '
+              /panicked at / { sub(/.*panicked at /, ""); location = $0; getline text
+                               print location " " substr(text, 1, 160); found = 1; exit }
+              /ERROR: libFuzzer: / { match($0, /ERROR: libFuzzer: [a-z-]+/)
+                                     print substr($0, RSTART, RLENGTH); found = 1; exit }
+              END { if (!found) print "no message" }')
             printf '%s\t%s\n' "$finding" "$message"
           done | sort -t$'\t' -k2 | awk -F'\t' '{ count[$2]++; if (!($2 in sample)) sample[$2] = $1 }
               END { for (m in count) printf "%6d  %s  %s\n", count[m], sample[m], m }' | sort -rn

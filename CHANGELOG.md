@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **ci**: the fuzz workflows summarise each finding by its panic location and message (the message is on the line after the location), so two panics at one line are two groups, and a panic in the YAML differential that is not a difference shows its message instead of `deadly signal`.
+
 ## [1.0.0-rc.5] - 2026-12-02
 
 The second pre-release review's findings, fixed: request validation and the compiler ([#501](https://github.com/barbacane-dev/barbacane/issues/501)), connected mode and the control plane ([#502](https://github.com/barbacane-dev/barbacane/issues/502)), observability ([#503](https://github.com/barbacane-dev/barbacane/issues/503)), the official plugins ([#504](https://github.com/barbacane-dev/barbacane/issues/504)), docs ([#505](https://github.com/barbacane-dev/barbacane/issues/505)) and tests ([#506](https://github.com/barbacane-dev/barbacane/issues/506)); and the fixes of two security advisories published with this release. Six changes are breaking; each has an **Upgrade note (breaking)** below, and the [migration guide](docs/guide/migrating-to-1.0.md) gathers them with the other changes a client or an operator sees.
