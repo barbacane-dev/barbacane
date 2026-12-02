@@ -278,6 +278,8 @@ request.method in ['GET', 'HEAD', 'OPTIONS']
 !(request.client_ip.startsWith('192.168.'))
 ```
 
+Expressions follow the CEL specification. `in` takes a list or a map: a claim that is a string where a list is expected (`"roles": "superadmin"`) makes `'admin' in request.claims.roles` an evaluation error, not a substring test. `&&`, `||` and `!` take booleans: a string claim such as `"email_verified": "false"` is an error there too. An error refuses the request (`500`), unless the other side of `&&` or `||` decides it (`request.path.startsWith('/public/') || 'admin' in request.claims.roles` admits a public path whatever the claims).
+
 ### Decision logic
 
 | Expression result | Access-control mode | `on_match` mode |
