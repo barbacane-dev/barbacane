@@ -381,7 +381,7 @@ impl LdapAuth {
         if self.cache_ttl_seconds == 0 {
             return None;
         }
-        let cached = store::get(&self.cache_key(username))?;
+        let cached = store::get(&self.cache_key(username, password_hash))?;
         let cached: CachedOutcome = serde_json::from_slice(&cached).ok()?;
         constant_time_eq(&cached.password_hash, password_hash).then_some(cached.outcome)
     }
@@ -396,7 +396,7 @@ impl LdapAuth {
         };
         if let Ok(value) = serde_json::to_vec(&cached) {
             let ttl = u32::try_from(self.cache_ttl_seconds).unwrap_or(u32::MAX);
-            store::set(&self.cache_key(username), &value, ttl);
+            store::set(&self.cache_key(username, &password_hash), &value, ttl);
         }
     }
 
@@ -487,11 +487,12 @@ impl LdapAuth {
         out
     }
 
-    /// The cache key of `username`: an HMAC, keyed with the service bind
-    /// password, of every setting that decides the identity and of the
-    /// username. Two configurations never share an entry, and the store holds
-    /// no username in clear.
-    fn cache_key(&self, username: &str) -> String {
+    /// The cache key of `username` with the password `password_hash`
+    /// fingerprints: an HMAC, keyed with the service bind password, of every
+    /// setting that decides the identity, the username and the fingerprint.
+    /// Two configurations never share an entry, each password has its own, and
+    /// the store holds no username in clear.
+    fn cache_key(&self, username: &str, password_hash: &[u8; 32]) -> String {
         use hmac::{Hmac, Mac};
         let mut mac = Hmac::<Sha256>::new_from_slice(self.bind_password.as_bytes())
             .expect("HMAC takes a key of any length");
@@ -512,6 +513,7 @@ impl LdapAuth {
             mac.update(&(part.len() as u64).to_be_bytes());
             mac.update(part.as_bytes());
         }
+        mac.update(password_hash);
         let digest = mac.finalize().into_bytes();
         let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
         format!("credential:{hex}")
@@ -1297,6 +1299,22 @@ mod tests {
         assert_eq!(calls(), (2, 2));
     }
 
+    /// Each password has its own entry, so attempts with a wrong password do
+    /// not displace the outcome cached for the right one.
+    #[test]
+    fn a_wrong_password_does_not_displace_a_verified_outcome() {
+        seed_directory();
+        let mut p = plugin();
+        expect_continue(p.on_request(request(Some(&basic("alice", "wonderland")))));
+        expect_short_circuit(p.on_request(request(Some(&basic("alice", "nope")))));
+        expect_continue(p.on_request(request(Some(&basic("alice", "wonderland")))));
+        assert_eq!(
+            calls(),
+            (2, 2),
+            "the third request is answered from the cache"
+        );
+    }
+
     #[test]
     fn cache_disabled_when_ttl_is_zero() {
         seed_directory();
@@ -1325,7 +1343,11 @@ mod tests {
         expect_continue(plugin().on_request(request(Some(&basic("alice", "wonderland")))));
         let mut other = plugin();
         other.user_filter = "(mail={username}@example.org)".into();
-        assert_ne!(other.cache_key("alice"), plugin().cache_key("alice"));
+        let password = plugin().hash_password("wonderland");
+        assert_ne!(
+            other.cache_key("alice", &password),
+            plugin().cache_key("alice", &password)
+        );
     }
 
     #[test]

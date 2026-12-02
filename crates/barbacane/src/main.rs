@@ -1289,10 +1289,12 @@ impl Gateway {
         }
 
         // Register every (plugin, config) pair the routes use, once.
+        let mut instance_keys = HashSet::new();
         for op in &resolved_operations {
             for (name, config) in plugin_configs(op) {
                 let key = barbacane_wasm::InstanceKey::new(name, config);
-                plugin_pool.register_config(key, init_config(config));
+                plugin_pool.register_config(key.clone(), init_config(config));
+                instance_keys.insert(key);
             }
         }
 
@@ -1359,6 +1361,9 @@ impl Gateway {
 
         // Parsed and serialized here, not on each introspection request.
         let introspection = Introspection::new(&specs);
+
+        // Cache entries stay with the plugin configurations that still run.
+        response_cache.retain_scopes(&instance_keys);
 
         Ok(Gateway {
             introspection,
@@ -6646,6 +6651,8 @@ mod reload_tests {
         .expect("the fixture loads")
     }
 
+    /// A reload keeps rate limits, the engine, and the cache entries of the
+    /// plugin configurations the new artifact runs; it drops the others.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_reload_keeps_rate_limits_cached_responses_and_the_engine() {
         let first = load(None, 2);
@@ -6657,14 +6664,24 @@ mod reload_tests {
             metadata: None,
             selecting: Default::default(),
         };
-        first.response_cache.set("key", entry, 60);
+        let (name, config) = plugin_configs(&first.operations[0])
+            .next()
+            .expect("a plugin");
+        let running = barbacane_wasm::InstanceKey::new(name, config);
+        let gone = barbacane_wasm::InstanceKey::new(name, &serde_json::json!({"gone": true}));
+        first.response_cache.set(&running, "key", entry.clone(), 60);
+        first.response_cache.set(&gone, "key", entry, 60);
 
         let second = load(Some(first.carried()), 2);
         assert!(
             !second.rate_limiter.check("scope", "client", 1, 60).allowed,
             "the quota spent before the reload stays spent"
         );
-        assert_eq!(second.response_cache.stats().valid_entries, 1);
+        assert!(second.response_cache.get(&running, "key").hit);
+        assert!(
+            !second.response_cache.get(&gone, "key").hit,
+            "a configuration the artifact no longer runs loses its entries"
+        );
         assert!(
             Arc::ptr_eq(&first.wasm_engine, &second.wasm_engine),
             "the new gateway uses the running instance pool"

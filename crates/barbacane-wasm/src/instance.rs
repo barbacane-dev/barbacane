@@ -100,9 +100,9 @@ pub(crate) struct PluginHttpRequest {
     pub(crate) retries: Option<u32>,
 }
 
-/// Prefix a plugin-controlled key (cache key, rate-limit partition) with the
-/// calling plugin's name so plugins sharing an Arc-backed store (`ResponseCache`,
-/// `RateLimiter`) cannot read, poison, or collide on each other's entries.
+/// Prefix a plugin-controlled key with the calling plugin's name so plugins
+/// sharing the `RateLimiter` cannot read, poison, or collide on each other's
+/// entries.
 ///
 /// The NUL byte is used as the separator: plugin names come from the trusted
 /// manifest and never contain NUL, so the first NUL unambiguously delimits the
@@ -115,6 +115,15 @@ fn namespace_key(plugin_name: &str, key: &str) -> String {
 /// different configurations never share a bucket or a partition table.
 fn rate_limit_scope(plugin_name: &str, config_hash: &str) -> String {
     namespace_key(plugin_name, config_hash)
+}
+
+/// The cache scope of a configured plugin instance: it reads and writes only
+/// the entries of plugin entries with its name and configuration.
+fn cache_scope(state: &PluginState) -> crate::pool::InstanceKey {
+    crate::pool::InstanceKey {
+        name: state.plugin_name.clone(),
+        config_hash: state.config_hash.clone(),
+    }
 }
 
 /// Bounds-check a guest `(offset, size)` span against WASM linear memory for the
@@ -1946,13 +1955,7 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                     }
                 };
 
-                // Namespace the key by the calling plugin so one plugin cannot
-                // read or poison another plugin's cached responses (WA cache
-                // isolation). The NUL separator cannot appear in a plugin name.
-                let namespaced = namespace_key(&caller.data().plugin_name, &key);
-
-                // Check the cache
-                let result = cache.get(&namespaced);
+                let result = cache.get(&cache_scope(caller.data()), &key);
 
                 // Serialize the result
                 match serde_json::to_vec(&result) {
@@ -2022,12 +2025,7 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                     }
                 };
 
-                // Namespace by the calling plugin (see host_cache_get) so a plugin
-                // cannot poison an entry another plugin will read.
-                let namespaced = namespace_key(&caller.data().plugin_name, &key);
-
-                // Store in cache
-                cache.set(&namespaced, entry, ttl_secs as u64);
+                cache.set(&cache_scope(caller.data()), &key, entry, ttl_secs as u64);
                 0 // Success
             },
         )
