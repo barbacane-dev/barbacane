@@ -43,9 +43,15 @@ Released on 2026-11-24.
 
 Released on 2026-11-30.
 
+### 1.0.0-rc.5
+
+- [x] **The second pre-release review's findings**: request validation and the compiler ([#501](https://github.com/barbacane-dev/barbacane/issues/501)), connected mode and the control plane ([#502](https://github.com/barbacane-dev/barbacane/issues/502)), observability ([#503](https://github.com/barbacane-dev/barbacane/issues/503)), the official plugins ([#504](https://github.com/barbacane-dev/barbacane/issues/504)), docs ([#505](https://github.com/barbacane-dev/barbacane/issues/505)) and tests ([#506](https://github.com/barbacane-dev/barbacane/issues/506)), and two security advisories.
+
+Released on 2026-12-02.
+
 ### 1.0.0
 
-- [ ] 1.0.0 once 1.0.0-rc.4 has run without new findings: `latest` moves to 1.0, and the [stability policy](docs/reference/stability.md) applies.
+- [ ] 1.0.0 once 1.0.0-rc.5 has run without new findings: `latest` moves to 1.0, and the [stability policy](docs/reference/stability.md) applies.
 
 ---
 
