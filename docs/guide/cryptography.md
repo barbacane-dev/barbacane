@@ -7,8 +7,8 @@ This page lists the cryptography each part of Barbacane uses, as an inventory fo
 | Area | Today | Quantum risk |
 |------|-------|--------------|
 | TLS key exchange, every connection | Hybrid ML-KEM (X25519MLKEM768) first; `--tls-policy` can require ML-KEM on the listener | Covered when both sides speak ML-KEM. A classical key exchange can be recorded now and broken later |
-| TLS certificates | Whatever certificate the operator configures | A forged signature needs a quantum computer at the time of the handshake |
-| Artifact signatures | Ed25519 | As certificates: only a signature checked after such a computer exists is at risk |
+| TLS certificates | The operator's: RSA, ECDSA, Ed25519 or ML-DSA-87 | RSA, ECDSA, Ed25519: a forged signature needs a quantum computer at the time of the handshake. ML-DSA-87 is post-quantum |
+| Artifact signatures | Ed25519, or ML-DSA-87 with an ML-DSA-87 signing key | Ed25519: as certificates, only a signature checked after such a computer exists is at risk. ML-DSA-87 is post-quantum |
 | JWT verification | RSA and ECDSA | As certificates |
 | Release signing | Sigstore keyless, ECDSA P-256 | As certificates |
 | Hashes, HMAC, AES | SHA-256, HMAC-SHA256, AES-GCM | Known quantum algorithms weaken them only modestly; CNSA 2.0 asks for AES-256 and SHA-384 or SHA-512 |
@@ -33,7 +33,7 @@ The control plane's HTTP API is served without TLS; terminate TLS in front of it
 | Use | Algorithm | Where |
 |-----|-----------|-------|
 | Artifact integrity | SHA-256 over the artifact's contents (`artifact_hash`) | Compiler, data plane |
-| Artifact signature | Ed25519 over `artifact_hash`; the data plane pins the public key (`BARBACANE_TRUSTED_PUBKEY`) | Compiler, data plane |
+| Artifact signature | Ed25519 or ML-DSA-87 (FIPS 204) over `artifact_hash`, as the signing key is; the data plane pins the public key (`BARBACANE_TRUSTED_PUBKEY`) | Compiler, data plane |
 | JWT verification | RS256, RS384, RS512 (RSA 2048 to 8192 bits), ES256, ES384 | `jwt-auth`, `oidc-auth` |
 | S3 request signing | AWS Signature Version 4 (HMAC-SHA256) | `s3` |
 | `hash` capability | SHA-256 | Plugins that declare it |

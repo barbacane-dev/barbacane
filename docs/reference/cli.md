@@ -433,16 +433,16 @@ The codes are those `serve` exits with for the same failures.
 
 ## barbacane key
 
-Manage the Ed25519 keys that sign artifacts.
+Manage the keys that sign artifacts: Ed25519 or ML-DSA-87.
 
 ```bash
-barbacane key generate --out <FILE>
+barbacane key generate --out <FILE> [--algorithm ed25519|ml-dsa-87]
 barbacane key public --key <FILE>
 ```
 
 | Command | Description |
 |---------|-------------|
-| `generate --out <FILE>` | Write a new PKCS#8 signing key to `<FILE>`, readable by its owner only, and print its public key. An existing file is not overwritten |
+| `generate --out <FILE>` | Write a new PKCS#8 signing key to `<FILE>`, readable by its owner only, and print its public key. An existing file is not overwritten. `--algorithm` is `ed25519` (default) or `ml-dsa-87`, a post-quantum signature (FIPS 204) |
 | `public --key <FILE>` | Print the public key of a signing key (PKCS#8, DER or PEM), as `BARBACANE_TRUSTED_PUBKEY` takes it |
 
 ```bash
@@ -768,7 +768,17 @@ Without `--tls-cert`, a gateway listening on an address other than loopback (the
 
 The ML-KEM groups (FIPS 203) protect the session keys against an adversary who records traffic today and breaks classical key exchange later. The hybrid groups combine ML-KEM with an elliptic curve, so a session is as strong as the stronger of the two. Current browsers, Go, OpenSSL 3.5 and rustls offer X25519MLKEM768 by default.
 
-`post-quantum` and `cnsa2` refuse a client that offers no group they accept, during the handshake. They need TLS 1.3: the gateway does not start with `--tls-min-version 1.2`. `cnsa2` sets the key exchange and the cipher suite to what CNSA 2.0 requires; a CNSA 2.0 deployment also needs a certificate that CNSA 2.0 accepts, such as ML-DSA-87, or ECDSA P-384 during the transition.
+`post-quantum` and `cnsa2` refuse a client that offers no group they accept, during the handshake. They need TLS 1.3: the gateway does not start with `--tls-min-version 1.2`. Browsers offer X25519MLKEM768, so `post-quantum` serves them; they do not offer ML-KEM-1024 by default, so `cnsa2` suits clients you control, such as OpenSSL 3.5 and later (`-groups MLKEM1024`).
+
+`cnsa2` sets the key exchange and the cipher suite to what CNSA 2.0 requires; a CNSA 2.0 deployment also needs a certificate that CNSA 2.0 accepts. The listener serves ML-DSA-87 certificates (an `ML-DSA-87` key from `openssl genpkey`, OpenSSL 3.5 and later), and ECDSA P-384 ones during the transition:
+
+```bash
+openssl genpkey -algorithm ML-DSA-87 -out server.key
+openssl req -x509 -key server.key -out server.crt -days 365 \
+  -subj /CN=api.example.com -addext subjectAltName=DNS:api.example.com
+barbacane serve --artifact api.bca \
+  --tls-cert server.crt --tls-key server.key --tls-policy cnsa2
+```
 
 To see what clients negotiate before tightening the policy, watch `barbacane_tls_handshakes_total`: its `key_exchange` label names the group of each completed handshake, and `barbacane_tls_handshake_failures_total{reason="incompatible"}` counts the clients a policy refuses. See [Observability](../guide/observability.md).
 
@@ -1167,7 +1177,7 @@ The server reads these environment variables:
 |----------|----------|-------------|
 | `DATABASE_URL` | Yes, or `--database-url` | PostgreSQL connection URL |
 | `BARBACANE_CONTROL_ADMIN_TOKEN` | Yes | Bearer token every API request carries, except the [public endpoints](#api-endpoints). The server refuses to start without it |
-| `BARBACANE_SIGNING_KEY` | No | Path to the Ed25519 key that signs every artifact the control plane compiles (see [artifact signing](configuration.md#artifact-signing-quickstart)) |
+| `BARBACANE_SIGNING_KEY` | No | Path to the Ed25519 or ML-DSA-87 key that signs every artifact the control plane compiles (see [artifact signing](configuration.md#artifact-signing-quickstart)) |
 | `BARBACANE_CONTROL_ALLOWED_ORIGINS` | No | Comma-separated allowlist of browser origins for CORS; unset means no cross-origin access |
 | `RUST_LOG` | No | Log filter (`error`, `warn`, `info`, `debug`, `trace`) |
 

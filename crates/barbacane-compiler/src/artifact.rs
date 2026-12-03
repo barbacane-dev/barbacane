@@ -167,12 +167,14 @@ pub struct Manifest {
     /// WAF configuration (from root-level x-barbacane-waf).
     #[serde(default)]
     pub waf: WafConfig,
-    /// Detached Ed25519 signature (hex) over `artifact_hash`. Present when the
-    /// artifact was signed at compile time (AR-1). Excluded from `artifact_hash`.
+    /// Detached signature (hex) over `artifact_hash`, Ed25519 or ML-DSA-87 as
+    /// the signing key is. Present when the artifact was signed at compile
+    /// time (AR-1). Excluded from `artifact_hash`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<String>,
-    /// Hex-encoded Ed25519 public key the signature was produced with
-    /// (informational; verification uses the operator's pinned trusted key).
+    /// The public key the signature was produced with, as
+    /// `BARBACANE_TRUSTED_PUBKEY` takes it (informational; verification uses
+    /// the operator's pinned trusted key).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signing_public_key: Option<String>,
     /// Whether per-plugin `capabilities.host_functions` are authoritative (read
@@ -2009,32 +2011,32 @@ pub fn verify_artifact_hash(manifest: &Manifest) -> Result<(), IntegrityError> {
     Ok(())
 }
 
-/// Verify the artifact's Ed25519 signature over `artifact_hash` against a pinned
-/// trusted public key (hex-encoded). Fails closed if the artifact is unsigned.
+/// Verify the artifact's signature over `artifact_hash` against a pinned
+/// trusted public key, as `BARBACANE_TRUSTED_PUBKEY` takes it; returns the
+/// key's algorithm. Fails closed if the artifact is unsigned.
 pub fn verify_artifact_signature(
     manifest: &Manifest,
-    trusted_public_key_hex: &str,
-) -> Result<(), IntegrityError> {
+    trusted_public_key: &str,
+) -> Result<crate::signing::SigningAlgorithm, IntegrityError> {
     let signature_hex = manifest
         .signature
         .as_ref()
         .ok_or(IntegrityError::MissingSignature)?;
     let signature = decode_hex(signature_hex)
         .map_err(|e| IntegrityError::InvalidMaterial(format!("signature hex: {e}")))?;
-    let public_key = decode_hex(trusted_public_key_hex.trim())
-        .map_err(|e| IntegrityError::InvalidMaterial(format!("trusted public key hex: {e}")))?;
-
-    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public_key)
-        .verify(manifest.artifact_hash.as_bytes(), &signature)
-        .map_err(|_| IntegrityError::BadSignature)
+    let key = crate::signing::TrustedKey::parse(trusted_public_key)
+        .map_err(|e| IntegrityError::InvalidMaterial(format!("trusted public key: {e}")))?;
+    if key.verifies(manifest.artifact_hash.as_bytes(), &signature) {
+        Ok(key.algorithm())
+    } else {
+        Err(IntegrityError::BadSignature)
+    }
 }
 
 /// Sign the manifest's `artifact_hash` with `options.signing_key`, or with the
 /// key `BARBACANE_SIGNING_KEY` names when that is unset. Without a key (an
 /// empty variable is none) the artifact is unsigned.
 fn sign_manifest(manifest: &mut Manifest, options: &CompileOptions) -> Result<(), CompileError> {
-    use ring::signature::KeyPair;
-
     let from_env = std::env::var_os("BARBACANE_SIGNING_KEY").filter(|p| !p.is_empty());
     let key_path = match (&options.signing_key, from_env) {
         (Some(path), _) => path.clone(),
@@ -2050,9 +2052,11 @@ fn sign_manifest(manifest: &mut Manifest, options: &CompileOptions) -> Result<()
     let key_pair = crate::signing::load_signing_key(&key_file).map_err(|e| {
         CompileError::Signing(format!("the signing key {}: {e}", key_path.display()))
     })?;
-    let signature = key_pair.sign(manifest.artifact_hash.as_bytes());
-    manifest.signature = Some(hex::encode(signature.as_ref()));
-    manifest.signing_public_key = Some(hex::encode(key_pair.public_key().as_ref()));
+    let signature = key_pair
+        .sign(manifest.artifact_hash.as_bytes())
+        .map_err(CompileError::Signing)?;
+    manifest.signature = Some(hex::encode(&signature));
+    manifest.signing_public_key = Some(key_pair.public_key());
     Ok(())
 }
 
@@ -7042,6 +7046,44 @@ paths:
         let _ = sign_for_test(&mut other);
         assert!(matches!(
             verify_artifact_signature(&manifest, other.signing_public_key.as_ref().unwrap()),
+            Err(IntegrityError::BadSignature)
+        ));
+    }
+
+    #[test]
+    fn ml_dsa_87_signature_roundtrip_and_rejection() {
+        use crate::signing::{generate_signing_key, load_signing_key, SigningAlgorithm};
+        let sign = |manifest: &mut Manifest, algorithm| {
+            let key = load_signing_key(&generate_signing_key(algorithm).unwrap()).unwrap();
+            let signature = key.sign(manifest.artifact_hash.as_bytes()).unwrap();
+            manifest.signature = Some(super::hex::encode(&signature));
+            manifest.signing_public_key = Some(key.public_key());
+            key.public_key()
+        };
+
+        let mut manifest = integrity_test_manifest();
+        let pubkey = sign(&mut manifest, SigningAlgorithm::MlDsa87);
+        assert!(matches!(
+            verify_artifact_signature(&manifest, &pubkey),
+            Ok(SigningAlgorithm::MlDsa87)
+        ));
+
+        let mut tampered = manifest.clone();
+        tampered.artifact_hash = "sha256:0000".to_string();
+        assert!(matches!(
+            verify_artifact_signature(&tampered, &pubkey),
+            Err(IntegrityError::BadSignature)
+        ));
+
+        // A data plane pinning a key of the other algorithm refuses the artifact.
+        let mut ed = integrity_test_manifest();
+        let ed_pubkey = sign(&mut ed, SigningAlgorithm::Ed25519);
+        assert!(matches!(
+            verify_artifact_signature(&manifest, &ed_pubkey),
+            Err(IntegrityError::BadSignature)
+        ));
+        assert!(matches!(
+            verify_artifact_signature(&ed, &pubkey),
             Err(IntegrityError::BadSignature)
         ));
     }

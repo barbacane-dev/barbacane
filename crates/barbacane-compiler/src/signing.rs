@@ -1,33 +1,162 @@
-//! Ed25519 keys that sign artifacts.
+//! Keys that sign artifacts: Ed25519, or ML-DSA-87 (FIPS 204) for a signature
+//! a quantum computer cannot forge.
 //!
-//! A signing key is a PKCS#8 document, DER or PEM, in version 1 (as
-//! `openssl genpkey -algorithm ed25519` writes it) or version 2 (as
-//! [`generate_signing_key`] writes it). A data plane pins the matching public
-//! key, hex-encoded, in `BARBACANE_TRUSTED_PUBKEY`.
+//! A signing key is a PKCS#8 document, DER or PEM. An Ed25519 key is in
+//! version 1 (as `openssl genpkey -algorithm ed25519` writes it) or version 2
+//! (as [`generate_signing_key`] writes it); an ML-DSA-87 key holds its seed,
+//! its expanded key, or both. A data plane pins the matching public key in
+//! `BARBACANE_TRUSTED_PUBKEY`: hex for Ed25519, `ml-dsa-87:` then hex for
+//! ML-DSA-87.
 
+use aws_lc_rs::signature::{PqdsaKeyPair, ML_DSA_87, ML_DSA_87_SIGNING};
 use base64::Engine as _;
 use ring::signature::{Ed25519KeyPair, KeyPair};
 
-/// Generate a signing key, as a PKCS#8 v2 DER document.
-pub fn generate_signing_key() -> Result<Vec<u8>, String> {
-    let rng = ring::rand::SystemRandom::new();
-    Ed25519KeyPair::generate_pkcs8(&rng)
-        .map(|doc| doc.as_ref().to_vec())
-        .map_err(|e| format!("generating an Ed25519 key: {e}"))
+/// The prefix of an ML-DSA-87 public key in `BARBACANE_TRUSTED_PUBKEY`.
+pub const ML_DSA_87_PREFIX: &str = "ml-dsa-87:";
+
+/// The algorithm a signing key signs with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SigningAlgorithm {
+    Ed25519,
+    MlDsa87,
 }
 
-/// The public key of the signing key in `key_file`, hex-encoded, as
+impl SigningAlgorithm {
+    /// The algorithm's name, as logs and errors give it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ed25519 => "Ed25519",
+            Self::MlDsa87 => "ML-DSA-87",
+        }
+    }
+}
+
+/// A key that signs artifacts.
+pub enum SigningKey {
+    Ed25519(Ed25519KeyPair),
+    MlDsa87(PqdsaKeyPair),
+}
+
+impl SigningKey {
+    /// The algorithm the key signs with.
+    pub fn algorithm(&self) -> SigningAlgorithm {
+        match self {
+            Self::Ed25519(_) => SigningAlgorithm::Ed25519,
+            Self::MlDsa87(_) => SigningAlgorithm::MlDsa87,
+        }
+    }
+
+    /// The signature of `message`.
+    pub fn sign(&self, message: &[u8]) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Ed25519(key) => Ok(key.sign(message).as_ref().to_vec()),
+            Self::MlDsa87(key) => {
+                let mut signature = vec![0; ML_DSA_87_SIGNING.signature_len()];
+                let len = key
+                    .sign(message, &mut signature)
+                    .map_err(|_| "signing with the ML-DSA-87 key failed".to_string())?;
+                signature.truncate(len);
+                Ok(signature)
+            }
+        }
+    }
+
+    /// The public key, as `BARBACANE_TRUSTED_PUBKEY` takes it.
+    pub fn public_key(&self) -> String {
+        match self {
+            Self::Ed25519(key) => hex::encode(key.public_key().as_ref()),
+            Self::MlDsa87(key) => {
+                use aws_lc_rs::signature::KeyPair as _;
+                format!(
+                    "{ML_DSA_87_PREFIX}{}",
+                    hex::encode(key.public_key().as_ref())
+                )
+            }
+        }
+    }
+}
+
+/// Generate a signing key, as a PKCS#8 DER document: version 2 for Ed25519,
+/// version 1 holding the seed for ML-DSA-87.
+pub fn generate_signing_key(algorithm: SigningAlgorithm) -> Result<Vec<u8>, String> {
+    match algorithm {
+        SigningAlgorithm::Ed25519 => {
+            let rng = ring::rand::SystemRandom::new();
+            Ed25519KeyPair::generate_pkcs8(&rng)
+                .map(|doc| doc.as_ref().to_vec())
+                .map_err(|e| format!("generating an Ed25519 key: {e}"))
+        }
+        SigningAlgorithm::MlDsa87 => PqdsaKeyPair::generate(&ML_DSA_87_SIGNING)
+            .and_then(|key| key.to_pkcs8v1())
+            .map(|doc| doc.as_ref().to_vec())
+            .map_err(|_| "generating an ML-DSA-87 key failed".to_string()),
+    }
+}
+
+/// The public key of the signing key in `key_file`, as
 /// `BARBACANE_TRUSTED_PUBKEY` takes it.
 pub fn signing_public_key(key_file: &[u8]) -> Result<String, String> {
-    let key = load_signing_key(key_file)?;
-    Ok(hex::encode(key.public_key().as_ref()))
+    Ok(load_signing_key(key_file)?.public_key())
 }
 
 /// Read a signing key from the bytes of a PKCS#8 file, DER or PEM.
-pub fn load_signing_key(key_file: &[u8]) -> Result<Ed25519KeyPair, String> {
+pub fn load_signing_key(key_file: &[u8]) -> Result<SigningKey, String> {
     let der = pkcs8_der(key_file)?;
-    Ed25519KeyPair::from_pkcs8_maybe_unchecked(&der)
-        .map_err(|e| format!("not a PKCS#8 Ed25519 private key: {e}"))
+    if let Ok(key) = Ed25519KeyPair::from_pkcs8_maybe_unchecked(&der) {
+        return Ok(SigningKey::Ed25519(key));
+    }
+    PqdsaKeyPair::from_pkcs8(&ML_DSA_87_SIGNING, &der)
+        .map(SigningKey::MlDsa87)
+        .map_err(|_| "not a PKCS#8 Ed25519 or ML-DSA-87 private key".to_string())
+}
+
+/// A public key as `BARBACANE_TRUSTED_PUBKEY` names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustedKey {
+    algorithm: SigningAlgorithm,
+    bytes: Vec<u8>,
+}
+
+impl TrustedKey {
+    /// Parse a public key: 64 hex characters for Ed25519, `ml-dsa-87:` and
+    /// 5184 hex characters for ML-DSA-87.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let text = text.trim();
+        let (algorithm, digits, len) = match text.strip_prefix(ML_DSA_87_PREFIX) {
+            Some(digits) => (SigningAlgorithm::MlDsa87, digits, 2592),
+            None => (SigningAlgorithm::Ed25519, text, 32),
+        };
+        match hex::decode(digits) {
+            Ok(bytes) if bytes.len() == len => Ok(Self { algorithm, bytes }),
+            _ => Err(format!(
+                "not an Ed25519 public key (64 hex characters) or an ML-DSA-87 one \
+                 (`{ML_DSA_87_PREFIX}` and 5184 hex characters), as `barbacane key public` \
+                 prints them"
+            )),
+        }
+    }
+
+    /// The algorithm the key verifies.
+    pub fn algorithm(&self) -> SigningAlgorithm {
+        self.algorithm
+    }
+
+    /// Whether `signature` is this key's signature of `message`.
+    pub fn verifies(&self, message: &[u8], signature: &[u8]) -> bool {
+        match self.algorithm {
+            SigningAlgorithm::Ed25519 => {
+                ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &self.bytes)
+                    .verify(message, signature)
+                    .is_ok()
+            }
+            SigningAlgorithm::MlDsa87 => {
+                aws_lc_rs::signature::UnparsedPublicKey::new(&ML_DSA_87, &self.bytes)
+                    .verify(message, signature)
+                    .is_ok()
+            }
+        }
+    }
 }
 
 /// The DER bytes of a PKCS#8 file: the file itself, or the body of a PEM
@@ -63,13 +192,64 @@ mod tests {
 
     #[test]
     fn a_generated_key_loads_and_has_a_32_byte_public_key() {
-        let key = generate_signing_key().unwrap();
+        let key = generate_signing_key(SigningAlgorithm::Ed25519).unwrap();
         let public = signing_public_key(&key).unwrap();
         assert_eq!(public.len(), 64);
         assert_ne!(
             public,
-            signing_public_key(&generate_signing_key().unwrap()).unwrap()
+            signing_public_key(&generate_signing_key(SigningAlgorithm::Ed25519).unwrap()).unwrap()
         );
+    }
+
+    #[test]
+    fn an_ml_dsa_87_key_signs_what_its_public_key_verifies() {
+        let file = generate_signing_key(SigningAlgorithm::MlDsa87).unwrap();
+        let key = load_signing_key(&file).unwrap();
+        assert_eq!(key.algorithm(), SigningAlgorithm::MlDsa87);
+        let public = key.public_key();
+        assert!(public.starts_with(ML_DSA_87_PREFIX), "{public}");
+        assert_eq!(public.len(), ML_DSA_87_PREFIX.len() + 2 * 2592);
+
+        let trusted = TrustedKey::parse(&public).unwrap();
+        let signature = key.sign(b"artifact hash").unwrap();
+        assert_eq!(signature.len(), 4627);
+        assert!(trusted.verifies(b"artifact hash", &signature));
+        assert!(!trusted.verifies(b"another hash", &signature));
+
+        let other = load_signing_key(&generate_signing_key(SigningAlgorithm::MlDsa87).unwrap())
+            .unwrap()
+            .sign(b"artifact hash")
+            .unwrap();
+        assert!(!trusted.verifies(b"artifact hash", &other));
+    }
+
+    #[test]
+    fn a_key_of_one_algorithm_does_not_verify_the_other() {
+        let ed =
+            load_signing_key(&generate_signing_key(SigningAlgorithm::Ed25519).unwrap()).unwrap();
+        let ml =
+            load_signing_key(&generate_signing_key(SigningAlgorithm::MlDsa87).unwrap()).unwrap();
+        let ed_trusted = TrustedKey::parse(&ed.public_key()).unwrap();
+        let ml_trusted = TrustedKey::parse(&ml.public_key()).unwrap();
+        assert!(!ed_trusted.verifies(b"m", &ml.sign(b"m").unwrap()));
+        assert!(!ml_trusted.verifies(b"m", &ed.sign(b"m").unwrap()));
+    }
+
+    #[test]
+    fn a_trusted_key_is_parsed_by_its_prefix_and_length() {
+        assert_eq!(
+            TrustedKey::parse(RFC8410_PUBLIC).unwrap().algorithm(),
+            SigningAlgorithm::Ed25519
+        );
+        for bad in [
+            "",
+            "abc",
+            &RFC8410_PUBLIC[2..],
+            &format!("{ML_DSA_87_PREFIX}{RFC8410_PUBLIC}"),
+            &format!("ml-dsa-65:{}", "00".repeat(1952)),
+        ] {
+            assert!(TrustedKey::parse(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

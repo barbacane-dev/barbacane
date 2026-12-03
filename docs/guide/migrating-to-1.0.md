@@ -15,7 +15,7 @@ Do the steps in this order: compile artifacts with the new compiler, then upgrad
 
 ### Artifacts must be signed, and the data plane must know the key
 
-`barbacane serve` refuses to start unless `BARBACANE_TRUSTED_PUBKEY` names the Ed25519 public key your artifacts are signed with, and then loads only artifacts carrying that signature, at startup and on every hot reload.
+`barbacane serve` refuses to start unless `BARBACANE_TRUSTED_PUBKEY` names the public key your artifacts are signed with (Ed25519, or ML-DSA-87 for a post-quantum signature), and then loads only artifacts carrying that signature, at startup and on every hot reload.
 
 ```bash
 barbacane key generate --out signing.pk8          # once; keep it out of the repository

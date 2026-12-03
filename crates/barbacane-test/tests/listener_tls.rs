@@ -84,6 +84,18 @@ fn server_cert() -> ServerCert {
     }
 }
 
+/// A self-signed ML-DSA-87 certificate for `localhost` and its key, valid
+/// until 2126, from `tests/fixtures/tls` (made with OpenSSL 3.5 or later; the
+/// key serves these tests only).
+fn ml_dsa_87_cert() -> ServerCert {
+    use rustls::pki_types::pem::PemObject;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/tls");
+    let cert = std::fs::read_to_string(dir.join("ml-dsa-87-localhost.crt")).expect("cert");
+    let key = std::fs::read_to_string(dir.join("ml-dsa-87-localhost.key")).expect("key");
+    let der = CertificateDer::from_pem_slice(cert.as_bytes()).expect("a PEM certificate");
+    ServerCert { cert, key, der }
+}
+
 /// A CA and the client certificates it signs.
 struct Ca {
     params: CertificateParams,
@@ -736,6 +748,23 @@ fn the_cnsa2_policy_accepts_only_ml_kem_1024_and_aes_256() {
     aes128.cipher_suites = vec![cipher_suite::TLS13_AES_128_GCM_SHA256];
     let refused = handshake_with(port, &cert.der, &tls13, aes128);
     assert!(refused.is_err(), "AES-128: {refused:?}");
+    gateway.kill_and_reap();
+}
+
+#[test]
+fn the_cnsa2_policy_serves_an_ml_dsa_87_certificate() {
+    use rustls::crypto::aws_lc_rs::kx_group;
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let artifact = artifact(dir.path());
+    let files = Files::new(dir.path());
+    let cert = ml_dsa_87_cert();
+    files.serve(&cert);
+
+    let (mut gateway, port) = spawn(&artifact, &files, &["--tls-policy", "cnsa2"]);
+    assert_eq!(
+        key_exchange(port, &cert.der, &[kx_group::MLKEM1024]),
+        Ok("MLKEM1024".to_string())
+    );
     gateway.kill_and_reap();
 }
 

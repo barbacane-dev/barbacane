@@ -13,8 +13,8 @@ without it.
 | `DATABASE_URL` | Control plane | _unset_ | **Required by `barbacane-control serve` and `seed-plugins`**, unless `--database-url` is passed. The PostgreSQL connection URL, with libpq's TLS parameters (`sslmode`, `sslrootcert`, `sslcert`, `sslkey`): see [PostgreSQL over TLS](../guide/control-plane.md#postgresql-over-tls). Use `sslmode=verify-full` in production. |
 | `BARBACANE_CONTROL_ADMIN_TOKEN_PREVIOUS` | Control plane | _unset_ | The token being replaced, accepted alongside the current one while clients move to it. At least 32 bytes. Unset it once the rotation is done. |
 | `BARBACANE_CONTROL_ALLOWED_ORIGINS` | Control plane | _unset (no cross-origin)_ | Comma-separated CORS allowlist of browser origins permitted to call the API, e.g. `https://ui.example.com`. |
-| `BARBACANE_TRUSTED_PUBKEY` | Data plane | _unset_ | **Required by `barbacane serve`**, unless `--dev` or `--allow-unsigned` is passed. The hex-encoded Ed25519 public key (64 characters, as `barbacane key public` prints it) whose private key signs your artifacts. Every artifact the gateway loads, hot reloads included, must carry a valid signature by it; an unsigned or differently signed artifact is refused, whatever the flags. Without a pinned key, `--dev` and `--allow-unsigned` load artifacts unsigned, and each load logs a warning; content hashes are checked either way. |
-| `BARBACANE_SIGNING_KEY` | Compiler, control plane | _unset_ | Path to a PKCS#8 Ed25519 private key, DER or PEM, from `barbacane key generate` or `openssl genpkey -algorithm ed25519`. When set, `barbacane compile` and the control plane's compilations sign the artifact's content hash. When unset or empty, artifacts are built unsigned. |
+| `BARBACANE_TRUSTED_PUBKEY` | Data plane | _unset_ | **Required by `barbacane serve`**, unless `--dev` or `--allow-unsigned` is passed. The public key whose private key signs your artifacts, as `barbacane key public` prints it: 64 hex characters for Ed25519, `ml-dsa-87:` and 5184 hex characters for ML-DSA-87. Every artifact the gateway loads, hot reloads included, must carry a valid signature by it; an unsigned or differently signed artifact is refused, whatever the flags. Without a pinned key, `--dev` and `--allow-unsigned` load artifacts unsigned, and each load logs a warning; content hashes are checked either way. |
+| `BARBACANE_SIGNING_KEY` | Compiler, control plane | _unset_ | Path to a PKCS#8 Ed25519 or ML-DSA-87 private key, DER or PEM, from `barbacane key generate` or `openssl genpkey -algorithm ed25519` (or `ML-DSA-87`, OpenSSL 3.5 and later). When set, `barbacane compile` and the control plane's compilations sign the artifact's content hash. When unset or empty, artifacts are built unsigned. |
 | `BARBACANE_SECRETS_DIR` | Data plane | _unset_ | Base directory that `file://` secret references are confined to. **Required to use `file://` secrets** — references are rejected when it is unset, and any path resolving outside this directory (after symlink/`..` resolution) is rejected. |
 | `BARBACANE_ALLOW_INTERNAL_EGRESS` | Data plane | `false` | Set to `1`/`true` to disable the plugin SSRF guard and allow plugin egress (HTTP calls, Kafka/NATS broker connections, LDAP directory connections **and** WebSocket upstreams) to internal/loopback/link-local/cloud-metadata addresses. Guarded clients connect to the address vetted by the guard rather than resolving again (DNS-rebinding safe), except a NATS `tls://` broker, which keeps its hostname so the TLS handshake carries SNI. Kafka connections, to the brokers a cluster advertises as well, go through a SOCKS5 relay the gateway runs on a loopback port, which resolves and checks each one. Leave off unless you have legitimate internal upstreams or brokers. |
 | `BARBACANE_MAX_UPSTREAM_RESPONSE_BYTES` | Data plane | `16777216` (16 MiB) | Maximum size of an upstream response body that the buffered plugin HTTP-call path will read into host memory. Bodies larger than this are rejected, bounding host memory against a hostile or compromised upstream. Streaming dispatchers are unaffected. |
@@ -148,6 +148,14 @@ pins one key at a time, so restart it with the new key and the newly signed
 artifact together. In connected mode, deploy the newly signed artifact first:
 a data plane restarted with the new key finds that the `current.bca` it kept
 no longer loads, and starts from the project's deployment instead.
+
+For a signature a quantum computer cannot forge, generate an ML-DSA-87 key
+(FIPS 204) instead: `barbacane key generate --algorithm ml-dsa-87 --out
+signing.pk8`. Nothing else changes: the compiler signs with whichever key
+`BARBACANE_SIGNING_KEY` holds, and the data plane verifies with the algorithm
+of the key it pins. The public key is longer (`ml-dsa-87:` and 5184 hex
+characters), and the signature and the public key add about 14 KB to the manifest. Moving from
+Ed25519 to ML-DSA-87 is a key rotation, as above.
 
 When a data plane refuses an artifact, the error says which case it is: no key
 pinned (`no trusted signing key`), an unsigned artifact (`the artifact is

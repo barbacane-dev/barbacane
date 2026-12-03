@@ -531,7 +531,7 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 #[allow(clippy::large_enum_variant)]
 enum Commands {
-    /// Manage the Ed25519 keys that sign artifacts.
+    /// Manage the keys that sign artifacts: Ed25519 or ML-DSA-87.
     Key {
         #[command(subcommand)]
         action: KeyAction,
@@ -972,13 +972,14 @@ impl Gateway {
         check_artifact_version(archive.manifest().barbacane_artifact_version)?;
 
         // AR-1: authenticate the artifact before using any of it. With a pinned
-        // key the Ed25519 signature is required; `artifact_hash` and every
+        // key the signature is required; `artifact_hash` and every
         // archive member are always checked against the manifest.
         match trust {
             ArtifactTrust::Pinned(pubkey) => {
-                barbacane_compiler::verify_artifact_signature(archive.manifest(), pubkey)
-                    .map_err(|e| format!("artifact signature check failed: {e}"))?;
-                tracing::info!("artifact Ed25519 signature verified");
+                let algorithm =
+                    barbacane_compiler::verify_artifact_signature(archive.manifest(), pubkey)
+                        .map_err(|e| format!("artifact signature check failed: {e}"))?;
+                tracing::info!(algorithm = algorithm.name(), "artifact signature verified");
             }
             ArtifactTrust::Unsigned => {
                 tracing::warn!(
@@ -6055,8 +6056,11 @@ fn run_check(artifact: &str, allow_unsigned: bool) -> ExitCode {
         manifest.barbacane_artifact_version,
         manifest.compiler_version,
         match trust {
-            ArtifactTrust::Pinned(_) => "verified",
-            ArtifactTrust::Unsigned => "not checked",
+            ArtifactTrust::Pinned(key) => barbacane_compiler::signing::TrustedKey::parse(&key)
+                .map_or("verified".to_string(), |key| {
+                    format!("verified ({})", key.algorithm().name())
+                }),
+            ArtifactTrust::Unsigned => "not checked".to_string(),
         },
         manifest.routes_count,
         manifest.plugins.len(),
@@ -6407,6 +6411,10 @@ enum KeyAction {
         /// Where to write the private key. An existing file is not overwritten.
         #[arg(long)]
         out: std::path::PathBuf,
+        /// The signature algorithm: ed25519, or ml-dsa-87 (FIPS 204) for
+        /// signatures a quantum computer cannot forge.
+        #[arg(long, value_enum, default_value = "ed25519")]
+        algorithm: KeyAlgorithm,
     },
     /// Print the public key of a signing key, as BARBACANE_TRUSTED_PUBKEY takes it.
     Public {
@@ -6414,6 +6422,14 @@ enum KeyAction {
         #[arg(long)]
         key: std::path::PathBuf,
     },
+}
+
+/// `barbacane key generate --algorithm`.
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum KeyAlgorithm {
+    Ed25519,
+    #[value(name = "ml-dsa-87")]
+    MlDsa87,
 }
 
 /// `--otlp-protocol`: the values `OTEL_EXPORTER_OTLP_PROTOCOL` takes, and
@@ -6436,12 +6452,17 @@ fn parse_sampling_rate(value: &str) -> Result<f64, String> {
 
 fn run_key(action: KeyAction) -> ExitCode {
     match action {
-        KeyAction::Generate { out } => {
-            let result = barbacane_compiler::signing::generate_signing_key().and_then(|key| {
-                write_private_key(&out, &key)
-                    .map_err(|e| format!("writing {}: {e}", out.display()))?;
-                barbacane_compiler::signing::signing_public_key(&key)
-            });
+        KeyAction::Generate { out, algorithm } => {
+            let algorithm = match algorithm {
+                KeyAlgorithm::Ed25519 => barbacane_compiler::signing::SigningAlgorithm::Ed25519,
+                KeyAlgorithm::MlDsa87 => barbacane_compiler::signing::SigningAlgorithm::MlDsa87,
+            };
+            let result =
+                barbacane_compiler::signing::generate_signing_key(algorithm).and_then(|key| {
+                    write_private_key(&out, &key)
+                        .map_err(|e| format!("writing {}: {e}", out.display()))?;
+                    barbacane_compiler::signing::signing_public_key(&key)
+                });
             match result {
                 Ok(public) => {
                     eprintln!(
@@ -6489,7 +6510,8 @@ fn write_private_key(path: &Path, key: &[u8]) -> std::io::Result<()> {
 /// Whose signature an artifact must carry to be loaded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ArtifactTrust {
-    /// Signed by the key whose hex Ed25519 public key this is.
+    /// Signed by the key whose public key this is, as BARBACANE_TRUSTED_PUBKEY
+    /// takes it.
     Pinned(String),
     /// Loaded unsigned: `--dev` or `--allow-unsigned`, with no key pinned.
     Unsigned,
@@ -6504,13 +6526,9 @@ fn artifact_trust(
     allow_unsigned: bool,
 ) -> Result<ArtifactTrust, String> {
     match pinned.map(str::trim).filter(|key| !key.is_empty()) {
-        Some(key) => match hex::decode(key) {
-            Ok(bytes) if bytes.len() == 32 => Ok(ArtifactTrust::Pinned(key.to_string())),
-            _ => Err(
-                "BARBACANE_TRUSTED_PUBKEY is not an Ed25519 public key (64 hex characters, \
-                 as `barbacane key public` prints it)"
-                    .to_string(),
-            ),
+        Some(key) => match barbacane_compiler::signing::TrustedKey::parse(key) {
+            Ok(_) => Ok(ArtifactTrust::Pinned(key.to_string())),
+            Err(e) => Err(format!("BARBACANE_TRUSTED_PUBKEY is {e}")),
         },
         None if dev || allow_unsigned => Ok(ArtifactTrust::Unsigned),
         None => Err(
