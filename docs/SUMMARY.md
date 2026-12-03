@@ -21,6 +21,7 @@
 - [Observability](guide/observability.md)
 - [Control plane (REST API)](guide/control-plane.md)
 - [Linting with Vacuum](guide/vacuum.md)
+- [Cryptography](guide/cryptography.md)
 - [FIPS 140-3 Compliance](guide/fips.md)
 
 # Reference

@@ -32,8 +32,8 @@ If neither flag is provided, the data plane listens on plain HTTP. This is accep
 | Setting | Value |
 |---------|-------|
 | Implementation | `rustls` (no OpenSSL) |
-| Minimum version | TLS 1.2 |
-| Preferred version | TLS 1.3 |
+| Minimum version | TLS 1.3 (`--tls-min-version 1.2` admits TLS 1.2) |
+| Key exchange | Per `--tls-policy`: X25519MLKEM768 first, then X25519, P-256, P-384 (`prefer-post-quantum`, default); ML-KEM groups only (`post-quantum`); ML-KEM-1024 only (`cnsa2`) |
 | TLS 1.3 cipher suites | `TLS_AES_256_GCM_SHA384`, `TLS_AES_128_GCM_SHA256`, `TLS_CHACHA20_POLY1305_SHA256` |
 | TLS 1.2 cipher suites | `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384`, `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384`, `TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256`, `TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256` |
 | ALPN | `h2`, `http/1.1` |
@@ -44,7 +44,7 @@ No legacy cipher suites (CBC, RC4, 3DES). No RSA key exchange (forward secrecy r
 
 ### 2.3 Certificate reload
 
-The data plane does not hot-reload certificates. Certificate rotation requires a restart. In containerized environments, this is handled by rolling restarts.
+The data plane reloads the certificate, key and client CA files when they change (checked every `--tls-reload-interval` seconds) and on `SIGHUP`. New handshakes use the new files; established connections keep theirs.
 
 ---
 

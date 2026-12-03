@@ -1,6 +1,6 @@
 //! The listener's TLS: client certificates (`--tls-client-ca`), the minimum
-//! version (`--tls-min-version`), and reloading the certificate, key and
-//! client CA while serving.
+//! version (`--tls-min-version`), the key exchange policy (`--tls-policy`),
+//! and reloading the certificate, key and client CA while serving.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -423,6 +423,36 @@ fn the_client_ca_is_reloaded_too() {
     process.kill_and_reap();
 }
 
+/// `serve` with `args`, expected to exit at startup; returns its exit code and
+/// log. A gateway that starts anyway serves until killed: bounded, so that is
+/// a failure rather than a hang.
+fn run_to_exit(artifact: &Path, args: &[&str]) -> (Option<i32>, String) {
+    let mut cmd = Command::new(binary());
+    cmd.arg("serve")
+        .arg("--artifact")
+        .arg(artifact)
+        .args([
+            "--listen",
+            LISTEN_ANY_PORT,
+            "--admin-bind",
+            "off",
+            "--allow-unsigned",
+        ])
+        .args(args)
+        .env_remove("BARBACANE_TRUSTED_PUBKEY");
+    let mut process = LoggedChild::spawn(&mut cmd).expect("spawn the gateway");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !process.has_exited() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let exited = process.has_exited();
+    process.kill_and_reap();
+    let log = process.log().text();
+    assert!(exited, "{args:?}: the gateway started:\n{log}");
+    let (mut child, _) = process.into_parts();
+    (child.wait().expect("wait").code(), log)
+}
+
 #[test]
 fn a_client_ca_needs_tls_and_certificates() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -431,34 +461,7 @@ fn a_client_ca_needs_tls_and_certificates() {
     files.serve(&server_cert());
     std::fs::write(&files.ca, "").expect("write ca");
 
-    // A gateway that starts anyway serves until killed: bounded, so that is a
-    // failure rather than a hang.
-    let run = |args: &[&str]| -> (Option<i32>, String) {
-        let mut cmd = Command::new(binary());
-        cmd.arg("serve")
-            .arg("--artifact")
-            .arg(&artifact)
-            .args([
-                "--listen",
-                LISTEN_ANY_PORT,
-                "--admin-bind",
-                "off",
-                "--allow-unsigned",
-            ])
-            .args(args)
-            .env_remove("BARBACANE_TRUSTED_PUBKEY");
-        let mut process = LoggedChild::spawn(&mut cmd).expect("spawn the gateway");
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while !process.has_exited() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let exited = process.has_exited();
-        process.kill_and_reap();
-        let log = process.log().text();
-        assert!(exited, "{args:?}: the gateway started:\n{log}");
-        let (mut child, _) = process.into_parts();
-        (child.wait().expect("wait").code(), log)
-    };
+    let run = |args: &[&str]| run_to_exit(&artifact, args);
     let ca = files.ca.to_string_lossy().into_owned();
     let (code, stderr) = run(&["--tls-client-ca", &ca]);
     assert_eq!(code, Some(1), "{stderr}");
@@ -490,10 +493,34 @@ fn handshake(
     root: &CertificateDer<'static>,
     versions: &[&'static rustls::SupportedProtocolVersion],
 ) -> Result<rustls::ProtocolVersion, String> {
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    handshake_with(port, root, versions, provider).map(|(version, _)| version)
+}
+
+/// The TLS version and key exchange group a TLS 1.3 handshake with the
+/// listener on `port` settles on, the client offering only `groups`.
+fn key_exchange(
+    port: u16,
+    root: &CertificateDer<'static>,
+    groups: &[&'static dyn rustls::crypto::SupportedKxGroup],
+) -> Result<String, String> {
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider.kx_groups = groups.to_vec();
+    handshake_with(port, root, &[&rustls::version::TLS13], provider).map(|(_, group)| group)
+}
+
+/// The TLS version and key exchange group a handshake with the listener on
+/// `port` settles on, the client offering only `versions` and what `provider`
+/// holds, and trusting `root`.
+fn handshake_with(
+    port: u16,
+    root: &CertificateDer<'static>,
+    versions: &[&'static rustls::SupportedProtocolVersion],
+    provider: rustls::crypto::CryptoProvider,
+) -> Result<(rustls::ProtocolVersion, String), String> {
     let mut store = rustls::RootCertStore::empty();
     store.add(root.clone()).map_err(|e| e.to_string())?;
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let config = rustls::ClientConfig::builder_with_provider(provider)
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(versions)
         .map_err(|e| e.to_string())?
         .with_root_certificates(store)
@@ -511,12 +538,18 @@ fn handshake(
     while conn.is_handshaking() {
         conn.complete_io(&mut socket).map_err(|e| e.to_string())?;
     }
-    conn.protocol_version()
-        .ok_or_else(|| "no version".to_string())
+    let version = conn
+        .protocol_version()
+        .ok_or_else(|| "no version".to_string())?;
+    let group = conn
+        .negotiated_key_exchange_group()
+        .map(|group| format!("{:?}", group.name()))
+        .ok_or_else(|| "no key exchange".to_string())?;
+    Ok((version, group))
 }
 
 #[test]
-fn tls_min_version_1_3_refuses_a_tls_1_2_client() {
+fn tls_1_2_is_refused_unless_tls_min_version_admits_it() {
     let dir = tempfile::TempDir::new().expect("temp dir");
     let artifact = artifact(dir.path());
     let files = Files::new(dir.path());
@@ -525,20 +558,212 @@ fn tls_min_version_1_3_refuses_a_tls_1_2_client() {
     let tls12 = [&rustls::version::TLS12];
     let tls13 = [&rustls::version::TLS13];
 
-    let (mut strict, port) = spawn(&artifact, &files, &["--tls-min-version", "1.3"]);
+    let (mut default, port) = spawn(&artifact, &files, &[]);
     assert_eq!(
         handshake(port, &cert.der, &tls13),
         Ok(rustls::ProtocolVersion::TLSv1_3)
     );
     let refused = handshake(port, &cert.der, &tls12);
-    assert!(refused.is_err(), "{refused:?}");
-    strict.kill_and_reap();
-
-    let (mut default, port) = spawn(&artifact, &files, &[]);
-    assert_eq!(
-        handshake(port, &cert.der, &tls12),
-        Ok(rustls::ProtocolVersion::TLSv1_2),
-        "TLS 1.2 is served by default"
+    assert!(
+        refused.is_err(),
+        "TLS 1.2 is refused by default: {refused:?}"
     );
     default.kill_and_reap();
+
+    let (mut lenient, port) = spawn(&artifact, &files, &["--tls-min-version", "1.2"]);
+    assert_eq!(
+        handshake(port, &cert.der, &tls12),
+        Ok(rustls::ProtocolVersion::TLSv1_2)
+    );
+    lenient.kill_and_reap();
+}
+
+/// `spawn`, with the admin API on a port of its own; returns the process, its
+/// port and the admin port.
+fn spawn_with_admin(artifact: &Path, files: &Files, args: &[&str]) -> (LoggedChild, u16, u16) {
+    let mut cmd = Command::new(binary());
+    cmd.arg("serve")
+        .arg("--artifact")
+        .arg(artifact)
+        .args([
+            "--listen",
+            LISTEN_ANY_PORT,
+            "--admin-bind",
+            LISTEN_ANY_PORT,
+            "--allow-unsigned",
+        ])
+        .arg("--tls-cert")
+        .arg(&files.cert)
+        .arg("--tls-key")
+        .arg(&files.key)
+        .args(args)
+        .env_remove("BARBACANE_TRUSTED_PUBKEY");
+    let mut process = LoggedChild::spawn(&mut cmd).expect("spawn the gateway");
+    let port = process
+        .announced_port("barbacane: listening on", STARTUP_TIMEOUT)
+        .unwrap_or_else(|| panic!("the gateway did not start:\n{}", process.log().text()));
+    let admin = process
+        .announced_port("barbacane: admin API on", STARTUP_TIMEOUT)
+        .unwrap_or_else(|| panic!("no admin API:\n{}", process.log().text()));
+    (process, port, admin)
+}
+
+/// The sorted lines of `/metrics` that start with `name`, once they are
+/// `expected` or after 10 seconds. A handshake is counted just after the
+/// client's side of it completes.
+fn settled_metric_lines(admin: u16, name: &str, expected: &[&str]) -> Vec<String> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let mut lines = metric_lines(admin, name);
+        lines.sort();
+        if lines == expected || Instant::now() >= deadline {
+            return lines;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The lines of the admin API's `/metrics` on `admin` that start with `name`.
+fn metric_lines(admin: u16, name: &str) -> Vec<String> {
+    let mut socket = std::net::TcpStream::connect(("127.0.0.1", admin)).expect("connect admin");
+    socket
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("timeout");
+    socket
+        .write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .expect("send");
+    let mut response = String::new();
+    socket.read_to_string(&mut response).expect("read");
+    response
+        .lines()
+        .filter(|line| line.starts_with(name))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn the_default_policy_prefers_hybrid_post_quantum_key_exchange() {
+    use rustls::crypto::aws_lc_rs::kx_group;
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let artifact = artifact(dir.path());
+    let files = Files::new(dir.path());
+    let cert = server_cert();
+    files.serve(&cert);
+
+    let (mut gateway, port, admin) = spawn_with_admin(&artifact, &files, &[]);
+    let client_default = handshake_with(
+        port,
+        &cert.der,
+        &[&rustls::version::TLS13],
+        rustls::crypto::aws_lc_rs::default_provider(),
+    );
+    assert_eq!(
+        client_default,
+        Ok((
+            rustls::ProtocolVersion::TLSv1_3,
+            "X25519MLKEM768".to_string()
+        ))
+    );
+    assert_eq!(
+        key_exchange(port, &cert.der, &[kx_group::X25519]),
+        Ok("X25519".to_string()),
+        "a client without ML-KEM still connects"
+    );
+    let expected = [
+        r#"barbacane_tls_handshakes_total{version="1.3",key_exchange="X25519"} 1"#,
+        r#"barbacane_tls_handshakes_total{version="1.3",key_exchange="X25519MLKEM768"} 1"#,
+    ];
+    assert_eq!(
+        settled_metric_lines(admin, "barbacane_tls_handshake", &expected),
+        expected
+    );
+    gateway.kill_and_reap();
+}
+
+#[test]
+fn the_post_quantum_policy_refuses_classical_key_exchange() {
+    use rustls::crypto::aws_lc_rs::kx_group;
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let artifact = artifact(dir.path());
+    let files = Files::new(dir.path());
+    let cert = server_cert();
+    files.serve(&cert);
+
+    let (mut gateway, port, admin) =
+        spawn_with_admin(&artifact, &files, &["--tls-policy", "post-quantum"]);
+    for group in [
+        kx_group::X25519MLKEM768,
+        kx_group::SECP256R1MLKEM768,
+        kx_group::MLKEM1024,
+    ] {
+        assert_eq!(
+            key_exchange(port, &cert.der, &[group]),
+            Ok(format!("{:?}", group.name()))
+        );
+    }
+    for classical in [kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1] {
+        let refused = key_exchange(port, &cert.der, &[classical]);
+        assert!(refused.is_err(), "{:?}: {refused:?}", classical.name());
+    }
+    let expected = [r#"barbacane_tls_handshake_failures_total{reason="incompatible"} 3"#];
+    assert_eq!(
+        settled_metric_lines(admin, "barbacane_tls_handshake_failures_total", &expected),
+        expected
+    );
+    gateway.kill_and_reap();
+}
+
+#[test]
+fn the_cnsa2_policy_accepts_only_ml_kem_1024_and_aes_256() {
+    use rustls::crypto::aws_lc_rs::{cipher_suite, kx_group};
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let artifact = artifact(dir.path());
+    let files = Files::new(dir.path());
+    let cert = server_cert();
+    files.serve(&cert);
+    let tls13 = [&rustls::version::TLS13];
+
+    let (mut gateway, port) = spawn(&artifact, &files, &["--tls-policy", "cnsa2"]);
+    assert_eq!(
+        key_exchange(port, &cert.der, &[kx_group::MLKEM1024]),
+        Ok("MLKEM1024".to_string())
+    );
+    let hybrid = key_exchange(port, &cert.der, &[kx_group::X25519MLKEM768]);
+    assert!(hybrid.is_err(), "{hybrid:?}");
+
+    let mut aes128 = rustls::crypto::aws_lc_rs::default_provider();
+    aes128.kx_groups = vec![kx_group::MLKEM1024];
+    aes128.cipher_suites = vec![cipher_suite::TLS13_AES_128_GCM_SHA256];
+    let refused = handshake_with(port, &cert.der, &tls13, aes128);
+    assert!(refused.is_err(), "AES-128: {refused:?}");
+    gateway.kill_and_reap();
+}
+
+#[test]
+fn a_post_quantum_policy_does_not_start_with_tls_1_2() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let artifact = artifact(dir.path());
+    let files = Files::new(dir.path());
+    files.serve(&server_cert());
+    let (cert, key) = (
+        files.cert.to_string_lossy().into_owned(),
+        files.key.to_string_lossy().into_owned(),
+    );
+    for policy in ["post-quantum", "cnsa2"] {
+        let (code, log) = run_to_exit(
+            &artifact,
+            &[
+                "--tls-cert",
+                &cert,
+                "--tls-key",
+                &key,
+                "--tls-policy",
+                policy,
+                "--tls-min-version",
+                "1.2",
+            ],
+        );
+        assert_eq!(code, Some(1), "{log}");
+        assert!(log.contains("needs TLS 1.3"), "{log}");
+    }
 }

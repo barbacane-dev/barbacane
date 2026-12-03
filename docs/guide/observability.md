@@ -80,6 +80,8 @@ This list is the gateway's metrics: their names, types and label names are what 
 | `barbacane_response_size_bytes` | histogram | method, path, status, api | Response body size; for a streamed response, the bytes sent |
 | `barbacane_active_connections` | gauge | | Current open connections |
 | `barbacane_connections_total` | counter | | Connections accepted |
+| `barbacane_tls_handshakes_total` | counter | version, key_exchange | TLS handshakes completed; `version` is `1.2` or `1.3`, `key_exchange` the group's TLS name (`X25519MLKEM768`, `X25519`, `secp256r1`, `MLKEM1024`) |
+| `barbacane_tls_handshake_failures_total` | counter | reason | TLS handshakes that did not complete: `incompatible` when the client shares no TLS version, key exchange or cipher suite with the [TLS policy](../reference/cli.md#tls-policy), `timeout`, or `error` |
 | `barbacane_request_headers_dropped_total` | counter | | Request headers dropped before the plugins, as [configuration](../reference/configuration.md) describes |
 | `barbacane_validation_failures_total` | counter | method, path, reason | Requests refused by validation, by reason |
 | `barbacane_middleware_duration_seconds` | histogram | middleware, phase | Middleware execution time; `phase` is `request` or `response` |

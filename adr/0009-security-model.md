@@ -95,7 +95,7 @@ OPA policies are compiled alongside specs in the CI/CD pipeline. They are bundle
 | Concern | Approach |
 |---------|----------|
 | TLS termination | `rustls` — no OpenSSL dependency, memory-safe TLS |
-| TLS versions | TLS 1.2 minimum, TLS 1.3 preferred |
+| TLS versions | TLS 1.3 minimum by default, TLS 1.2 on request; post-quantum key exchange preferred |
 | Cipher suites | Modern suites only, no legacy (no CBC, no RC4) |
 | Certificate source | Loaded at startup from vault or filesystem |
 

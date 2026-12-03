@@ -757,10 +757,17 @@ enum Commands {
         #[arg(long)]
         tls_key: Option<String>,
 
-        /// Minimum TLS version (1.2 or 1.3). Default: 1.2.
-        /// Use 1.3 for maximum security (modern clients only).
-        #[arg(long, default_value = "1.2")]
+        /// Minimum TLS version (1.2 or 1.3). Post-quantum key exchange needs
+        /// TLS 1.3; 1.2 also admits clients that cannot use it.
+        #[arg(long, default_value = "1.3")]
         tls_min_version: String,
+
+        /// Key exchange and cipher suites the listener accepts:
+        /// prefer-post-quantum (hybrid ML-KEM first, classical groups for
+        /// clients without it), post-quantum (ML-KEM groups only) or cnsa2
+        /// (ML-KEM-1024 and AES-256-GCM only).
+        #[arg(long, value_enum, default_value = "prefer-post-quantum")]
+        tls_policy: tls::TlsPolicy,
 
         /// CA certificates (PEM) that client certificates must chain to.
         /// Every client then presents one (mutual TLS). Requires --tls-cert.
@@ -5832,13 +5839,22 @@ async fn run_serve(
                             match tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream))
                                 .await
                             {
-                                Ok(Ok(tls_stream)) => Some(tls_stream),
+                                Ok(Ok(tls_stream)) => {
+                                    let (_, session) = tls_stream.get_ref();
+                                    conn_metrics.tls_handshake(
+                                        tls::version_label(session.protocol_version()),
+                                        tls::key_exchange_label(session.negotiated_key_exchange_group()),
+                                    );
+                                    Some(tls_stream)
+                                }
                                 Ok(Err(e)) => {
                                     tracing::debug!(error = %e, "TLS handshake failed");
+                                    conn_metrics.tls_handshake_failed(tls::failure_reason(&e));
                                     None
                                 }
                                 Err(_) => {
                                     tracing::debug!("TLS handshake timed out");
+                                    conn_metrics.tls_handshake_failed("timeout");
                                     None
                                 }
                             };
@@ -6204,6 +6220,7 @@ async fn main() -> ExitCode {
             tls_cert,
             tls_key,
             tls_min_version,
+            tls_policy,
             tls_client_ca,
             tls_reload_interval,
             keepalive_timeout,
@@ -6259,6 +6276,7 @@ async fn main() -> ExitCode {
                     cert_path: cert.into(),
                     key_path: key.into(),
                     min_version: tls_min_version,
+                    policy: tls_policy,
                     client_ca_path: tls_client_ca.map(Into::into),
                 }),
                 (None, None) if tls_client_ca.is_some() => {

@@ -11,6 +11,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
+use rustls::crypto::aws_lc_rs::{self, cipher_suite, kx_group};
+use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::WebPkiClientVerifier;
 use rustls::{RootCertStore, ServerConfig};
@@ -25,6 +27,8 @@ pub struct TlsSettings {
     pub key_path: PathBuf,
     /// Minimum TLS version: "1.2" or "1.3".
     pub min_version: String,
+    /// The key exchange and cipher suites the listener accepts.
+    pub policy: TlsPolicy,
     /// CA certificates, PEM, that client certificates must chain to. When set,
     /// every client presents one.
     pub client_ca_path: Option<PathBuf>,
@@ -35,6 +39,92 @@ impl TlsSettings {
         [self.cert_path.as_path(), self.key_path.as_path()]
             .into_iter()
             .chain(self.client_ca_path.as_deref())
+    }
+}
+
+/// The key exchange and cipher suites a listener accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum TlsPolicy {
+    /// Hybrid post-quantum key exchange (X25519MLKEM768) first; X25519,
+    /// P-256 and P-384 for clients without it.
+    PreferPostQuantum,
+    /// Post-quantum key exchange only: X25519MLKEM768, SecP256r1MLKEM768,
+    /// ML-KEM-1024 and ML-KEM-768. TLS 1.3 only.
+    PostQuantum,
+    /// CNSA 2.0: ML-KEM-1024 key exchange and the AES-256-GCM cipher suite
+    /// only. TLS 1.3 only.
+    Cnsa2,
+}
+
+impl TlsPolicy {
+    /// The policy's name, as `--tls-policy` takes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::PreferPostQuantum => "prefer-post-quantum",
+            Self::PostQuantum => "post-quantum",
+            Self::Cnsa2 => "cnsa2",
+        }
+    }
+
+    /// Whether the policy refuses every key exchange TLS 1.2 can negotiate.
+    pub fn requires_tls13(self) -> bool {
+        self != Self::PreferPostQuantum
+    }
+
+    /// The crypto provider the listener's handshakes use under this policy.
+    /// A FIPS build keeps only the FIPS-approved groups.
+    pub fn provider(self) -> CryptoProvider {
+        let mut provider = aws_lc_rs::default_provider();
+        match self {
+            Self::PreferPostQuantum => {}
+            Self::PostQuantum => {
+                provider.kx_groups = vec![
+                    kx_group::X25519MLKEM768,
+                    kx_group::SECP256R1MLKEM768,
+                    kx_group::MLKEM1024,
+                    kx_group::MLKEM768,
+                ];
+            }
+            Self::Cnsa2 => {
+                provider.kx_groups = vec![kx_group::MLKEM1024];
+                provider.cipher_suites = vec![cipher_suite::TLS13_AES_256_GCM_SHA384];
+            }
+        }
+        if cfg!(feature = "fips") {
+            provider.kx_groups.retain(|group| group.fips());
+        }
+        provider
+    }
+}
+
+/// The `version` label of a completed handshake: `1.2` or `1.3`.
+pub fn version_label(version: Option<rustls::ProtocolVersion>) -> &'static str {
+    match version {
+        Some(rustls::ProtocolVersion::TLSv1_3) => "1.3",
+        Some(rustls::ProtocolVersion::TLSv1_2) => "1.2",
+        _ => "other",
+    }
+}
+
+/// The `key_exchange` label of a completed handshake: the group's TLS name.
+pub fn key_exchange_label(
+    group: Option<&'static dyn rustls::crypto::SupportedKxGroup>,
+) -> &'static str {
+    group
+        .and_then(|group| group.name().as_str())
+        .unwrap_or("other")
+}
+
+/// The `reason` label of a failed handshake: `incompatible` when the client
+/// shares no protocol version, key exchange or cipher suite with the
+/// listener, `error` otherwise.
+pub fn failure_reason(error: &std::io::Error) -> &'static str {
+    match error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+    {
+        Some(rustls::Error::PeerIncompatible(_)) => "incompatible",
+        _ => "error",
     }
 }
 
@@ -62,9 +152,15 @@ pub fn server_config(settings: &TlsSettings) -> Result<Arc<ServerConfig>, String
     let versions: Vec<&'static rustls::SupportedProtocolVersion> =
         match settings.min_version.as_str() {
             "1.3" => vec![&rustls::version::TLS13],
+            _ if settings.policy.requires_tls13() => {
+                return Err(format!(
+                    "--tls-policy {} needs TLS 1.3: remove --tls-min-version 1.2",
+                    settings.policy.name()
+                ))
+            }
             _ => vec![&rustls::version::TLS13, &rustls::version::TLS12],
         };
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let provider = Arc::new(settings.policy.provider());
     let builder = ServerConfig::builder_with_provider(Arc::clone(&provider))
         .with_protocol_versions(&versions)
         .map_err(|e| format!("failed to build TLS config: {e}"))?;
@@ -236,7 +332,69 @@ mod tests {
             cert_path: dir.join("server.crt"),
             key_path: dir.join("server.key"),
             min_version: "1.2".to_string(),
+            policy: TlsPolicy::PreferPostQuantum,
             client_ca_path: client_ca.then(|| dir.join("ca.crt")),
+        }
+    }
+
+    fn group_names(policy: TlsPolicy) -> Vec<String> {
+        policy
+            .provider()
+            .kx_groups
+            .iter()
+            .map(|group| format!("{:?}", group.name()))
+            .collect()
+    }
+
+    #[test]
+    fn each_policy_offers_its_key_exchange_groups() {
+        assert_eq!(
+            group_names(TlsPolicy::PreferPostQuantum),
+            ["X25519MLKEM768", "X25519", "secp256r1", "secp384r1"]
+        );
+        assert_eq!(
+            group_names(TlsPolicy::PostQuantum),
+            [
+                "X25519MLKEM768",
+                "secp256r1MLKEM768",
+                "MLKEM1024",
+                "MLKEM768"
+            ]
+        );
+        assert_eq!(group_names(TlsPolicy::Cnsa2), ["MLKEM1024"]);
+        let suites: Vec<_> = TlsPolicy::Cnsa2
+            .provider()
+            .cipher_suites
+            .iter()
+            .map(|suite| format!("{:?}", suite.suite()))
+            .collect();
+        assert_eq!(suites, ["TLS13_AES_256_GCM_SHA384"]);
+    }
+
+    #[test]
+    fn policy_names_are_the_flag_values() {
+        use clap::ValueEnum as _;
+        for policy in TlsPolicy::value_variants() {
+            let value = policy.to_possible_value().unwrap();
+            assert_eq!(value.get_name(), policy.name());
+        }
+    }
+
+    #[test]
+    fn a_post_quantum_policy_refuses_tls_1_2() {
+        let dir = tempfile::TempDir::new().unwrap();
+        for policy in [TlsPolicy::PostQuantum, TlsPolicy::Cnsa2] {
+            let settings = TlsSettings {
+                policy,
+                ..settings(dir.path(), false)
+            };
+            let err = server_config(&settings).unwrap_err();
+            assert!(err.contains("needs TLS 1.3"), "{err}");
+            let tls13 = TlsSettings {
+                min_version: "1.3".to_string(),
+                ..settings
+            };
+            assert!(server_config(&tls13).is_ok());
         }
     }
 

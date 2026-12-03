@@ -59,6 +59,22 @@ fn method_label(method: &str) -> String {
 /// `barbacane_plugin_` prefix with plugin metrics, which cannot take its name.
 pub(crate) const PLUGIN_METRICS_DROPPED: &str = "barbacane_plugin_metrics_dropped";
 
+/// A completed TLS handshake: the protocol version (`1.2`, `1.3`) and the key
+/// exchange group, as TLS names it (`X25519MLKEM768`, `X25519`, `secp256r1`).
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+pub struct TlsHandshakeLabels {
+    pub version: String,
+    pub key_exchange: String,
+}
+
+/// A TLS handshake that did not complete: `incompatible` when client and
+/// listener share no version, key exchange or cipher suite, `timeout`, or
+/// `error` for anything else.
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+pub struct TlsHandshakeFailureLabels {
+    pub reason: String,
+}
+
 /// Request labels.
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 pub struct RequestLabels {
@@ -169,6 +185,8 @@ pub struct MetricsRegistry {
     // Connection metrics
     pub active_connections: Gauge,
     pub connections_total: Counter,
+    pub tls_handshakes_total: Family<TlsHandshakeLabels, Counter>,
+    pub tls_handshake_failures_total: Family<TlsHandshakeFailureLabels, Counter>,
     /// Request headers dropped at ingress because the spec does not admit them.
     /// Unlabelled on purpose: a header name is attacker-controlled and would
     /// let a caller grow the series set without bound.
@@ -293,6 +311,19 @@ impl MetricsRegistry {
             "barbacane_connections",
             "Total number of connections accepted",
             connections_total.clone(),
+        );
+
+        let tls_handshakes_total = Family::<TlsHandshakeLabels, Counter>::default();
+        registry.register(
+            "barbacane_tls_handshakes",
+            "TLS handshakes completed, by protocol version and key exchange group",
+            tls_handshakes_total.clone(),
+        );
+        let tls_handshake_failures_total = Family::<TlsHandshakeFailureLabels, Counter>::default();
+        registry.register(
+            "barbacane_tls_handshake_failures",
+            "TLS handshakes that did not complete, by reason",
+            tls_handshake_failures_total.clone(),
         );
 
         let request_headers_dropped_total = Counter::default();
@@ -480,6 +511,8 @@ impl MetricsRegistry {
             response_size_bytes,
             active_connections,
             connections_total,
+            tls_handshakes_total,
+            tls_handshake_failures_total,
             request_headers_dropped_total,
             validation_failures_total,
             waf_blocked_total,
@@ -732,6 +765,25 @@ impl MetricsRegistry {
     pub fn connection_opened(&self) {
         self.active_connections.inc();
         self.connections_total.inc();
+    }
+
+    /// Count a completed TLS handshake.
+    pub fn tls_handshake(&self, version: &str, key_exchange: &str) {
+        self.tls_handshakes_total
+            .get_or_create(&TlsHandshakeLabels {
+                version: version.to_string(),
+                key_exchange: key_exchange.to_string(),
+            })
+            .inc();
+    }
+
+    /// Count a TLS handshake that did not complete.
+    pub fn tls_handshake_failed(&self, reason: &str) {
+        self.tls_handshake_failures_total
+            .get_or_create(&TlsHandshakeFailureLabels {
+                reason: reason.to_string(),
+            })
+            .inc();
     }
 
     /// Decrement active connections.
@@ -1095,5 +1147,22 @@ mod tests {
             "a counter should expose exactly one _total suffix"
         );
         assert!(rendered.contains("barbacane_connections_total"));
+    }
+
+    #[test]
+    fn tls_handshakes_are_counted_by_version_and_key_exchange() {
+        let registry = MetricsRegistry::new();
+        registry.tls_handshake("1.3", "X25519MLKEM768");
+        registry.tls_handshake("1.3", "X25519MLKEM768");
+        registry.tls_handshake("1.2", "secp256r1");
+        registry.tls_handshake_failed("incompatible");
+        let rendered = crate::prometheus::render_metrics(&registry);
+        for line in [
+            r#"barbacane_tls_handshakes_total{version="1.3",key_exchange="X25519MLKEM768"} 2"#,
+            r#"barbacane_tls_handshakes_total{version="1.2",key_exchange="secp256r1"} 1"#,
+            r#"barbacane_tls_handshake_failures_total{reason="incompatible"} 1"#,
+        ] {
+            assert!(rendered.contains(line), "{line} in\n{rendered}");
+        }
     }
 }

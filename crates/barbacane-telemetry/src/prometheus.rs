@@ -73,6 +73,8 @@ mod tests {
             api: s(),
         };
         registry.requests_total.get_or_create(&request).inc();
+        registry.tls_handshake("1.3", "X25519MLKEM768");
+        registry.tls_handshake_failed("incompatible");
         registry
             .request_duration_seconds
             .get_or_create(&request)
