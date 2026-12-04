@@ -347,9 +347,15 @@ mod tests {
 
     #[test]
     fn each_policy_offers_its_key_exchange_groups() {
+        // X25519 alone is not FIPS-approved, so a FIPS build leaves it out.
+        let prefer_post_quantum: &[&str] = if cfg!(feature = "fips") {
+            &["X25519MLKEM768", "secp256r1", "secp384r1"]
+        } else {
+            &["X25519MLKEM768", "X25519", "secp256r1", "secp384r1"]
+        };
         assert_eq!(
             group_names(TlsPolicy::PreferPostQuantum),
-            ["X25519MLKEM768", "X25519", "secp256r1", "secp384r1"]
+            prefer_post_quantum
         );
         assert_eq!(
             group_names(TlsPolicy::PostQuantum),
@@ -368,6 +374,38 @@ mod tests {
             .map(|suite| format!("{:?}", suite.suite()))
             .collect();
         assert_eq!(suites, ["TLS13_AES_256_GCM_SHA384"]);
+    }
+
+    /// A FIPS build runs aws-lc-rs on its FIPS module, for TLS and for the
+    /// signatures and random bytes Barbacane computes itself.
+    #[cfg(feature = "fips")]
+    #[test]
+    fn a_fips_build_runs_aws_lc_in_fips_mode() {
+        ::aws_lc_rs::try_fips_mode().expect("aws-lc-rs runs in FIPS mode");
+    }
+
+    #[cfg(feature = "fips")]
+    #[test]
+    fn every_policy_builds_a_fips_server_config() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let tls12 = settings(dir.path(), false);
+        assert!(server_config(&tls12).unwrap().fips(), "TLS 1.2");
+        for policy in [
+            TlsPolicy::PreferPostQuantum,
+            TlsPolicy::PostQuantum,
+            TlsPolicy::Cnsa2,
+        ] {
+            let settings = TlsSettings {
+                policy,
+                min_version: "1.3".to_string(),
+                ..settings(dir.path(), false)
+            };
+            assert!(
+                server_config(&settings).unwrap().fips(),
+                "{}",
+                policy.name()
+            );
+        }
     }
 
     #[test]

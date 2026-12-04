@@ -1137,6 +1137,55 @@ jobs:
   # context, so branch protection needs just "CI" regardless of matrix sharding
   # or which jobs a given change skips. Passes when every needed job succeeded
   # or was skipped; fails if any failed or was cancelled.
+  # The data plane's FIPS build (`--features fips`). aws-lc-rs is one crate for
+  # the whole build, so the feature puts the TLS stack and every direct call
+  # (artifact signatures, JWT verification, random_get) on the FIPS module;
+  # the unit tests of the three crates making those calls run against it, and
+  # tls.rs asserts FIPS mode is on.
+  fips:
+    name: FIPS Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.100.0"
+
+      # aws-lc-fips-sys builds AWS-LC's FIPS module with Go and CMake, which the
+      # runner image provides.
+      - name: Show the FIPS module's build tools
+        run: |
+          go version
+          cmake --version | head -1
+
+      - name: Cache cargo registry
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-fips-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-fips-
+
+      # every_built_official_plugin_is_replayable reads the built plugins,
+      # which this job does not build; the unit-tests job runs it with them.
+      - name: Test against the FIPS module
+        run: >-
+          cargo test --locked --lib
+          -p barbacane -p barbacane-compiler -p barbacane-wasm
+          --features barbacane/fips
+          --
+          --skip snapshot::tests::every_built_official_plugin_is_replayable
+
   ci-success:
     name: CI
     if: ${{ always() }}
@@ -1163,6 +1212,7 @@ jobs:
       - fuzz-build
       - docs
       - semver
+      - fips
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

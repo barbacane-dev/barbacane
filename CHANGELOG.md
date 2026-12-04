@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **release**: every release publishes `THIRD-PARTY-LICENSES.txt`, the license texts and copyright notices of the third-party crates in the binaries and the plugins, and each image holds the file for its own contents in `/usr/share/doc/barbacane/`, next to Barbacane's `LICENSE`. CI writes it on every pull request, and fails when a crate's license cannot be determined or `about.toml` does not accept it.
 - **docs**: `LICENSING.md` says where Barbacane uses AWS-LC and under which licenses, in the released builds and in a FIPS build.
+- **ci**: a FIPS Build job builds the data plane with `--features fips` and runs the unit tests of `barbacane`, `barbacane-compiler` and `barbacane-wasm` against the FIPS module; they check FIPS mode is on and every `--tls-policy` gives a FIPS-approved server configuration.
 
 ### Changed
 
