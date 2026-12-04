@@ -403,6 +403,7 @@ name = "barbacane"
 version = "1.0.0-rc.6"
 dependencies = [
  "arc-swap",
+ "aws-lc-rs",
  "barbacane-compiler",
  "barbacane-telemetry",
  "barbacane-waf",
@@ -429,7 +430,6 @@ dependencies = [
  "serde",
  "serde-saphyr",
  "serde_json",
- "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
@@ -458,7 +458,6 @@ dependencies = [
  "serde",
  "serde-saphyr",
  "serde_json",
- "sha2 0.10.9",
  "tar",
  "tempfile",
  "thiserror 2.0.18",

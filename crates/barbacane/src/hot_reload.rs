@@ -3,8 +3,8 @@
 //! This module handles downloading, verifying, and applying new artifacts
 //! while the gateway continues serving requests.
 
+use aws_lc_rs::digest::{digest, Context, SHA256};
 use futures_util::StreamExt;
-use sha2::{Digest, Sha256};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -195,7 +195,7 @@ pub async fn download_artifact(
         .map_err(|e| format!("failed to create temp file: {}", e))?;
 
     // Stream to file while computing SHA256
-    let mut hasher = Sha256::new();
+    let mut hasher = Context::new(&SHA256);
     let mut stream = response.bytes_stream();
     let mut total_bytes = 0u64;
 
@@ -217,7 +217,7 @@ pub async fn download_artifact(
     drop(file);
 
     // Verify checksum
-    let computed_sha256 = hex::encode(hasher.finalize());
+    let computed_sha256 = hex::encode(hasher.finish());
     if computed_sha256 != expected_sha256 {
         return Err(format!(
             "checksum mismatch: expected {}, got {}",
@@ -301,9 +301,7 @@ impl Drop for RemoveOnDrop {
 
 /// Compute SHA256 hash of data (hex-encoded).
 pub fn compute_sha256(data: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(data);
-    hex::encode(hasher.finalize())
+    hex::encode(digest(&SHA256, data))
 }
 
 #[cfg(test)]

@@ -63,8 +63,6 @@ parking_lot.workspace = true
 # JSON Schema validation (for config schemas)
 jsonschema.workspace = true
 
-# Hashing (for config deduplication)
-sha2.workspace = true
 hex.workspace = true
 
 # Base64 (for binary body encoding)
@@ -84,6 +82,8 @@ barbacane-telemetry.workspace = true
 workspace = true
 
 [dev-dependencies]
+# An independent SHA-256 for the host_sha256 tests.
+sha2.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 tempfile = "3"
 criterion = { workspace = true }

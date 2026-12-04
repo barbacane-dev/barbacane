@@ -9,7 +9,7 @@
 
 use std::ops::Range;
 
-use sha2::{Digest, Sha256};
+use aws_lc_rs::digest::{digest, SHA256};
 
 /// Length of a SHA-256 digest, in bytes.
 pub const DIGEST_LEN: usize = 32;
@@ -54,8 +54,8 @@ pub fn sha256_into(
 ) -> Result<(), RangeError> {
     let data = guest_range(memory.len(), data_ptr, data_len)?;
     let out = guest_range(memory.len(), out_ptr, DIGEST_LEN as i32)?;
-    let digest = Sha256::digest(&memory[data]);
-    memory[out].copy_from_slice(&digest);
+    let hash = digest(&SHA256, &memory[data]);
+    memory[out].copy_from_slice(hash.as_ref());
     Ok(())
 }
 
@@ -63,11 +63,9 @@ pub fn sha256_into(
 mod tests {
     use super::*;
 
-    /// An independent SHA-256, so the tests do not check sha2 against itself.
+    /// An independent SHA-256, so the tests do not check aws-lc-rs against itself.
     fn oracle(data: &[u8]) -> Vec<u8> {
-        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, data)
-            .as_ref()
-            .to_vec()
+        <sha2::Sha256 as sha2::Digest>::digest(data).to_vec()
     }
 
     fn hex(bytes: &[u8]) -> String {

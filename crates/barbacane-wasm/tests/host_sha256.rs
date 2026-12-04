@@ -116,10 +116,9 @@ fn run(call: &Call, limits: PluginLimits) -> Result<(i32, Vec<u8>), WasmError> {
     Ok((rc, output[4..].to_vec()))
 }
 
+/// An independent SHA-256: the host hashes with aws-lc-rs.
 fn sha256(data: &[u8]) -> Vec<u8> {
-    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, data)
-        .as_ref()
-        .to_vec()
+    <sha2::Sha256 as sha2::Digest>::digest(data).to_vec()
 }
 
 // ── Results ──────────────────────────────────────────────────────────────────
@@ -231,12 +230,11 @@ const DEADLINE_MS: u64 = 30;
 /// so hashing overruns the budget unless the host refreshes it. Grows from
 /// `LARGE` on fast machines, up to a cap.
 fn input_slower_than_the_deadline() -> usize {
-    use sha2::{Digest, Sha256};
     let mut len = LARGE;
     loop {
         let data = vec![0u8; len];
         let started = std::time::Instant::now();
-        let _ = Sha256::digest(&data);
+        let _ = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &data);
         if started.elapsed() >= std::time::Duration::from_millis(3 * DEADLINE_MS)
             || len >= 256 << 20
         {

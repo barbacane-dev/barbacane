@@ -12,10 +12,11 @@ By default, Barbacane links against `aws-lc-sys` (the non-FIPS build of AWS-LC).
 - JWT signature verification for `jwt-auth` and `oidc-auth` (RSA and ECDSA)
 - Artifact signing and signature verification (Ed25519 and ML-DSA-87)
 - The random bytes plugins get from `random_get`
+- SHA-256: artifact hashes and checksums, and the `hash` capability plugins call
 
 Some cryptography stays outside the module:
 
-- SHA-256 hashes (artifact hashes, the `hash` capability) come from the `sha2` crate, and UUIDs from the `uuid` crate.
+- UUIDs come from the `uuid` crate.
 - What a plugin computes itself, such as SigV4 signing in `s3`, runs inside WebAssembly.
 - The control plane has no `fips` feature: its TLS and its API key hashes use the default build.
 

@@ -10,7 +10,7 @@
 
 use std::path::PathBuf;
 
-use sha2::{Digest, Sha256};
+use aws_lc_rs::digest::{digest, SHA256};
 
 use crate::error::CompileError;
 
@@ -57,7 +57,7 @@ impl PluginCache {
 
     /// Compute the cache key (SHA-256 of the URL).
     fn cache_key(url: &str) -> String {
-        hex::encode(Sha256::digest(url.as_bytes()))
+        hex::encode(digest(&SHA256, url.as_bytes()))
     }
 
     /// Directory for a specific cached plugin.
@@ -76,7 +76,7 @@ impl PluginCache {
 
         // Validate checksum if provided
         if let Some(expected) = expected_sha256 {
-            let actual = hex::encode(Sha256::digest(&wasm_bytes));
+            let actual = hex::encode(digest(&SHA256, &wasm_bytes));
             if actual != expected {
                 tracing::warn!(
                     url,
@@ -124,7 +124,7 @@ impl PluginCache {
         // Write metadata
         let metadata = serde_json::json!({
             "url": url,
-            "sha256": hex::encode(Sha256::digest(wasm_bytes)),
+            "sha256": hex::encode(digest(&SHA256, wasm_bytes)),
             "downloaded_at": chrono::Utc::now().to_rfc3339(),
         });
         std::fs::write(
@@ -183,7 +183,7 @@ mod tests {
         assert!(cache.get(url, Some("deadbeef")).is_none());
 
         // Correct checksum should hit
-        let correct = hex::encode(sha2::Sha256::digest(&wasm));
+        let correct = hex::encode(digest(&SHA256, &wasm));
         assert!(cache.get(url, Some(&correct)).is_some());
     }
 
