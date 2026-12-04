@@ -393,7 +393,7 @@ jobs:
   # and signed.
   publish-crates:
     name: Publish Crates
-    needs: [validate-version, validate-changelog, preflight, build-binaries, build-plugins, scan-containers, sign-and-sbom, approve]
+    needs: [validate-version, validate-changelog, preflight, build-binaries, build-plugins, third-party-licenses, scan-containers, sign-and-sbom, approve]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: release
@@ -483,6 +483,40 @@ jobs:
           echo ""
           echo "All crates published successfully!"
 
+  # The licenses of the third-party crates in the binaries and the plugins,
+  # published with them as THIRD-PARTY-LICENSES.txt.
+  third-party-licenses:
+    name: Third-party Licenses
+    needs: [validate-version, validate-changelog, preflight]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.100.0"
+
+      - name: Install cargo-about
+        uses: taiki-e/install-action@d438492cf8a250514fa2d34b30bc3c0dc37c65ff # v2.87.8
+        with:
+          tool: cargo-about@0.9.2
+
+      - name: Write the third-party licenses
+        run: |
+          ./scripts/third-party-licenses.sh THIRD-PARTY-LICENSES.txt \
+            crates/barbacane/Cargo.toml crates/barbacane-control/Cargo.toml plugins/*/Cargo.toml
+
+      - name: Upload the third-party licenses
+        uses: actions/upload-artifact@v7
+        with:
+          name: third-party-licenses
+          path: THIRD-PARTY-LICENSES.txt
+          retention-days: 1
+
   # Build WASM plugins and collect artifacts for release
   build-plugins:
     name: Build Plugins
@@ -546,7 +580,7 @@ jobs:
   # Create GitHub Release with all artifacts
   create-release:
     name: Create Release
-    needs: [build-binaries, build-plugins, create-manifests, scan-containers, publish-crates, sign-and-sbom]
+    needs: [build-binaries, build-plugins, third-party-licenses, create-manifests, scan-containers, publish-crates, sign-and-sbom]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -582,6 +616,12 @@ jobs:
           pattern: sbom-*
           merge-multiple: true
 
+      - name: Download the third-party licenses
+        uses: actions/download-artifact@v8
+        with:
+          name: third-party-licenses
+          path: artifacts/licenses
+
       - name: Prepare release artifacts
         run: |
           mkdir -p artifacts/release
@@ -595,6 +635,7 @@ jobs:
           cp artifacts/plugins/plugin-checksums.txt artifacts/release/
           # The images' CycloneDX SBOMs, as attested on the images
           cp artifacts/sboms/*.cdx.json artifacts/release/
+          cp artifacts/licenses/THIRD-PARTY-LICENSES.txt artifacts/release/
 
       - name: Generate checksums
         run: |

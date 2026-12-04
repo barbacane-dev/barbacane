@@ -48,6 +48,7 @@ jobs:
               - 'tests/**'
               - 'scripts/**'
               - 'deny.toml'
+              - 'about.toml'
               - '.github/workflows/ci.yml'
             docs:
               - 'docs/**'
@@ -59,7 +60,8 @@ jobs:
               - 'crates/barbacane-plugin-sdk/**'
               - 'crates/barbacane-plugin-macros/**'
               - 'crates/barbacane-sigv4/**'
-            # What the Dockerfiles build from: the workspace and every plugin.
+            # What the Dockerfiles build from: the workspace, every plugin and
+            # the license files.
             images:
               - 'Dockerfile*'
               - 'docker/**'
@@ -68,6 +70,9 @@ jobs:
               - 'Cargo.lock'
               - 'crates/**'
               - 'plugins/**'
+              - 'LICENSE'
+              - 'about.toml'
+              - 'scripts/third-party-licenses.sh'
               - '.github/workflows/ci.yml'
 
   # Fast checks first (format, clippy) for quick feedback
@@ -286,11 +291,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install cargo-deny
+      - name: Install cargo-deny and cargo-about
         # Third-party actions are pinned to a commit, as elsewhere in this repo.
         uses: taiki-e/install-action@d438492cf8a250514fa2d34b30bc3c0dc37c65ff # v2.87.8
         with:
-          tool: cargo-deny@0.20.2
+          tool: cargo-deny@0.20.2,cargo-about@0.9.2
 
       - name: Run supply-chain checks (advisories, licenses, bans, sources)
         run: cargo deny check
@@ -304,6 +309,21 @@ jobs:
             cargo deny --manifest-path "$manifest" --config deny.toml check
             echo "::endgroup::"
           done
+
+      # The file a release publishes (release.yml, third-party-licenses). It
+      # fails when a crate's license cannot be determined or about.toml does
+      # not accept it.
+      - name: Write the third-party licenses
+        run: |
+          ./scripts/third-party-licenses.sh THIRD-PARTY-LICENSES.txt \
+            crates/barbacane/Cargo.toml crates/barbacane-control/Cargo.toml plugins/*/Cargo.toml
+
+      - name: Upload the third-party licenses
+        uses: actions/upload-artifact@v7
+        with:
+          name: third-party-licenses
+          path: THIRD-PARTY-LICENSES.txt
+          retention-days: 7
 
   # Build workspace and plugins, upload artifacts for test job
   build:
@@ -929,6 +949,23 @@ jobs:
           IMAGE: ${{ matrix.image }}:ci
           BINARY: ${{ matrix.binary }}
         run: docker run --rm --entrypoint "$BINARY" "$IMAGE" --version
+
+      # Barbacane's license, and the licenses of the third-party crates in the
+      # image: the binary's, and in the standalone image the plugins' too.
+      - name: Check ${{ matrix.image }}'s licenses
+        env:
+          IMAGE: ${{ matrix.image }}:ci
+        run: |
+          set -euo pipefail
+          container=$(docker create "$IMAGE")
+          docker cp "$container:/usr/share/doc/barbacane" licenses
+          docker rm "$container" > /dev/null
+          grep -q 'GNU AFFERO GENERAL PUBLIC LICENSE' licenses/LICENSE
+          head -5 licenses/THIRD-PARTY-LICENSES.txt
+          grep -E '^  (aws-lc-rs|rustls) ' licenses/THIRD-PARTY-LICENSES.txt
+          if [ "$IMAGE" = barbacane-standalone:ci ]; then
+            grep -E '^  cel ' licenses/THIRD-PARTY-LICENSES.txt
+          fi
 
       # On the runtime base (docker/runtime.apko.yaml): no shell or package
       # manager, the home owned by nonroot, /tmp writable by all, and the apk
