@@ -49,9 +49,15 @@ Released on 2026-11-30.
 
 Released on 2026-12-02.
 
+### 1.0.0-rc.6
+
+- [x] **Post-quantum cryptography**: `--tls-policy` can require post-quantum key exchange (`post-quantum`, `cnsa2`), TLS listeners accept TLS 1.3 only by default, TLS handshakes are counted by key exchange group, and artifacts can be signed with ML-DSA-87 ([#521](https://github.com/barbacane-dev/barbacane/pull/521)).
+
+Released on 2026-12-04.
+
 ### 1.0.0
 
-- [ ] 1.0.0 once 1.0.0-rc.5 has run without new findings: `latest` moves to 1.0, and the [stability policy](docs/reference/stability.md) applies.
+- [ ] 1.0.0 once 1.0.0-rc.6 has run without new findings: `latest` moves to 1.0, and the [stability policy](docs/reference/stability.md) applies.
 
 ---
 

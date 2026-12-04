@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.6] - 2026-12-04
+
+Post-quantum cryptography: a TLS policy that can require post-quantum key exchange, TLS 1.3 by default, TLS handshake metrics, and ML-DSA-87 artifact signatures. One change is breaking; it has an **Upgrade note (breaking)** below, and the [migration guide](docs/guide/migrating-to-1.0.md) covers it.
+
 ### Added
 
 - **data plane**: `--tls-policy` sets the key exchange and cipher suites a TLS listener accepts. `prefer-post-quantum`, the default, offers hybrid post-quantum key exchange (X25519MLKEM768) first and X25519, P-256 and P-384 to clients without it, as before; `post-quantum` accepts only ML-KEM groups (X25519MLKEM768, SecP256r1MLKEM768, ML-KEM-1024, ML-KEM-768); `cnsa2` accepts only ML-KEM-1024 and AES-256-GCM, as CNSA 2.0 requires. Both strict policies need TLS 1.3, and refuse a client that offers no group they accept during the handshake.
@@ -1275,7 +1279,8 @@ Headline: AI gateway extensions land — caller-owned model, glob-based dynamic 
 - Comprehensive documentation
 - GitHub Actions CI
 
-[Unreleased]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.5...HEAD
+[Unreleased]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.6...HEAD
+[1.0.0-rc.6]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.5...v1.0.0-rc.6
 [1.0.0-rc.5]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.4...v1.0.0-rc.5
 [1.0.0-rc.4]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.3...v1.0.0-rc.4
 [1.0.0-rc.3]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.2...v1.0.0-rc.3
