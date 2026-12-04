@@ -403,6 +403,7 @@ name = "barbacane"
 version = "1.0.0-rc.6"
 dependencies = [
  "arc-swap",
+ "aws-lc-rs",
  "barbacane-compiler",
  "barbacane-telemetry",
  "barbacane-waf",
