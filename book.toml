@@ -17,6 +17,14 @@ edit-url-template = "https://github.com/barbacane-dev/barbacane/edit/main/{path}
 site-url = "https://docs.barbacane.dev/"
 cname = "docs.barbacane.dev"
 
+# Pages search engines still list. Each target is relative to the old page.
+[output.html.redirect]
+"/guide/middlewares.html" = "middlewares/"
+"/guide/ai-gateway.html" = "migrating-to-1.0.html#removed-features"
+"/guide/mcp.html" = "migrating-to-1.0.html#removed-features"
+"/guide/web-ui.html" = "migrating-to-1.0.html#removed-features"
+"/guide/middlewares/ai-gateway.html" = "../migrating-to-1.0.html#removed-features"
+
 [output.html.fold]
 enable = true
 level = 1

@@ -59,8 +59,13 @@ jobs:
           {
             echo '<?xml version="1.0" encoding="UTF-8"?>'
             echo '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
-            find book -type f -name '*.html' ! -name 'print.html' ! -name '404.html' \
+            # print.html and toc.html (the sidebar frame) are noindex, and the
+            # pages of book.toml's [output.html.redirect] only redirect.
+            find book -type f -name '*.html' ! -name 'print.html' ! -name '404.html' ! -name 'toc.html' \
               | sort | while read -r f; do
+                if grep -q 'http-equiv="refresh"' "$f"; then
+                  continue
+                fi
                 rel="${f#book/}"
                 loc="$BASE/$rel"
                 loc="${loc%index.html}"
