@@ -382,7 +382,7 @@ mod tests {
     #[cfg(feature = "fips")]
     #[test]
     fn a_fips_build_runs_aws_lc_in_fips_mode() {
-        aws_lc_rs::try_fips_mode().expect("aws-lc-rs runs in FIPS mode");
+        ::aws_lc_rs::try_fips_mode().expect("aws-lc-rs runs in FIPS mode");
     }
 
     #[cfg(feature = "fips")]
