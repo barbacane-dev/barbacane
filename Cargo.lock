@@ -400,7 +400,7 @@ dependencies = [
 
 [[package]]
 name = "barbacane"
-version = "1.0.0-rc.5"
+version = "1.0.0-rc.6"
 dependencies = [
  "arc-swap",
  "barbacane-compiler",
@@ -443,7 +443,7 @@ dependencies = [
 
 [[package]]
 name = "barbacane-compiler"
-version = "1.0.0-rc.5"
+version = "1.0.0-rc.6"
 dependencies = [
  "aws-lc-rs",
  "barbacane-waf",
@@ -473,7 +473,7 @@ dependencies = [
 
 [[package]]
 name = "barbacane-control"
-version = "1.0.0-rc.5"
+version = "1.0.0-rc.6"
 dependencies = [
  "anyhow",
  "axum",
@@ -521,7 +521,7 @@ dependencies = [
 
 [[package]]
 name = "barbacane-plugin-macros"
-version = "1.0.0-rc.5"
+version = "1.0.0-rc.6"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -530,7 +530,7 @@ dependencies = [
 
 [[package]]
 name = "barbacane-plugin-sdk"
-version = "1.0.0-rc.5"
+version = "1.0.0-rc.6"
 dependencies = [
  "barbacane-plugin-macros",
  "base64",
@@ -541,7 +541,7 @@ dependencies = [
 
 [[package]]
 name = "barbacane-sigv4"
-version = "1.0.0-rc.5"
+version = "1.0.0-rc.6"
 dependencies = [
  "hex",
  "hmac 0.12.1",
@@ -550,7 +550,7 @@ dependencies = [
 
 [[package]]
 name = "barbacane-telemetry"
-version = "1.0.0-rc.5"
+version = "1.0.0-rc.6"
 dependencies = [
  "opentelemetry",
  "opentelemetry-otlp",
@@ -568,7 +568,7 @@ dependencies = [
 
 [[package]]
 name = "barbacane-test"
-version = "1.0.0-rc.5"
+version = "1.0.0-rc.6"
 dependencies = [
  "assert_cmd",
  "barbacane-compiler",
@@ -614,7 +614,7 @@ dependencies = [
 
 [[package]]
 name = "barbacane-wasm"
-version = "1.0.0-rc.5"
+version = "1.0.0-rc.6"
 dependencies = [
  "anyhow",
  "async-nats",

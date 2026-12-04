@@ -11,7 +11,7 @@ info:
     the operation, `413` for a body over the limit, `415` for a body that is
     not `application/json` where JSON is expected, `404` for an unknown path
     and `405` for an unknown method.
-  version: 1.0.0-rc.5
+  version: 1.0.0-rc.6
   license:
     name: AGPL-3.0-only
     url: https://www.gnu.org/licenses/agpl-3.0.html
