@@ -1176,11 +1176,15 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-fips-
 
+      # every_built_official_plugin_is_replayable reads the built plugins,
+      # which this job does not build; the unit-tests job runs it with them.
       - name: Test against the FIPS module
         run: >-
           cargo test --locked --lib
           -p barbacane -p barbacane-compiler -p barbacane-wasm
           --features barbacane/fips
+          --
+          --skip snapshot::tests::every_built_official_plugin_is_replayable
 
   ci-success:
     name: CI
