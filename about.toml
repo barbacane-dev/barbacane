@@ -1,0 +1,43 @@
+# cargo-about configuration for scripts/third-party-licenses.sh.
+
+# The licenses a third-party crate may be under, as deny.toml allows. For a
+# crate offering a choice, the first one listed here is the one recorded.
+accepted = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "MIT",
+    "MIT-0",
+    "ISC",
+    "BSD-3-Clause",
+    "BSD-2-Clause",
+    "BSD-1-Clause",
+    "0BSD",
+    "Zlib",
+    "BSL-1.0",
+    "Unicode-3.0",
+    "CDLA-Permissive-2.0",
+    "MPL-2.0",
+    "CC0-1.0",
+    "Unlicense",
+    # Barbacane's own crates and plugins; the script leaves them out of the file.
+    "AGPL-3.0-only",
+]
+
+# The release binaries' targets, and the plugins'.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "wasm32-unknown-unknown",
+]
+
+# Build scripts and tests are not part of what is distributed.
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+
+# cargo-about's built-in clarifications for crates whose license files it
+# cannot read as they are published.
+workarounds = ["chrono", "prost", "ring", "rustls", "rustix", "tonic", "wasmtime"]

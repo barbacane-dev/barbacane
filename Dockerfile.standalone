@@ -83,6 +83,22 @@ RUN set -eu; \
     done
 
 # ---------------------------------------------------------------------------
+# Third-party licenses - the licenses of the crates in the binary and the
+# plugins, written by scripts/third-party-licenses.sh.
+# ---------------------------------------------------------------------------
+FROM --platform=$BUILDPLATFORM rust:1.100.0-slim-bookworm@sha256:ac965c2299127add362cdcf165f19516a0ca90d893bf7bd04cf1a44de39cfca7 AS licenses
+RUN apt-get update && apt-get install -y --no-install-recommends jq \
+    && rm -rf /var/lib/apt/lists/*
+RUN cargo install --locked --features cli cargo-about@0.9.2
+WORKDIR /build
+COPY Cargo.toml Cargo.lock about.toml ./
+COPY crates/ crates/
+COPY plugins/ plugins/
+COPY scripts/third-party-licenses.sh scripts/
+RUN scripts/third-party-licenses.sh /THIRD-PARTY-LICENSES.txt \
+        crates/barbacane/Cargo.toml plugins/*/Cargo.toml
+
+# ---------------------------------------------------------------------------
 # Stage 3: Runtime image
 # ---------------------------------------------------------------------------
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
@@ -111,6 +127,11 @@ COPY --from=plugin-builder /plugins/ /plugins/
 
 # Default manifest mapping all official plugins
 COPY docker/plugins.yaml /etc/barbacane/plugins.yaml
+
+# Barbacane's license, and those of the third-party crates in the binary and
+# the plugins.
+COPY LICENSE /usr/share/doc/barbacane/LICENSE
+COPY --from=licenses /THIRD-PARTY-LICENSES.txt /usr/share/doc/barbacane/THIRD-PARTY-LICENSES.txt
 
 WORKDIR /workspace
 RUN chown -R barbacane:barbacane /workspace

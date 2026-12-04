@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **release**: every release publishes `THIRD-PARTY-LICENSES.txt`, the license texts and copyright notices of the third-party crates in the binaries and the plugins, and each image holds the file for its own contents in `/usr/share/doc/barbacane/`, next to Barbacane's `LICENSE`. CI writes it on every pull request, and fails when a crate's license cannot be determined or `about.toml` does not accept it.
+- **docs**: `LICENSING.md` says where Barbacane uses AWS-LC and under which licenses, in the released builds and in a FIPS build.
+
 ## [1.0.0-rc.6] - 2026-12-04
 
 Post-quantum cryptography: a TLS policy that can require post-quantum key exchange, TLS 1.3 by default, TLS handshake metrics, and ML-DSA-87 artifact signatures. One change is breaking; it has an **Upgrade note (breaking)** below, and the [migration guide](docs/guide/migrating-to-1.0.md) covers it.

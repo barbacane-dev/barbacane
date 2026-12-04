@@ -45,13 +45,31 @@ commercial license.  Pricing and enterprise agreements are available at
 
 ---
 
+## Third-Party Components
+
+Barbacane's binaries, images and plugins include third-party crates, each under
+its own license: Apache-2.0, MIT, BSD, ISC and the other licenses
+[`deny.toml`](deny.toml) allows. Every release publishes their license texts and
+copyright notices as `THIRD-PARTY-LICENSES.txt`, and each image holds the file
+for its own contents in `/usr/share/doc/barbacane/`, next to `LICENSE`.
+`scripts/third-party-licenses.sh` writes the file.
+
+---
+
 ## OpenSSL Exception
 
-Barbacane links against `aws-lc-rs` (via `rustls`) for cryptographic
-operations.  The AGPLv3 text in this repository includes an additional
-permission (OpenSSL exception) that explicitly allows this combination and
-distribution of the resulting binaries.  See the end of [LICENSE](LICENSE)
-for the exact wording.
+Barbacane's cryptography comes from AWS-LC, a library built on code from
+BoringSSL and OpenSSL, through `aws-lc-rs`: rustls uses it for TLS, and
+Barbacane calls it directly for ML-DSA-87 artifact signatures. The released
+binaries and images link `aws-lc-sys`, under ISC, Apache-2.0, MIT and
+BSD-3-Clause. A [FIPS build](docs/guide/fips.md), which you build yourself and
+no release ships, links `aws-lc-fips-sys` in its place, which also includes code
+under the OpenSSL and SSLeay licenses.
+
+The AGPLv3 text in this repository includes an additional permission (OpenSSL
+exception) to link Barbacane with the OpenSSL library, including modified
+versions of it, and to distribute the combined work. See the end of
+[LICENSE](LICENSE) for the exact wording.
 
 ---
 

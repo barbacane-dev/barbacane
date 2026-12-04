@@ -18,6 +18,18 @@ RUN apko build --arch "$TARGETARCH" --lockfile runtime.apko.lock.json --sbom=fal
     mkdir /rootfs && \
     tar -xOf runtime.tar "$layer" | tar -xzp --same-owner -C /rootfs
 
+# Third-party licenses - the licenses of the crates in the binary, written by
+# scripts/third-party-licenses.sh.
+FROM --platform=$BUILDPLATFORM rust:1.100.0-slim-bookworm@sha256:ac965c2299127add362cdcf165f19516a0ca90d893bf7bd04cf1a44de39cfca7 AS licenses
+RUN apt-get update && apt-get install -y --no-install-recommends jq \
+    && rm -rf /var/lib/apt/lists/*
+RUN cargo install --locked --features cli cargo-about@0.9.2
+WORKDIR /build
+COPY Cargo.toml Cargo.lock about.toml ./
+COPY crates/ crates/
+COPY scripts/third-party-licenses.sh scripts/
+RUN scripts/third-party-licenses.sh /THIRD-PARTY-LICENSES.txt crates/barbacane/Cargo.toml
+
 # Build stage - Rust 1.100.0, the toolchain CI builds and tests with. Debian 12,
 # so the binary needs no newer glibc than the runtime base holds.
 FROM rust:1.100.0-slim-bookworm@sha256:ac965c2299127add362cdcf165f19516a0ca90d893bf7bd04cf1a44de39cfca7 AS builder
@@ -59,6 +71,10 @@ COPY --from=runtime --chown=65532:65532 /rootfs/home/nonroot/ /home/nonroot/
 
 # Copy the binary from builder
 COPY --from=builder /usr/local/bin/barbacane /barbacane
+
+# Barbacane's license, and those of the third-party crates in the binary.
+COPY LICENSE /usr/share/doc/barbacane/LICENSE
+COPY --from=licenses /THIRD-PARTY-LICENSES.txt /usr/share/doc/barbacane/THIRD-PARTY-LICENSES.txt
 
 # Where a data plane in connected mode keeps the artifacts it is deployed:
 # owned by the user it runs as, which a named volume mounted here inherits.
