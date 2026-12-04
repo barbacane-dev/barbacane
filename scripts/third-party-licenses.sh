@@ -31,7 +31,10 @@ done
 
 read -r -d '' render <<'JQ' || true
 def rule: "================================================================================";
-[.[].licenses[]]
+# Barbacane's own crates and plugins are the ones built from a path.
+[.[].licenses[]
+ | .used_by |= map(select(.crate.source != null))
+ | select(.used_by | length > 0)]
 | group_by(.text)
 | map({
     name: .[0].name,

@@ -19,6 +19,8 @@ accepted = [
     "MPL-2.0",
     "CC0-1.0",
     "Unlicense",
+    # Barbacane's own crates and plugins; the script leaves them out of the file.
+    "AGPL-3.0-only",
 ]
 
 # The release binaries' targets, and the plugins'.
