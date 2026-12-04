@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **ci**: Coverage (full) may run for 120 minutes, and a run that times out opens or updates the `Coverage (full) failed` issue as a failed run does. Slower runners took up to 90 minutes, the old limit, and a timed-out run reported nothing.
 - **docs**: the pages search engines still list for removed features (`guide/ai-gateway.html`, `guide/middlewares/ai-gateway.html`, `guide/mcp.html`, `guide/web-ui.html`) redirect to the migration guide's Removed features, and `guide/middlewares.html` to `guide/middlewares/`; they answered `404`. The docs sitemap leaves out those redirect pages and `toc.html`, the sidebar frame, which is `noindex`.
 
 ## [1.0.0-rc.6] - 2026-12-04

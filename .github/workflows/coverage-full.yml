@@ -2,8 +2,8 @@ name: Coverage (full)
 
 # The full instrumented coverage run: unit + integration (the gateway driven as
 # an instrumented child process) + the control-plane tests over a real
-# PostgreSQL. It is heavy (~35 min), so it runs on main, nightly, and on demand
-# rather than on every pull request. The enforced floor lives here; the
+# PostgreSQL. It is heavy (60 to 90 min), so it runs on main, nightly, and on
+# demand rather than on every pull request. The enforced floor lives here; the
 # per-pull-request CI job runs a fast unit-only report instead.
 
 on:
@@ -27,7 +27,8 @@ jobs:
   coverage-full:
     name: Coverage (full)
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # Leaves room above the slowest runners, which take about 90 min.
+    timeout-minutes: 120
     services:
       postgres:
         image: postgres:16
@@ -120,11 +121,12 @@ jobs:
           path: lcov.info
           if-no-files-found: ignore
 
-  # A failed run that no pull request shows opens or updates an issue.
+  # A failed run that no pull request shows opens or updates an issue. A job
+  # that hits its timeout ends `cancelled`, which `failure()` does not see.
   report-failure:
     name: Report failure
     needs: [coverage-full]
-    if: ${{ failure() && (github.event_name == 'schedule' || github.event_name == 'push') }}
+    if: ${{ always() && (needs.coverage-full.result == 'failure' || needs.coverage-full.result == 'cancelled') && (github.event_name == 'schedule' || github.event_name == 'push') }}
     permissions:
       contents: read
       issues: write
