@@ -8,7 +8,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use dashmap::DashMap;
-use sha2::{Digest, Sha256};
 
 use crate::balancer::{pool_key, Endpoint, PoolKey};
 use crate::cache::ResponseCache;
@@ -46,11 +45,9 @@ impl InstanceKey {
 
 /// Compute a short hash of the given string.
 fn compute_hash(s: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(s.as_bytes());
-    let result = hasher.finalize();
+    let result = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, s.as_bytes());
     // Use first 16 chars of hex for reasonable uniqueness
-    hex::encode(&result[..8])
+    hex::encode(&result.as_ref()[..8])
 }
 
 /// Pool of WASM plugin instances.

@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use sha2::{Digest, Sha256};
+use aws_lc_rs::digest::{digest, SHA256};
 
 use crate::cache::PluginCache;
 use crate::download;
@@ -370,7 +370,7 @@ fn resolve_url_plugin(
 
     // Verify checksum if provided
     if let Some(expected) = &url_source.sha256 {
-        let actual = hex::encode(Sha256::digest(&downloaded.wasm_bytes));
+        let actual = hex::encode(digest(&SHA256, &downloaded.wasm_bytes));
         if actual != *expected {
             return Err(CompileError::PluginResolution(format!(
                 "plugin '{name}' checksum mismatch: expected {expected}, got {actual}"

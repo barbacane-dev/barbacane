@@ -1,6 +1,6 @@
 # Cryptography
 
-This page lists the cryptography each part of Barbacane uses, as an inventory for a security review or a post-quantum migration plan. Every TLS connection uses [rustls](https://github.com/rustls/rustls) with the [aws-lc-rs](https://github.com/aws/aws-lc-rs) backend, and artifact signatures, JWT verification and `random_get` use aws-lc-rs directly; a [FIPS build](fips.md) of the data plane swaps in the FIPS-validated AWS-LC module for all of them. SHA-256 comes from the `sha2` crate.
+This page lists the cryptography each part of Barbacane uses, as an inventory for a security review or a post-quantum migration plan. Every TLS connection uses [rustls](https://github.com/rustls/rustls) with the [aws-lc-rs](https://github.com/aws/aws-lc-rs) backend, and artifact signatures, JWT verification, `random_get` and the data plane's SHA-256 use aws-lc-rs directly; a [FIPS build](fips.md) of the data plane swaps in the FIPS-validated AWS-LC module for all of them. The control plane hashes API keys with the `sha2` crate.
 
 ## Post-quantum status
 

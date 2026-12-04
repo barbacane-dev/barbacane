@@ -16,7 +16,6 @@ use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::WebPkiClientVerifier;
 use rustls::{RootCertStore, ServerConfig};
-use sha2::{Digest, Sha256};
 
 /// The files and settings a listener's TLS configuration is built from.
 #[derive(Debug, Clone)]
@@ -201,13 +200,13 @@ fn read_certs(path: &Path, what: &str) -> Result<Vec<CertificateDer<'static>>, S
 
 /// A digest of the files `settings` names; `None` while one cannot be read.
 pub fn fingerprint(settings: &TlsSettings) -> Option<[u8; 32]> {
-    let mut digest = Sha256::new();
+    let mut digest = ::aws_lc_rs::digest::Context::new(&::aws_lc_rs::digest::SHA256);
     for path in settings.files() {
         let content = std::fs::read(path).ok()?;
-        digest.update((content.len() as u64).to_le_bytes());
-        digest.update(content);
+        digest.update(&(content.len() as u64).to_le_bytes());
+        digest.update(&content);
     }
-    Some(digest.finalize().into())
+    digest.finish().as_ref().try_into().ok()
 }
 
 /// Rebuild `config` from `settings` on SIGHUP, and when the files change,

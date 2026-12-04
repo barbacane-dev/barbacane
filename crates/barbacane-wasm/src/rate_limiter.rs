@@ -32,10 +32,12 @@ fn stored_key(key: &str) -> String {
     if key.len() <= MAX_KEY_BYTES {
         return key.to_string();
     }
-    use sha2::{Digest, Sha256};
     format!(
         "\u{0}sha256:{}",
-        hex::encode(Sha256::digest(key.as_bytes()))
+        hex::encode(aws_lc_rs::digest::digest(
+            &aws_lc_rs::digest::SHA256,
+            key.as_bytes()
+        ))
     )
 }
 

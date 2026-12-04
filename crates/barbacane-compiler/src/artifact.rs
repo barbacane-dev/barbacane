@@ -3,10 +3,10 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+use aws_lc_rs::digest::{digest, Context, SHA256};
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use tar::Builder;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1822,7 +1822,7 @@ fn compile_inner(
 
 /// Compute SHA-256 hash of bytes.
 fn compute_sha256(content: &[u8]) -> String {
-    hex::encode(Sha256::new().chain_update(content).finalize())
+    hex::encode(digest(&SHA256, content))
 }
 
 /// Compute a combined artifact hash from all individual input checksums.
@@ -1845,7 +1845,7 @@ fn compute_artifact_hash(
     capabilities_enforced: bool,
     waf: &WafConfig,
 ) -> String {
-    let mut hasher = Sha256::new();
+    let mut hasher = Context::new(&SHA256);
     // Source spec hashes (already sorted by filename before this call)
     for spec in source_specs {
         hasher.update(format!("source_spec:{}={}\n", spec.file, spec.sha256).as_bytes());
@@ -1895,7 +1895,7 @@ fn compute_artifact_hash(
         )
         .as_bytes(),
     );
-    format!("sha256:{}", hex::encode(hasher.finalize()))
+    format!("sha256:{}", hex::encode(hasher.finish()))
 }
 
 // ---------------------------------------------------------------------------
@@ -1982,7 +1982,7 @@ pub fn recompute_artifact_hash(manifest: &Manifest) -> String {
     }
     // Strings are written with `{:?}`, which quotes and escapes them, so no
     // value can pass for another field.
-    let mut hasher = Sha256::new();
+    let mut hasher = Context::new(&SHA256);
     hasher.update(
         format!(
             "{content}\nartifact_version={}\ncompiler_version={:?}\nroutes_count={}\n\
@@ -1995,7 +1995,7 @@ pub fn recompute_artifact_hash(manifest: &Manifest) -> String {
         )
         .as_bytes(),
     );
-    format!("sha256:{}", hex::encode(hasher.finalize()))
+    format!("sha256:{}", hex::encode(hasher.finish()))
 }
 
 /// Verify the manifest's `artifact_hash` is internally consistent with its
