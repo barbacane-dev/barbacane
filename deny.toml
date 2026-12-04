@@ -68,6 +68,11 @@ private = { ignore = true }
 # Flip to "deny" once the tree is clean.
 multiple-versions = "warn"
 wildcards = "warn"
+# Barbacane's own cryptography runs on aws-lc-rs, which a FIPS build switches to
+# its FIPS module. ring comes in only through these dependencies.
+deny = [
+    { crate = "ring", wrappers = ["async-nats", "rcgen", "rustls", "rustls-webpki", "tokio-websockets"] },
+]
 
 [sources]
 unknown-registry = "deny"

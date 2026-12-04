@@ -6,7 +6,18 @@ Barbacane uses [rustls](https://github.com/rustls/rustls) with the [aws-lc-rs](h
 
 ## How It Works
 
-By default, Barbacane links against `aws-lc-sys` (the non-FIPS build of AWS-LC). Enabling the `fips` feature switches the entire TLS stack to `aws-lc-fips-sys`, which is the FIPS-validated module.
+By default, Barbacane links against `aws-lc-sys` (the non-FIPS build of AWS-LC). Enabling the `fips` feature switches aws-lc-rs to `aws-lc-fips-sys`, which is the FIPS-validated module. Everything the data plane does through aws-lc-rs then runs in that module:
+
+- TLS on every connection, inbound and outbound
+- JWT signature verification for `jwt-auth` and `oidc-auth` (RSA and ECDSA)
+- Artifact signing and signature verification (Ed25519 and ML-DSA-87)
+- The random bytes plugins get from `random_get`
+
+Some cryptography stays outside the module:
+
+- SHA-256 hashes (artifact hashes, the `hash` capability) come from the `sha2` crate, and UUIDs from the `uuid` crate.
+- What a plugin computes itself, such as SigV4 signing in `s3`, runs inside WebAssembly.
+- The control plane has no `fips` feature: its TLS and its API key hashes use the default build.
 
 When FIPS mode is enabled:
 
