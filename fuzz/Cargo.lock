@@ -342,7 +342,6 @@ dependencies = [
  "home",
  "jsonschema",
  "reqwest 0.12.28",
- "ring",
  "serde",
  "serde-saphyr",
  "serde_json",
@@ -437,6 +436,7 @@ version = "1.0.0-rc.6"
 dependencies = [
  "anyhow",
  "async-nats",
+ "aws-lc-rs",
  "barbacane-plugin-sdk",
  "barbacane-telemetry",
  "base64",
@@ -450,7 +450,6 @@ dependencies = [
  "parking_lot",
  "regex-lite",
  "reqwest 0.12.28",
- "ring",
  "rskafka",
  "semver",
  "serde",

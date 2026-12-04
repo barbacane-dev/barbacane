@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **release**: every release publishes `THIRD-PARTY-LICENSES.txt`, the license texts and copyright notices of the third-party crates in the binaries and the plugins, and each image holds the file for its own contents in `/usr/share/doc/barbacane/`, next to Barbacane's `LICENSE`. CI writes it on every pull request, and fails when a crate's license cannot be determined or `about.toml` does not accept it.
 - **docs**: `LICENSING.md` says where Barbacane uses AWS-LC and under which licenses, in the released builds and in a FIPS build.
 
+### Changed
+
+- **compiler, data plane**: JWT signature verification (`jwt-auth`, `oidc-auth`), Ed25519 artifact signing and verification, and the random bytes `random_get` gives plugins run on aws-lc-rs, as TLS and ML-DSA-87 already did, so a FIPS build runs them in the FIPS module; they ran on `ring`, outside it. Keys, signatures and artifacts are unchanged: an Ed25519 key `barbacane key generate` wrote loads and signs as before. `deny.toml` bans `ring` except as a dependency of `async-nats`, `rcgen`, `rustls`, `rustls-webpki` and `tokio-websockets`. The [FIPS guide](docs/guide/fips.md) lists what a FIPS build covers and what stays outside the module (SHA-256 from `sha2`, UUIDs, plugin code).
+
 ## [1.0.0-rc.6] - 2026-12-04
 
 Post-quantum cryptography: a TLS policy that can require post-quantum key exchange, TLS 1.3 by default, TLS handshake metrics, and ML-DSA-87 artifact signatures. One change is breaking; it has an **Upgrade note (breaking)** below, and the [migration guide](docs/guide/migrating-to-1.0.md) covers it.

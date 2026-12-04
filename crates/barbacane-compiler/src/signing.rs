@@ -8,9 +8,10 @@
 //! `BARBACANE_TRUSTED_PUBKEY`: hex for Ed25519, `ml-dsa-87:` then hex for
 //! ML-DSA-87.
 
-use aws_lc_rs::signature::{PqdsaKeyPair, ML_DSA_87, ML_DSA_87_SIGNING};
+use aws_lc_rs::signature::{
+    Ed25519KeyPair, KeyPair, PqdsaKeyPair, UnparsedPublicKey, ED25519, ML_DSA_87, ML_DSA_87_SIGNING,
+};
 use base64::Engine as _;
-use ring::signature::{Ed25519KeyPair, KeyPair};
 
 /// The prefix of an ML-DSA-87 public key in `BARBACANE_TRUSTED_PUBKEY`.
 pub const ML_DSA_87_PREFIX: &str = "ml-dsa-87:";
@@ -66,13 +67,10 @@ impl SigningKey {
     pub fn public_key(&self) -> String {
         match self {
             Self::Ed25519(key) => hex::encode(key.public_key().as_ref()),
-            Self::MlDsa87(key) => {
-                use aws_lc_rs::signature::KeyPair as _;
-                format!(
-                    "{ML_DSA_87_PREFIX}{}",
-                    hex::encode(key.public_key().as_ref())
-                )
-            }
+            Self::MlDsa87(key) => format!(
+                "{ML_DSA_87_PREFIX}{}",
+                hex::encode(key.public_key().as_ref())
+            ),
         }
     }
 }
@@ -82,7 +80,7 @@ impl SigningKey {
 pub fn generate_signing_key(algorithm: SigningAlgorithm) -> Result<Vec<u8>, String> {
     match algorithm {
         SigningAlgorithm::Ed25519 => {
-            let rng = ring::rand::SystemRandom::new();
+            let rng = aws_lc_rs::rand::SystemRandom::new();
             Ed25519KeyPair::generate_pkcs8(&rng)
                 .map(|doc| doc.as_ref().to_vec())
                 .map_err(|e| format!("generating an Ed25519 key: {e}"))
@@ -145,16 +143,12 @@ impl TrustedKey {
     /// Whether `signature` is this key's signature of `message`.
     pub fn verifies(&self, message: &[u8], signature: &[u8]) -> bool {
         match self.algorithm {
-            SigningAlgorithm::Ed25519 => {
-                ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &self.bytes)
-                    .verify(message, signature)
-                    .is_ok()
-            }
-            SigningAlgorithm::MlDsa87 => {
-                aws_lc_rs::signature::UnparsedPublicKey::new(&ML_DSA_87, &self.bytes)
-                    .verify(message, signature)
-                    .is_ok()
-            }
+            SigningAlgorithm::Ed25519 => UnparsedPublicKey::new(&ED25519, &self.bytes)
+                .verify(message, signature)
+                .is_ok(),
+            SigningAlgorithm::MlDsa87 => UnparsedPublicKey::new(&ML_DSA_87, &self.bytes)
+                .verify(message, signature)
+                .is_ok(),
         }
     }
 }
@@ -189,6 +183,34 @@ mod tests {
 
     /// Its public key, from the same section.
     const RFC8410_PUBLIC: &str = "19bf44096984cdfe8541bac167dc3b96c85086aa30b6b6cb0c5c38ad703166e1";
+
+    /// An Ed25519 key `ring` 0.17 generated: a PKCS#8 v2 document, as
+    /// `barbacane key generate` writes one.
+    const RING_KEY: &[u8] = include_bytes!("../../../tests/fixtures/signing/ed25519.pk8");
+
+    /// Its public key, and its signature of [`RING_MESSAGE`], both from `ring`.
+    const RING_PUBLIC: &str = "73b89a0409b6669ccbd25904bd085846cb2c2dfc15dbfd276ebb4b184b283acb";
+    const RING_SIGNATURE: &str = "f647ab555859eedeaaffc97012110681f098c6e2e7080e72bccdeceeebe5bd86e6493023ad4fca450d26a2a578ed8ad56fce954d143458e530ff803460032d09";
+    const RING_MESSAGE: &[u8] = b"barbacane signing fixture";
+
+    #[test]
+    fn a_key_ring_generated_loads_and_signs_as_ring_did() {
+        let key = load_signing_key(RING_KEY).unwrap();
+        assert_eq!(key.algorithm(), SigningAlgorithm::Ed25519);
+        assert_eq!(key.public_key(), RING_PUBLIC);
+        assert_eq!(hex::encode(key.sign(RING_MESSAGE).unwrap()), RING_SIGNATURE);
+        let trusted = TrustedKey::parse(RING_PUBLIC).unwrap();
+        assert!(trusted.verifies(RING_MESSAGE, &hex::decode(RING_SIGNATURE).unwrap()));
+    }
+
+    #[test]
+    fn a_generated_ed25519_key_is_a_pkcs8_v2_document_as_ring_writes() {
+        let key = generate_signing_key(SigningAlgorithm::Ed25519).unwrap();
+        assert_eq!(key.len(), RING_KEY.len());
+        // SEQUENCE, version 1 (v2), the Ed25519 OID, the seed, then [1] the public key.
+        assert_eq!(key[..16], RING_KEY[..16]);
+        assert_eq!(key[48..51], RING_KEY[48..51]);
+    }
 
     #[test]
     fn a_generated_key_loads_and_has_a_32_byte_public_key() {

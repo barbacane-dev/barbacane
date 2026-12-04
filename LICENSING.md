@@ -60,7 +60,8 @@ for its own contents in `/usr/share/doc/barbacane/`, next to `LICENSE`.
 
 Barbacane's cryptography comes from AWS-LC, a library built on code from
 BoringSSL and OpenSSL, through `aws-lc-rs`: rustls uses it for TLS, and
-Barbacane calls it directly for ML-DSA-87 artifact signatures. The released
+Barbacane calls it directly for artifact signatures, JWT verification and
+the random bytes plugins get. The released
 binaries and images link `aws-lc-sys`, under ISC, Apache-2.0, MIT and
 BSD-3-Clause. A [FIPS build](docs/guide/fips.md), which you build yourself and
 no release ships, links `aws-lc-fips-sys` in its place, which also includes code

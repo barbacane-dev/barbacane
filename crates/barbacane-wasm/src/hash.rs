@@ -65,7 +65,7 @@ mod tests {
 
     /// An independent SHA-256, so the tests do not check sha2 against itself.
     fn oracle(data: &[u8]) -> Vec<u8> {
-        ring::digest::digest(&ring::digest::SHA256, data)
+        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, data)
             .as_ref()
             .to_vec()
     }

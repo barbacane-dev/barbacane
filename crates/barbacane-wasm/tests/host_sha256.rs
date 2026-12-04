@@ -117,7 +117,7 @@ fn run(call: &Call, limits: PluginLimits) -> Result<(i32, Vec<u8>), WasmError> {
 }
 
 fn sha256(data: &[u8]) -> Vec<u8> {
-    ring::digest::digest(&ring::digest::SHA256, data)
+    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, data)
         .as_ref()
         .to_vec()
 }

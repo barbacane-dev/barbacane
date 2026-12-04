@@ -2525,7 +2525,7 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
             "wasi_snapshot_preview1",
             "random_get",
             |mut caller: Caller<'_, PluginState>, buf_ptr: i32, buf_len: i32| -> i32 {
-                use ring::rand::SecureRandom;
+                use aws_lc_rs::rand::SecureRandom;
                 let memory = match caller.get_export("memory").and_then(|e| e.into_memory()) {
                     Some(m) => m,
                     None => return 1,
@@ -2537,7 +2537,7 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                     return 1;
                 }
                 // Fail closed: never fall back to predictable bytes on RNG error.
-                let rng = ring::rand::SystemRandom::new();
+                let rng = aws_lc_rs::rand::SystemRandom::new();
                 if rng.fill(&mut data[start..end]).is_err() {
                     return 1;
                 }

@@ -1,11 +1,11 @@
 //! Cryptographic signature verification for WASM plugin host functions.
 //!
-//! Provides JWT signature verification using `ring` for RSA and ECDSA
+//! Provides JWT signature verification using `aws-lc-rs` for RSA and ECDSA
 //! algorithms. Called by `host_verify_signature` to keep crypto in trusted
 //! host code rather than inside the WASM sandbox.
 
+use aws_lc_rs::signature;
 use base64::Engine;
-use ring::signature;
 use serde::Deserialize;
 
 /// Request from a WASM plugin to verify a cryptographic signature.
@@ -79,8 +79,8 @@ fn verify_rsa(req: &VerifySignatureRequest, message: &[u8], sig: &[u8]) -> Resul
     let n_bytes = decode_b64url(n_b64).map_err(|e| format!("invalid base64url in n: {}", e))?;
     let e_bytes = decode_b64url(e_b64).map_err(|e| format!("invalid base64url in e: {}", e))?;
 
-    // Verify directly from the modulus/exponent via ring instead of hand-building
-    // a DER SubjectPublicKeyInfo.
+    // Verify directly from the modulus/exponent instead of hand-building a DER
+    // SubjectPublicKeyInfo.
     let public_key = signature::RsaPublicKeyComponents {
         n: n_bytes,
         e: e_bytes,
@@ -345,5 +345,86 @@ mod tests {
         let result = verify_signature(&req);
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("unsupported EC algorithm"));
+    }
+
+    // Signatures OpenSSL made over VALID_MESSAGE: one 2048-bit RSA key with
+    // PKCS#1 v1.5 and SHA-256, -384 and -512, a P-256 and a P-384 key with ECDSA,
+    // as JWS encodes them (r || s).
+    const VALID_MESSAGE: &str = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJiYXJiYWNhbmUifQ";
+    const VALID_RSA_N: &str = "u5VEJBy5uycXhJrk7mGytUYMyEUtJDyMNbMm9TnesbMBZDJ62hJsAnLouoJr4xy8dqF7w2h3NaP6UPr3dZZH-fIWJmw-cR4BKWNiQD5Ftg-W3oxTBz_51YM9rHRyOg1ahlcx1iV18hwTg_sI8oN2IqXVuGvUkgqrceEMeICzD_jxTCzbFMhfKAWJCeuivY8ke_x8BIFIY39SKjwxcIUrGwvwZQa_udHzJQZbd8Qe1KgdO7rxugXvXHZMERvDGaBMnmm5laaKpVvb4K_gftfOZgeNNpy3oJSl3ZsNuIteilJKBA8mcT940IFcWdY0PcyDQttaclh2-bXCqRCfAOudyw";
+    const VALID_RSA_E: &str = "AQAB";
+    const RS256_SIGNATURE: &str = "n4FPPVjeWsktSvCrvw0hpSS7pbCOTtBHxfdnkaXO1IpxO9ackW-axlxJ7Ic7yqnwo5mFIfSgtPzLNscguQl9xMlMkr9Ko4qkirAf5WYQ87qw5sY-chfUS_cOI63c0n_yar0GsR3lL32Y-BrqKH58OUOrOCwkb4XIzwTfjfDRhEAOreUjWOCCIQNjeVn5lGBWk429hag1VUrVyC9PsqOvi2WcIACIYfAlIRXGsCREKdmbhQHhpfnO5jjKEoC_JRK7Mzo2gTdurU3nGcgKMbQfOXuVhJmWGc1mVTO24y9eSTTJvEppoNdZ1-pDFgTSnvXw0m_mlZk0TqgNmaxqyP6OCA";
+    const RS384_SIGNATURE: &str = "IMLJCxThfIRErzBQWPcquA4E38q5qma-_P7GEaTtsI2rK1CPtdmOaKVNJMshui6RL3mdry9ZYvT0iU8fwgmyXewW9VWia_NFQPV24W6ExlabEUUTignHuHS7jfljOrBX0D6G-ioQjiHl3RCmIZJSB_BtdFp3b9tPiybwKAVSa3At3umw4vdGr8PkxXOGKBP8g2DcLOKDydBYrtNZcgxBJEurSpJvx32IjjncOaDn6vro0lSeZMCXAQQqOpw5x9jfA9auUEmzeeeOOcLhnjGTz9p13wYon-Ofp3J6ZD15o_0BRhnskuBqjDWpoqSSJzK1HrIMEdInJ9wt-td1F2-nzA";
+    const RS512_SIGNATURE: &str = "R4MoivnsCpBKh9OrQD-4U8ePhzeE9Zq1-8sv9Xj23X0ySVjM_8oEIQgwFRVYea9ZPU3o5Bh5gsw0PoX44YJCRYVcLUoVmAHoUyPvHIdepN6B1kGYrhqU2HAUJANIS4F_nr1yrEXeA3oe3M3_lXxxKRwrSNgooSvYwsp9vPu9X2-dAId4gZFCqQH3_rv1zyjW-vl8QqlMndZVqay-9ucSG-YD77QpeM233rtJFsp0Wq1g2YpMCoys_eTbvfoesE9QWQO0g6JAuf2xsCcOQ15Wpj79J6ghogjsFJdgzUefGKeztYQx8DRb_xCbbhu-SgGuZGXmBlQ-dkPXBCUnM457yg";
+    const ES256_X: &str = "z5wgvLJ1fyUKpXBuNJ6MX_d05LY2bv-CzOy4kI9bXVg";
+    const ES256_Y: &str = "6iSm95wzzhU02wjNl0PfAc-xdepQNedm9VvZsBUJARs";
+    const ES256_SIGNATURE: &str =
+        "7_QLG60FdVT65i58b0m05hVse2YH-W4eKxrzZbau0zkllg-_NQzgbuh1ZNsz0_PdZvlPx3uLNkbtr8jjlpcXPA";
+    const ES384_X: &str = "uEfi6dgTacSCqDNvOTCwk7eJcQTeDt5ym02PW4AzllGxYq6y7Pu-urxBKzPkncpe";
+    const ES384_Y: &str = "jEKonig00HuW3YMpWzfJvJahPWxvsbQNSNGHKKnmlccFZ9wPzzwTkC3VZ9Fx1nq4";
+    const ES384_SIGNATURE: &str = "9v1t7DXgD3bW5YlKIkawx5O1R-KkbMxkdrhK2WjSY0lM6EkcIPqVff3tm2IXQK1Dvnk_3h33tKQmXFPIo70v3RDGZsj6dJog8qx7_8S23MvoYrHHQSL7o0-xqIB-8ADH";
+
+    fn valid_request(
+        algorithm: &str,
+        jwk: JwkPublicKey,
+        signature: &str,
+    ) -> VerifySignatureRequest {
+        VerifySignatureRequest {
+            algorithm: algorithm.to_string(),
+            jwk,
+            message: VALID_MESSAGE.to_string(),
+            signature: decode_b64url(signature).unwrap(),
+        }
+    }
+
+    fn rsa_jwk() -> JwkPublicKey {
+        JwkPublicKey {
+            kty: "RSA".to_string(),
+            n: Some(VALID_RSA_N.to_string()),
+            e: Some(VALID_RSA_E.to_string()),
+            x: None,
+            y: None,
+            crv: None,
+        }
+    }
+
+    fn ec_jwk(crv: &str, x: &str, y: &str) -> JwkPublicKey {
+        JwkPublicKey {
+            kty: "EC".to_string(),
+            n: None,
+            e: None,
+            x: Some(x.to_string()),
+            y: Some(y.to_string()),
+            crv: Some(crv.to_string()),
+        }
+    }
+
+    #[test]
+    fn valid_rsa_signatures_verify() {
+        for (algorithm, signature) in [
+            ("RS256", RS256_SIGNATURE),
+            ("RS384", RS384_SIGNATURE),
+            ("RS512", RS512_SIGNATURE),
+        ] {
+            let req = valid_request(algorithm, rsa_jwk(), signature);
+            assert_eq!(verify_signature(&req), Ok(true), "{algorithm}");
+        }
+    }
+
+    #[test]
+    fn valid_ecdsa_signatures_verify() {
+        let es256 = valid_request("ES256", ec_jwk("P-256", ES256_X, ES256_Y), ES256_SIGNATURE);
+        assert_eq!(verify_signature(&es256), Ok(true));
+        let es384 = valid_request("ES384", ec_jwk("P-384", ES384_X, ES384_Y), ES384_SIGNATURE);
+        assert_eq!(verify_signature(&es384), Ok(true));
+    }
+
+    #[test]
+    fn a_signature_does_not_verify_under_another_hash_or_message() {
+        let req = valid_request("RS384", rsa_jwk(), RS256_SIGNATURE);
+        assert_eq!(verify_signature(&req), Ok(false));
+        let mut req = valid_request("ES256", ec_jwk("P-256", ES256_X, ES256_Y), ES256_SIGNATURE);
+        req.message.push('x');
+        assert_eq!(verify_signature(&req), Ok(false));
     }
 }

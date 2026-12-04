@@ -70,8 +70,8 @@ hex.workspace = true
 # Base64 (for binary body encoding)
 base64.workspace = true
 
-# Crypto (for host_verify_signature)
-ring.workspace = true
+# Crypto (host_verify_signature, random_get)
+aws-lc-rs.workspace = true
 
 # UUID generation (for host_uuid_generate)
 uuid.workspace = true
