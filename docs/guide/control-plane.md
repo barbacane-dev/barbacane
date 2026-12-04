@@ -356,7 +356,7 @@ Migrations run on startup; `--migrate=false` skips them.
 | `DATABASE_URL` | PostgreSQL connection string, as `--database-url` takes it |
 | `BARBACANE_CONTROL_ADMIN_TOKEN` | **Required**, at least 32 bytes. Bearer token every API request carries, except `GET /health`, `GET /ready`, `GET /openapi`, `GET /docs` and the data-plane WebSocket, which take none; `GET /artifacts/{id}/download` and `GET /projects/{id}/deployment` take it or a data-plane API key of the project. The server refuses to start without it |
 | `BARBACANE_CONTROL_ADMIN_TOKEN_PREVIOUS` | The token being replaced, accepted during a rotation |
-| `BARBACANE_SIGNING_KEY` | Path to the Ed25519 key that signs every artifact the control plane compiles; unset, artifacts are built unsigned |
+| `BARBACANE_SIGNING_KEY` | Path to the Ed25519 or ML-DSA-87 key that signs every artifact the control plane compiles; unset, artifacts are built unsigned |
 | `BARBACANE_CONTROL_ALLOWED_ORIGINS` | Comma-separated allowlist of browser origins for CORS; unset means no cross-origin access |
 | `RUST_LOG` | Log level (trace, debug, info, warn, error); every request that changes something is logged at `info` with its method, path and status |
 

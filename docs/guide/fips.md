@@ -117,6 +117,14 @@ When FIPS mode is active, rustls restricts the available cipher suites to FIPS-a
 
 > **Note:** ChaCha20-Poly1305 cipher suites are **not** available in FIPS mode, as ChaCha20 is not FIPS-approved.
 
+TLS 1.2 suites apply only with `--tls-min-version 1.2`.
+
+## Post-Quantum Key Exchange
+
+A FIPS build keeps the key exchange groups FIPS mode approves. Under the default `--tls-policy prefer-post-quantum` the listener offers X25519MLKEM768, then P-256 and P-384; X25519 alone is not approved and is left out. X25519MLKEM768 counts as approved because its ML-KEM share comes first, the order SP 800-56C Rev. 2 requires of a hybrid shared secret. `--tls-policy post-quantum` offers X25519MLKEM768, SecP256r1MLKEM768, ML-KEM-1024 and ML-KEM-768, and `cnsa2` ML-KEM-1024 alone.
+
+rustls treats the ML-KEM groups as approved whenever AWS-LC runs in FIPS mode. If your assessor requires a validated ML-KEM implementation, check that the AWS-LC module's certificate covers ML-KEM.
+
 ## Platform Support
 
 | Platform | FIPS Build | Notes |

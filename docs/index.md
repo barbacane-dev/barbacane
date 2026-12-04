@@ -90,6 +90,7 @@ The gateway serves only artifacts signed by the key it pins; see [artifact signi
 - [Observability](guide/observability.md) - Metrics, logging, and distributed tracing
 - [Control Plane](guide/control-plane.md) - REST API for spec and artifact management
 - [Linting with Vacuum](guide/vacuum.md) - Lint specs against the Barbacane ruleset
+- [Cryptography](guide/cryptography.md) - The algorithms each part uses, and their post-quantum status
 - [FIPS 140-3](guide/fips.md) - Cryptography with the FIPS-validated module
 
 ### Reference

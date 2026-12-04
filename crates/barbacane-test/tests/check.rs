@@ -93,9 +93,14 @@ fn mock_artifact(dir: &Path, signing_key: Option<&Path>) -> PathBuf {
 
 /// A new signing key in `dir` and its public key.
 fn signing_key(dir: &Path, name: &str) -> (PathBuf, String) {
+    signing_key_of(dir, name, "ed25519")
+}
+
+/// A new signing key of `algorithm` in `dir` and its public key.
+fn signing_key_of(dir: &Path, name: &str, algorithm: &str) -> (PathBuf, String) {
     let key = dir.join(name);
     let generate = Command::new(binary())
-        .args(["key", "generate", "--out"])
+        .args(["key", "generate", "--algorithm", algorithm, "--out"])
         .arg(&key)
         .output()
         .expect("generate a key");
@@ -172,6 +177,39 @@ fn an_artifact_signed_by_another_key_fails() {
     assert_eq!(output.status.code(), Some(1), "{stdout}{stderr}");
     assert!(stderr.contains("signature check failed"), "{stderr}");
     assert!(stdout.is_empty(), "{stdout}");
+}
+
+#[test]
+fn an_ml_dsa_87_signed_artifact_passes_only_with_its_key() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (key, public) = signing_key_of(dir.path(), "signing.der", "ml-dsa-87");
+    assert!(public.starts_with("ml-dsa-87:"), "{public}");
+    let artifact = mock_artifact(dir.path(), Some(&key));
+
+    let output = check(
+        &artifact,
+        &[],
+        &[("BARBACANE_TRUSTED_PUBKEY", &public), SECRET],
+    );
+    let (stdout, stderr) = text(&output);
+    assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains("ML-DSA-87"), "{stdout}");
+
+    for (name, algorithm) in [("other-ml.der", "ml-dsa-87"), ("other-ed.der", "ed25519")] {
+        let (_, other) = signing_key_of(dir.path(), name, algorithm);
+        let output = check(
+            &artifact,
+            &[],
+            &[("BARBACANE_TRUSTED_PUBKEY", &other), SECRET],
+        );
+        let (stdout, stderr) = text(&output);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{algorithm}: {stdout}{stderr}"
+        );
+        assert!(stderr.contains("signature check failed"), "{stderr}");
+    }
 }
 
 #[test]

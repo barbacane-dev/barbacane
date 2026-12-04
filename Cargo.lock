@@ -445,6 +445,7 @@ dependencies = [
 name = "barbacane-compiler"
 version = "1.0.0-rc.5"
 dependencies = [
+ "aws-lc-rs",
  "barbacane-waf",
  "base64",
  "chrono",

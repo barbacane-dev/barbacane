@@ -112,7 +112,7 @@ Client
 ### 4.1 TLS Termination
 
 - Handled by `rustls`.
-- TLS 1.2 minimum, TLS 1.3 preferred.
+- TLS 1.3 minimum by default (`--tls-min-version 1.2` admits TLS 1.2); hybrid post-quantum key exchange preferred (`--tls-policy`).
 - If no TLS cert/key is configured, the data plane listens on plain HTTP (development only).
 - ALPN negotiation for HTTP/2 support over TLS.
 

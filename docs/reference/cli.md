@@ -433,16 +433,16 @@ The codes are those `serve` exits with for the same failures.
 
 ## barbacane key
 
-Manage the Ed25519 keys that sign artifacts.
+Manage the keys that sign artifacts: Ed25519 or ML-DSA-87.
 
 ```bash
-barbacane key generate --out <FILE>
+barbacane key generate --out <FILE> [--algorithm ed25519|ml-dsa-87]
 barbacane key public --key <FILE>
 ```
 
 | Command | Description |
 |---------|-------------|
-| `generate --out <FILE>` | Write a new PKCS#8 signing key to `<FILE>`, readable by its owner only, and print its public key. An existing file is not overwritten |
+| `generate --out <FILE>` | Write a new PKCS#8 signing key to `<FILE>`, readable by its owner only, and print its public key. An existing file is not overwritten. `--algorithm` is `ed25519` (default) or `ml-dsa-87`, a post-quantum signature (FIPS 204) |
 | `public --key <FILE>` | Print the public key of a signing key (PKCS#8, DER or PEM), as `BARBACANE_TRUSTED_PUBKEY` takes it |
 
 ```bash
@@ -650,7 +650,8 @@ The examples below assume the key is set.
 | `--allow-unsigned` | No | `false` | Load artifacts no trusted key has signed, when `BARBACANE_TRUSTED_PUBKEY` is unset (development and testing only; every load logs a warning) |
 | `--tls-cert` | No | - | Path to TLS certificate file (PEM format) |
 | `--tls-key` | No | - | Path to TLS private key file (PEM format) |
-| `--tls-min-version` | No | `1.2` | Minimum TLS version (`1.2` or `1.3`) |
+| `--tls-min-version` | No | `1.3` | Minimum TLS version (`1.2` or `1.3`). Post-quantum key exchange needs TLS 1.3 |
+| `--tls-policy` | No | `prefer-post-quantum` | Key exchange and cipher suites the listener accepts: `prefer-post-quantum`, `post-quantum` or `cnsa2`. See [TLS policy](#tls-policy) |
 | `--tls-client-ca` | No | - | CA certificates (PEM) that client certificates must chain to; every client then presents one (mutual TLS). Requires `--tls-cert`. See [Client certificates](#client-certificates) |
 | `--tls-reload-interval` | No | `60` | Seconds between checks of the certificate, key and client CA files; changed files are loaded without a restart. `0` turns the check off; `SIGHUP` reloads at any time. See [Reloading certificates](#reloading-certificates) |
 | `--keepalive-timeout` | No | `60` | HTTP/1.1 keep-alive idle timeout in seconds; also the deadline for a request's headers (HTTP/1.1) and for its body (both protocols), answered 408 when missed. On HTTP/2 the gateway pings the client every 20 seconds and closes the connection when a ping goes unanswered for this long; an idle HTTP/2 connection whose client answers stays open |
@@ -733,17 +734,18 @@ barbacane serve --artifact api.bca \
   --tls-key /path/to/server.key
 ```
 
-For maximum security with TLS 1.3 only (modern clients):
+To also serve clients that only speak TLS 1.2:
 
 ```bash
 barbacane serve --artifact api.bca \
   --tls-cert /path/to/server.crt \
   --tls-key /path/to/server.key \
-  --tls-min-version 1.3
+  --tls-min-version 1.2
 ```
 
 **TLS Configuration:**
-- Minimum TLS version: 1.2 (default) or 1.3 (via `--tls-min-version`)
+- Minimum TLS version: 1.3 (default) or 1.2 (via `--tls-min-version`)
+- Hybrid post-quantum key exchange (X25519MLKEM768) preferred; see [TLS policy](#tls-policy)
 - Modern cipher suites (via aws-lc-rs)
 - ALPN support for HTTP/2 and HTTP/1.1
 
@@ -753,6 +755,38 @@ barbacane serve --artifact api.bca \
 - Both `--tls-cert` and `--tls-key` must be provided together
 
 Without `--tls-cert`, a gateway listening on an address other than loopback (the default `0.0.0.0:8080` included) logs a warning at start: `listening in plaintext on <address>`. Behind a load balancer or proxy that terminates TLS, the warning is expected.
+
+#### TLS policy
+
+`--tls-policy` sets the key exchange groups and cipher suites the listener accepts:
+
+| Policy | Key exchange | Cipher suites | TLS versions |
+|--------|--------------|---------------|--------------|
+| `prefer-post-quantum` (default) | X25519MLKEM768 first, then X25519, P-256 and P-384 for clients without it | AES-256-GCM, AES-128-GCM, ChaCha20-Poly1305 | Per `--tls-min-version` |
+| `post-quantum` | X25519MLKEM768, SecP256r1MLKEM768, ML-KEM-1024, ML-KEM-768 | AES-256-GCM, AES-128-GCM, ChaCha20-Poly1305 | 1.3 |
+| `cnsa2` | ML-KEM-1024 | AES-256-GCM | 1.3 |
+
+The ML-KEM groups (FIPS 203) protect the session keys against an adversary who records traffic today and breaks classical key exchange later. The hybrid groups combine ML-KEM with an elliptic curve, so a session is as strong as the stronger of the two. Current browsers, Go, OpenSSL 3.5 and rustls offer X25519MLKEM768 by default.
+
+`post-quantum` and `cnsa2` refuse a client that offers no group they accept, during the handshake. They need TLS 1.3: the gateway does not start with `--tls-min-version 1.2`. Browsers offer X25519MLKEM768, so `post-quantum` serves them; they do not offer ML-KEM-1024 by default, so `cnsa2` suits clients you control, such as OpenSSL 3.5 and later (`-groups MLKEM1024`).
+
+`cnsa2` sets the key exchange and the cipher suite to what CNSA 2.0 requires; a CNSA 2.0 deployment also needs a certificate that CNSA 2.0 accepts. The listener serves ML-DSA-87 certificates (an `ML-DSA-87` key from `openssl genpkey`, OpenSSL 3.5 and later), and ECDSA P-384 ones during the transition:
+
+```bash
+openssl genpkey -algorithm ML-DSA-87 -out server.key
+openssl req -x509 -key server.key -out server.crt -days 365 \
+  -subj /CN=api.example.com -addext subjectAltName=DNS:api.example.com
+barbacane serve --artifact api.bca \
+  --tls-cert server.crt --tls-key server.key --tls-policy cnsa2
+```
+
+To see what clients negotiate before tightening the policy, watch `barbacane_tls_handshakes_total`: its `key_exchange` label names the group of each completed handshake, and `barbacane_tls_handshake_failures_total{reason="incompatible"}` counts the clients a policy refuses. See [Observability](../guide/observability.md).
+
+```bash
+barbacane serve --artifact api.bca \
+  --tls-cert server.crt --tls-key server.key \
+  --tls-policy post-quantum
+```
 
 #### Client certificates
 
@@ -1143,7 +1177,7 @@ The server reads these environment variables:
 |----------|----------|-------------|
 | `DATABASE_URL` | Yes, or `--database-url` | PostgreSQL connection URL |
 | `BARBACANE_CONTROL_ADMIN_TOKEN` | Yes | Bearer token every API request carries, except the [public endpoints](#api-endpoints). The server refuses to start without it |
-| `BARBACANE_SIGNING_KEY` | No | Path to the Ed25519 key that signs every artifact the control plane compiles (see [artifact signing](configuration.md#artifact-signing-quickstart)) |
+| `BARBACANE_SIGNING_KEY` | No | Path to the Ed25519 or ML-DSA-87 key that signs every artifact the control plane compiles (see [artifact signing](configuration.md#artifact-signing-quickstart)) |
 | `BARBACANE_CONTROL_ALLOWED_ORIGINS` | No | Comma-separated allowlist of browser origins for CORS; unset means no cross-origin access |
 | `RUST_LOG` | No | Log filter (`error`, `warn`, `info`, `debug`, `trace`) |
 

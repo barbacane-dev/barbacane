@@ -15,7 +15,7 @@ Do the steps in this order: compile artifacts with the new compiler, then upgrad
 
 ### Artifacts must be signed, and the data plane must know the key
 
-`barbacane serve` refuses to start unless `BARBACANE_TRUSTED_PUBKEY` names the Ed25519 public key your artifacts are signed with, and then loads only artifacts carrying that signature, at startup and on every hot reload.
+`barbacane serve` refuses to start unless `BARBACANE_TRUSTED_PUBKEY` names the public key your artifacts are signed with (Ed25519, or ML-DSA-87 for a post-quantum signature), and then loads only artifacts carrying that signature, at startup and on every hot reload.
 
 ```bash
 barbacane key generate --out signing.pk8          # once; keep it out of the repository
@@ -50,6 +50,11 @@ An artifact compiled without a manifest, with `barbacane_compiler::compile` from
 - The request body must arrive within `--keepalive-timeout` seconds (60 by default), the deadline its headers already had; a body still incomplete at the deadline is answered `408` and the connection closed.
 - `http-upstream`, `ws-upstream`, `lambda` and `fire-and-forget` send `X-Forwarded-For` and `X-Real-IP` set to the client the gateway resolved, and drop the client's own `X-Forwarded-For`, `X-Real-IP` and `Forwarded`. A backend behind a load balancer that wrote the chain sees the load balancer's address unless it is listed in `--trusted-proxies`.
 - An IPv4 client of a dual-stack listener is reported as its IPv4 address (`10.0.0.1`, not `::ffff:10.0.0.1`) to plugins, the WAF and logs. In `ip-restriction`, a rule like `::/0` no longer covers IPv4 clients; write `0.0.0.0/0`, and write `10.0.0.0/8` for what was `::ffff:10.0.0.0/104`.
+
+### TLS 1.3 by default
+
+- A TLS listener accepts TLS 1.3 only, where it also accepted TLS 1.2. A client that speaks only TLS 1.2 fails the handshake; `--tls-min-version 1.2` admits it again, with classical key exchange, since post-quantum key exchange needs TLS 1.3. After the upgrade, `barbacane_tls_handshake_failures_total{reason="incompatible"}` counts the clients refused.
+- Key exchange prefers hybrid post-quantum X25519MLKEM768, as 0.12 did; `--tls-policy` can now require post-quantum key exchange (see [TLS policy](../reference/cli.md#tls-policy)).
 
 ### Shutdown and reload
 

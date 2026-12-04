@@ -80,7 +80,7 @@ Metadata about the artifact.
 | `checksums` | object | SHA-256 checksums for integrity: `routes.json`, each plugin WASM, and the WAF rule set and phrase lists |
 | `capabilities_enforced` | bool | Whether per-plugin `host_functions` are authoritative and enforced on load (WA-1) |
 | `artifact_hash` | string | Combined SHA-256 fingerprint (see below) |
-| `signature` | string? | Detached Ed25519 signature over `artifact_hash` (present when signed with `BARBACANE_SIGNING_KEY`) |
+| `signature` | string? | Detached signature over `artifact_hash`, hex: Ed25519 or ML-DSA-87, as the signing key is (present when signed with `BARBACANE_SIGNING_KEY`) |
 | `signing_public_key` | string? | Hex public key the signature was produced with (informational) |
 | `provenance` | object | Build provenance metadata |
 | `provenance.commit` | string? | Git commit SHA (if provided via `--provenance-commit`) |
