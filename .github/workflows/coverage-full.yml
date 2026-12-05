@@ -122,11 +122,12 @@ jobs:
           if-no-files-found: ignore
 
   # A failed run that no pull request shows opens or updates an issue. A job
-  # that hits its timeout ends `cancelled`, which `failure()` does not see.
+  # that times out ends `cancelled`, which `failure()` misses; a cancelled run
+  # does not report.
   report-failure:
     name: Report failure
     needs: [coverage-full]
-    if: ${{ always() && (needs.coverage-full.result == 'failure' || needs.coverage-full.result == 'cancelled') && (github.event_name == 'schedule' || github.event_name == 'push') }}
+    if: ${{ !cancelled() && (failure() || contains(needs.*.result, 'cancelled')) && (github.event_name == 'schedule' || github.event_name == 'push') }}
     permissions:
       contents: read
       issues: write
