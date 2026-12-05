@@ -107,11 +107,13 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@v5
 
-  # A failed run that no pull request shows opens or updates an issue.
+  # A failed run that no pull request shows opens or updates an issue. A job
+  # that times out ends `cancelled`, which `failure()` misses; a cancelled run
+  # does not report.
   report-failure:
     name: Report failure
     needs: [build, deploy]
-    if: ${{ failure() && github.event_name == 'push' }}
+    if: ${{ !cancelled() && (failure() || contains(needs.*.result, 'cancelled')) && github.event_name == 'push' }}
     permissions:
       contents: read
       issues: write

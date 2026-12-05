@@ -103,11 +103,13 @@ jobs:
           echo "::error::${#findings[@]} input(s) kept, in $(cut -f3 findings.tsv | sed -E 's/[0-9]+/N/g' | sort -u | wc -l) distinct message(s); see the summary above and the uploaded artifact"
           exit 1
 
-  # A failed run that no pull request shows opens or updates an issue.
+  # A failed run that no pull request shows opens or updates an issue. A job
+  # that times out ends `cancelled`, which `failure()` misses; a cancelled run
+  # does not report.
   report-failure:
     name: Report failure
     needs: [fuzz]
-    if: ${{ failure() && github.event_name == 'schedule' }}
+    if: ${{ !cancelled() && (failure() || contains(needs.*.result, 'cancelled')) && github.event_name == 'schedule' }}
     permissions:
       contents: read
       issues: write
