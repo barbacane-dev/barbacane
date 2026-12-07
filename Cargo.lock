@@ -633,6 +633,7 @@ dependencies = [
  "regex-lite",
  "reqwest 0.12.28",
  "rskafka",
+ "rustls",
  "semver",
  "serde",
  "serde_json",
@@ -648,6 +649,7 @@ dependencies = [
  "wasmparser 0.254.2",
  "wasmtime",
  "wat",
+ "webpki-roots 1.0.11",
 ]
 
 [[package]]
@@ -4124,9 +4126,11 @@ dependencies = [
  "parking_lot",
  "rand 0.8.6",
  "rsasl",
+ "rustls",
  "snap",
  "thiserror 1.0.69",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "zstd",
 ]

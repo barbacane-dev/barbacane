@@ -55,6 +55,8 @@ bytes.workspace = true
 
 # Kafka client (for host_kafka_publish)
 rskafka.workspace = true
+rustls.workspace = true
+webpki-roots.workspace = true
 chrono.workspace = true
 
 # Sync primitives (for circuit breaker)

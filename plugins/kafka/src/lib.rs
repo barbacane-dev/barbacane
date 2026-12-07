@@ -33,6 +33,10 @@ pub struct KafkaDispatcher {
     /// Request headers to pass as Kafka message headers.
     #[serde(default)]
     headers_from_request: Vec<String>,
+
+    /// Connect to the brokers over TLS (Kafka's `SSL` listeners).
+    #[serde(default)]
+    tls: bool,
 }
 
 /// Custom acknowledgment response.
@@ -57,6 +61,8 @@ struct BrokerMessage {
     )]
     payload_base64: Option<Vec<u8>>,
     headers: BTreeMap<String, String>,
+    /// Connect to the brokers over TLS.
+    tls: bool,
 }
 
 /// Result from host_kafka_publish.
@@ -146,6 +152,7 @@ impl KafkaDispatcher {
             payload,
             payload_base64,
             headers: msg_headers,
+            tls: self.tls,
         }
     }
 
@@ -265,6 +272,24 @@ fn payload(body: Option<Vec<u8>>) -> (String, Option<Vec<u8>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `tls` reaches the host with every message, so it connects over TLS.
+    #[test]
+    fn the_tls_setting_travels_with_the_message() {
+        for (config, tls) in [
+            (
+                r#"{"brokers": "kafka:9093", "topic": "t", "tls": true}"#,
+                true,
+            ),
+            (r#"{"brokers": "kafka:9092", "topic": "t"}"#, false),
+        ] {
+            let dispatcher: KafkaDispatcher = serde_json::from_str(config).expect("config");
+            let message = dispatcher.message(&create_test_request());
+            assert_eq!(message.tls, tls, "{config}");
+            let json = serde_json::to_value(&message).expect("serializes");
+            assert_eq!(json["tls"], tls, "{config}");
+        }
+    }
 
     fn create_test_request() -> Request {
         let mut headers = BTreeMap::new();

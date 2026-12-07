@@ -2331,6 +2331,7 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
 
                 let topic = message.topic.clone();
                 let key = message.key.clone();
+                let tls = message.tls;
                 let payload = match message.payload_bytes() {
                     Ok(payload) => payload,
                     Err(e) => {
@@ -2344,7 +2345,7 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                 // then call publish_blocking which uses the publisher's own runtime.
                 let result = std::thread::scope(|s| {
                     let handle = s.spawn(in_request_span(|| {
-                        publisher.publish_blocking(&brokers, &topic, key, &payload, headers)
+                        publisher.publish_blocking(&brokers, tls, &topic, key, &payload, headers)
                     }));
 
                     match handle.join() {

@@ -33,6 +33,7 @@ const schemas = {
       key: { type: "string" },
       ack_response: { type: "object" },
       include_metadata: { type: "boolean" },
+      tls: { type: "boolean" },
       headers_from_request: { type: "array" },
     },
     additionalProperties: false,

@@ -392,6 +392,9 @@ x-barbacane-dispatch:
 | `ack_response` | object | No | - | Custom acknowledgment response |
 | `include_metadata` | boolean | No | false | Include partition/offset in response |
 | `headers_from_request` | array | No | `[]` | Request headers to forward as message headers, matched in any case and sent under the name written here. Every message also carries `x-request-id`, `traceparent` and `tracestate` |
+| `tls` | boolean | No | false | Connect to the brokers over TLS (Kafka's `SSL` listeners) |
+
+With `tls`, every broker connection, to the brokers the cluster advertises as well, runs TLS 1.2 or 1.3 and verifies the broker's certificate against the Mozilla root certificates for the broker's host name. Without it, messages and their headers cross the network in plaintext. A private certificate authority and SASL authentication are not supported.
 
 Broker connections pass the plugin egress guard ([`BARBACANE_ALLOW_INTERNAL_EGRESS`](../reference/configuration.md#security-environment-variables)): those to the brokers in `brokers` and those to every broker the cluster advertises. While the guard is on, the gateway relays each Kafka connection through a SOCKS5 relay it runs on a loopback port, and a broker in `brokers` is named by a host name or an IPv4 address, not an IPv6 address.
 
@@ -507,7 +510,7 @@ x-barbacane-dispatch:
 
 | Property | Type | Required | Default | Description |
 |----------|------|----------|---------|-------------|
-| `url` | string | Yes | - | NATS server URL (e.g. `"nats://localhost:4222"`) |
+| `url` | string | Yes | - | NATS server URL (e.g. `"nats://localhost:4222"`); `tls://` connects over TLS, verifying the server's certificate, and `nats://` in plaintext. Credentials in the URL are not used |
 | `subject` | string | Yes | - | NATS subject to publish to: dot-separated tokens, without wildcards (`*`, `>`), empty tokens or whitespace, since a message is published to one subject. Any other value fails the plugin's `init` |
 | `ack_response` | object | No | - | Custom acknowledgment response |
 | `headers_from_request` | array | No | `[]` | Request headers to forward as message headers, matched in any case and sent under the name written here. Every message also carries `x-request-id`, `traceparent` and `tracestate` |

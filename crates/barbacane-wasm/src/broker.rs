@@ -94,6 +94,11 @@ pub struct BrokerMessage {
     /// Message headers/metadata.
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
+
+    /// Connect to the Kafka brokers over TLS. A NATS broker takes a
+    /// `tls://` URL instead.
+    #[serde(default)]
+    pub tls: bool,
 }
 
 impl BrokerMessage {
@@ -187,6 +192,7 @@ mod tests {
             payload: r#"{"data":"hello"}"#.to_string(),
             payload_base64: None,
             headers: BTreeMap::new(),
+            tls: false,
         };
 
         let json = serde_json::to_string(&message).unwrap();
@@ -218,6 +224,7 @@ mod tests {
             payload: r#"{"orderId":"789"}"#.to_string(),
             payload_base64: None,
             headers,
+            tls: false,
         };
 
         let json = serde_json::to_string(&message).unwrap();

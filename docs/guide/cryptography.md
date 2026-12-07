@@ -23,6 +23,10 @@ This page lists the cryptography each part of Barbacane uses, as an inventory fo
 | `ldap-auth` to the directory (`ldaps://`, StartTLS) | X25519MLKEM768, then X25519, P-256, P-384 | 1.2, 1.3 |
 | OpenTelemetry export (OTLP over gRPC or HTTP, with TLS) | X25519MLKEM768, then X25519, P-256, P-384 | 1.2, 1.3 |
 | Control plane to PostgreSQL | X25519MLKEM768, then X25519, P-256, P-384 | 1.2, 1.3 |
+| `kafka` to the brokers, with `tls: true` | X25519MLKEM768, then X25519, P-256, P-384 | 1.2, 1.3 |
+| `nats` to the server, with a `tls://` URL | X25519MLKEM768, then X25519, P-256, P-384 | 1.2, 1.3 |
+
+A `kafka` dispatcher without `tls` and a `nats` one with a `nats://` URL connect in plaintext.
 
 An outbound connection offers X25519MLKEM768 first and settles on a classical group only when the server does not speak ML-KEM. TLS 1.3 cipher suites are AES-256-GCM, AES-128-GCM and ChaCha20-Poly1305 (`cnsa2`: AES-256-GCM only; a FIPS build: no ChaCha20-Poly1305).
 
