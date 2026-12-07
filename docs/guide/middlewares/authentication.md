@@ -41,7 +41,18 @@ x-barbacane-middlewares:
         e: AQAB
 ```
 
-Every token must carry a valid signature under `public_key_jwk`: without the key, tokens are rejected with `401` at the signature step. RSA keys verify `RS256`, `RS384` and `RS512`; EC keys (`crv`, `x`, `y`) verify `ES256` and `ES384`. `HS256`/`HS384`/`HS512` and `none` are rejected. When the key sets `alg` or `use`, the token must match them. The key's `kid` is accepted and not matched: the one key verifies every token.
+Every token must carry a valid signature under `public_key_jwk`: without the key, tokens are rejected with `401` at the signature step. RSA keys verify `RS256`, `RS384` and `RS512`; EC keys (`crv`, `x`, `y`) verify `ES256` and `ES384`; AKP keys (`pub`) verify `ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87` (RFC 9964), and must name their parameter set in `alg`. `HS256`/`HS384`/`HS512` and `none` are rejected. When the key sets `alg` or `use`, the token must match them. The key's `kid` is accepted and not matched: the one key verifies every token.
+
+A post-quantum key, for tokens signed with ML-DSA:
+
+```yaml
+      public_key_jwk:
+        kty: AKP
+        alg: ML-DSA-65
+        pub: "QksvJn5Y1bO..."             # base64url public key, 1952 bytes for ML-DSA-65
+```
+
+An ML-DSA signature is large: an ML-DSA-87 token is about 6.4 KB, within the default `--max-header-size` of 8 KB. A token with many claims may need a larger limit.
 
 To verify against keys an identity provider publishes at a JWKS URL, with rotation, use [`oidc-auth`](#oidc-auth).
 
@@ -200,7 +211,7 @@ x-barbacane-middlewares:
 3. Fetches `{issuer_url}/.well-known/openid-configuration` (cached)
 4. Fetches the JWKS endpoint from the discovery document (cached with TTL)
 5. Finds the matching public key by `kid` (or `kty`/`use` fallback)
-6. Verifies the signature using `host_verify_signature` (RS256/RS384/RS512, ES256/ES384)
+6. Verifies the signature using `host_verify_signature` (RS256/RS384/RS512, ES256/ES384, ML-DSA-44/65/87). A JWKS key of type `AKP` (RFC 9964) verifies only the ML-DSA parameter set its `alg` names; one without `alg` verifies no token
 7. Validates claims: `iss`, `aud`, `exp`, `nbf`
 8. Checks required scopes (if configured)
 

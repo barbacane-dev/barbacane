@@ -36,9 +36,9 @@
     "public_key_jwk": {
       "type": "object",
       "additionalProperties": true,
-      "description": "Inline public key as a JWK, used to verify the token signature (RSA RS256/384/512, EC ES256/384). When set, every token must carry a valid signature under this key.",
+      "description": "Inline public key as a JWK, used to verify the token signature (RSA RS256/384/512, EC ES256/384, AKP ML-DSA-44/65/87). An AKP key names its algorithm in alg. When set, every token must carry a valid signature under this key.",
       "properties": {
-        "kty": { "type": "string", "enum": ["RSA", "EC"] },
+        "kty": { "type": "string", "enum": ["RSA", "EC", "AKP"] },
         "kid": { "type": "string" },
         "alg": { "type": "string" },
         "use": { "type": "string" },
@@ -46,7 +46,8 @@
         "e": { "type": "string" },
         "x": { "type": "string" },
         "y": { "type": "string" },
-        "crv": { "type": "string" }
+        "crv": { "type": "string" },
+        "pub": { "type": "string" }
       },
       "required": ["kty"]
     }

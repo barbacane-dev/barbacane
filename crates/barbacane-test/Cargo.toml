@@ -24,6 +24,8 @@ base64 = { workspace = true }
 # the production WASM (skip_signature_validation is honored only under cfg(test)
 # of the plugin's own unit tests), so integration tests must sign properly.
 p256 = { version = "0.14", features = ["ecdsa"] }
+# ML-DSA signing of test JWTs (RFC 9964) for oidc-auth.
+aws-lc-rs = { workspace = true }
 wiremock = "0.6"
 barbacane-sigv4 = { workspace = true }
 sha2 = { workspace = true }

@@ -1,8 +1,8 @@
 //! Cryptographic signature verification for WASM plugin host functions.
 //!
-//! Provides JWT signature verification using `aws-lc-rs` for RSA and ECDSA
-//! algorithms. Called by `host_verify_signature` to keep crypto in trusted
-//! host code rather than inside the WASM sandbox.
+//! Provides JWT signature verification using `aws-lc-rs` for RSA, ECDSA and
+//! ML-DSA (RFC 9964) algorithms. Called by `host_verify_signature` to keep
+//! crypto in trusted host code rather than inside the WASM sandbox.
 
 use aws_lc_rs::signature;
 use base64::Engine;
@@ -11,7 +11,7 @@ use serde::Deserialize;
 /// Request from a WASM plugin to verify a cryptographic signature.
 #[derive(Debug, Deserialize)]
 pub struct VerifySignatureRequest {
-    /// Algorithm identifier (e.g., "RS256", "ES256").
+    /// Algorithm identifier (e.g., "RS256", "ES256", "ML-DSA-65").
     pub algorithm: String,
 
     /// JWK public key.
@@ -27,8 +27,12 @@ pub struct VerifySignatureRequest {
 /// A JWK public key (subset of fields needed for verification).
 #[derive(Debug, Deserialize)]
 pub struct JwkPublicKey {
-    /// Key type: "RSA" or "EC".
+    /// Key type: "RSA", "EC" or "AKP".
     pub kty: String,
+
+    /// The algorithm the key is for. Required for an AKP key.
+    #[serde(default)]
+    pub alg: Option<String>,
 
     // RSA fields
     /// RSA modulus (base64url-encoded).
@@ -48,6 +52,11 @@ pub struct JwkPublicKey {
     /// EC curve name (e.g., "P-256", "P-384").
     #[serde(default)]
     pub crv: Option<String>,
+
+    // AKP fields
+    /// AKP public key (base64url-encoded).
+    #[serde(default, rename = "pub")]
+    pub public: Option<String>,
 }
 
 /// Verify a signature using the provided JWK and algorithm.
@@ -61,6 +70,7 @@ pub fn verify_signature(req: &VerifySignatureRequest) -> Result<bool, String> {
     match req.jwk.kty.as_str() {
         "RSA" => verify_rsa(req, message, sig),
         "EC" => verify_ec(req, message, sig),
+        "AKP" => verify_akp(req, message, sig),
         other => Err(format!("unsupported key type: {}", other)),
     }
 }
@@ -132,6 +142,51 @@ fn verify_ec(req: &VerifySignatureRequest, message: &[u8], sig: &[u8]) -> Result
     }
 }
 
+/// ML-DSA (RFC 9964). The key's `alg` is required and must be the token's, and
+/// the public key must have the length of that parameter set (FIPS 204).
+fn verify_akp(req: &VerifySignatureRequest, message: &[u8], sig: &[u8]) -> Result<bool, String> {
+    let (alg, public_key_len): (&signature::PqdsaVerificationAlgorithm, usize) =
+        match req.algorithm.as_str() {
+            "ML-DSA-44" => (&signature::ML_DSA_44, 1312),
+            "ML-DSA-65" => (&signature::ML_DSA_65, 1952),
+            "ML-DSA-87" => (&signature::ML_DSA_87, 2592),
+            other => return Err(format!("unsupported AKP algorithm: {}", other)),
+        };
+
+    let key_alg = req
+        .jwk
+        .alg
+        .as_deref()
+        .ok_or("missing AKP key algorithm (alg)")?;
+    if key_alg != req.algorithm {
+        return Err(format!(
+            "algorithm {} incompatible with key algorithm {}",
+            req.algorithm, key_alg
+        ));
+    }
+
+    let pub_b64 = req
+        .jwk
+        .public
+        .as_ref()
+        .ok_or("missing AKP public key (pub)")?;
+    let public_key =
+        decode_b64url(pub_b64).map_err(|e| format!("invalid base64url in pub: {}", e))?;
+    if public_key.len() != public_key_len {
+        return Err(format!(
+            "{} public key must be {} bytes, got {}",
+            req.algorithm,
+            public_key_len,
+            public_key.len()
+        ));
+    }
+
+    match signature::UnparsedPublicKey::new(alg, &public_key).verify(message, sig) {
+        Ok(()) => Ok(true),
+        Err(_) => Ok(false),
+    }
+}
+
 /// Decode a base64url string (padding optional) into bytes, rejecting invalid
 /// or non-canonical input. JWK members (`n`, `e`, `x`, `y`) are base64url per
 /// RFC 7517.
@@ -193,6 +248,8 @@ mod tests {
                 x: None,
                 y: None,
                 crv: None,
+                alg: None,
+                public: None,
             },
             message: "header.payload".to_string(),
             signature: vec![0u8; 256],
@@ -211,6 +268,8 @@ mod tests {
                 x: None,
                 y: None,
                 crv: None,
+                alg: None,
+                public: None,
             },
             message: "header.payload".to_string(),
             signature: vec![0; 32],
@@ -232,6 +291,8 @@ mod tests {
                 x: None,
                 y: None,
                 crv: None,
+                alg: None,
+                public: None,
             },
             message: "header.payload".to_string(),
             signature: vec![0; 256],
@@ -253,6 +314,8 @@ mod tests {
                 x: None,
                 y: None,
                 crv: None,
+                alg: None,
+                public: None,
             },
             message: "header.payload".to_string(),
             signature: vec![0; 256],
@@ -274,6 +337,8 @@ mod tests {
                 x: Some("test".to_string()),
                 y: Some("test".to_string()),
                 crv: None,
+                alg: None,
+                public: None,
             },
             message: "header.payload".to_string(),
             signature: vec![0; 64],
@@ -295,6 +360,8 @@ mod tests {
                 x: Some("test".to_string()),
                 y: Some("test".to_string()),
                 crv: Some("P-384".to_string()),
+                alg: None,
+                public: None,
             },
             message: "header.payload".to_string(),
             signature: vec![0; 64],
@@ -316,6 +383,8 @@ mod tests {
                 x: None,
                 y: None,
                 crv: None,
+                alg: None,
+                public: None,
             },
             message: "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0".to_string(),
             signature: vec![0; 256],
@@ -337,6 +406,8 @@ mod tests {
                 x: Some("test".to_string()),
                 y: Some("test".to_string()),
                 crv: Some("P-521".to_string()),
+                alg: None,
+                public: None,
             },
             message: "header.payload".to_string(),
             signature: vec![0; 132],
@@ -385,6 +456,8 @@ mod tests {
             x: None,
             y: None,
             crv: None,
+            alg: None,
+            public: None,
         }
     }
 
@@ -396,6 +469,8 @@ mod tests {
             x: Some(x.to_string()),
             y: Some(y.to_string()),
             crv: Some(crv.to_string()),
+            alg: None,
+            public: None,
         }
     }
 
@@ -426,5 +501,99 @@ mod tests {
         let mut req = valid_request("ES256", ec_jwk("P-256", ES256_X, ES256_Y), ES256_SIGNATURE);
         req.message.push('x');
         assert_eq!(verify_signature(&req), Ok(false));
+    }
+
+    /// Whether a compact JWS verifies under `jwk`, read as the `jwt-auth` and
+    /// `oidc-auth` plugins read a token: the header's `alg`, the signature as
+    /// unpadded base64url, the JWK as given.
+    fn accepts(jws: &str, jwk: &serde_json::Value) -> bool {
+        let decode = |segment: &str| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(segment)
+                .ok()
+        };
+        let [header_b64, payload_b64, signature_b64] = jws.split('.').collect::<Vec<_>>()[..]
+        else {
+            return false;
+        };
+        let Some(header) =
+            decode(header_b64).and_then(|h| serde_json::from_slice::<serde_json::Value>(&h).ok())
+        else {
+            return false;
+        };
+        let (Some(alg), Some(signature), Ok(jwk)) = (
+            header.get("alg").and_then(serde_json::Value::as_str),
+            decode(signature_b64),
+            serde_json::from_value::<JwkPublicKey>(jwk.clone()),
+        ) else {
+            return false;
+        };
+        let req = VerifySignatureRequest {
+            algorithm: alg.to_string(),
+            jwk,
+            message: format!("{header_b64}.{payload_b64}"),
+            signature,
+        };
+        verify_signature(&req) == Ok(true)
+    }
+
+    /// Every `verify` test of the JOSE post-quantum vectors
+    /// (`tests/fixtures/jose-pq-vectors`): tokens of each ML-DSA parameter set a
+    /// verifier must accept and must reject, and tokens Authentik issued.
+    #[test]
+    fn every_jose_pq_vector_verifies_as_expected() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/jose-pq-vectors");
+        let mut checked = 0;
+        let mut wrong = Vec::new();
+        for file in [
+            "ml-dsa-44.json",
+            "ml-dsa-65.json",
+            "ml-dsa-87.json",
+            "authentik-2026.11.0.json",
+        ] {
+            let text = std::fs::read_to_string(dir.join(file)).unwrap();
+            let vectors: serde_json::Value = serde_json::from_str(&text).unwrap();
+            for test in vectors["tests"].as_array().unwrap() {
+                if test["kind"] != "verify" {
+                    continue;
+                }
+                checked += 1;
+                let expected = test["expected"] == "valid";
+                if accepts(test["jws"].as_str().unwrap(), &test["jwk"]) != expected {
+                    wrong.push(format!("{} (expected {})", test["id"], test["expected"]));
+                }
+            }
+        }
+        assert_eq!(checked, 70, "every verify test was read");
+        assert!(
+            wrong.is_empty(),
+            "{} vectors wrong:\n{}",
+            wrong.len(),
+            wrong.join("\n")
+        );
+    }
+
+    #[test]
+    fn an_akp_key_of_another_length_is_refused() {
+        let req = VerifySignatureRequest {
+            algorithm: "ML-DSA-65".to_string(),
+            jwk: JwkPublicKey {
+                kty: "AKP".to_string(),
+                n: None,
+                e: None,
+                x: None,
+                y: None,
+                crv: None,
+                alg: Some("ML-DSA-65".to_string()),
+                public: Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([7u8; 1312])),
+            },
+            message: "a.b".to_string(),
+            signature: vec![0; 3309],
+        };
+        assert_eq!(
+            verify_signature(&req),
+            Err("ML-DSA-65 public key must be 1952 bytes, got 1312".to_string())
+        );
     }
 }
