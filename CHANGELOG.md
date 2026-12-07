@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.6] - 2026-12-07
+
+Dependency updates for advisories published since 0.12.5. Three Wasmtime advisories reach the gateway through a plugin crafted for them.
+
+### Security
+
+- **wasm runtime**: Wasmtime 48.0.11, for RUSTSEC-2026-0633 to RUSTSEC-2026-0643 and RUSTSEC-2026-0646 to RUSTSEC-2026-0648. Three reach the gateway through a plugin crafted for them: two Cranelift miscompilations of very large functions (more than 2^24 spill slots, or jumps near 2 GiB of machine code), which can give the plugin the gateway process's memory, and loop-invariant code motion, which let a plugin compute more than its fuel limit counts; the per-call time limit (100 ms by default) still stopped it. The others do not: six are in the component model, which the gateway does not load; two need host call hooks, which it does not build; one needs a host function that re-enters WebAssembly on another stack, and none does; one is in the host API for GC references, which it does not call; and the missing Spectre guards on `memory.copy` and `memory.fill` concern explicit bounds checks, where the gateway uses Wasmtime's default of guard pages on 64-bit hosts.
+- **dependencies**: serde_json 1.0.157, for RUSTSEC-2026-0649 and RUSTSEC-2026-0650. A JSON document that nests documents behind the key `$serde_json::private::RawValue` escapes the nesting limit and can overflow the parser's stack, aborting the process. The key is special only with serde_json's `raw_value` feature: the gateway is built without it, so no request reaches it; the control plane builds it (for axum and sqlx), and accepts JSON only from clients it has authenticated, with the admin token or a data plane's API key. RUSTSEC-2026-0649 concerns deserializing a `RawValue` from a `Map`, which Barbacane does not do.
+- **dependencies**: RUSTSEC-2026-0620 (curve25519-dalek 4.1.3, through async-nats) is ignored: only the AVX-512 backend is affected, which 4.x selects when built with nightly, and every build uses stable. The fix needs ed25519-dalek 3, which async-nats's `nkeys` does not take yet.
+
 ## [0.12.5] - 2026-11-23
 
 Dependency updates for advisories published since 0.12.4. None of them reaches Barbacane 0.12.
@@ -871,7 +881,8 @@ Headline: AI gateway extensions land — caller-owned model, glob-based dynamic 
 - Comprehensive documentation
 - GitHub Actions CI
 
-[Unreleased]: https://github.com/barbacane-dev/Barbacane/compare/v0.12.5...HEAD
+[Unreleased]: https://github.com/barbacane-dev/Barbacane/compare/v0.12.6...HEAD
+[0.12.6]: https://github.com/barbacane-dev/Barbacane/compare/v0.12.5...v0.12.6
 [0.12.5]: https://github.com/barbacane-dev/Barbacane/compare/v0.12.4...v0.12.5
 [0.12.4]: https://github.com/barbacane-dev/Barbacane/compare/v0.12.3...v0.12.4
 [0.12.3]: https://github.com/barbacane-dev/Barbacane/compare/v0.12.2...v0.12.3
