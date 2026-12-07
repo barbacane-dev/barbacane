@@ -1,0 +1,81 @@
+name: Move Latest
+
+# Points the `latest` image tags at a published stable release. A stable 1.x
+# release moves `latest` itself, in release.yml's Move Aliases; this workflow
+# moves it when no release did, such as a 0.12 release before 1.0.0, or back
+# to an earlier release. Started by hand from the Actions tab.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published stable release to point `latest` at, such as 0.12.6
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: move-latest
+  cancel-in-progress: false
+
+jobs:
+  move-latest:
+    name: Move Latest
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check the version is a published stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$VERSION' is not a stable version (X.Y.Z)"
+            exit 1
+          fi
+          state=$(gh release view "v$VERSION" --json isDraft,isPrerelease --jq '"\(.isDraft) \(.isPrerelease)"')
+          if [ "$state" != "false false" ]; then
+            echo "::error::v$VERSION is a draft or a pre-release"
+            exit 1
+          fi
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@af1e73f918a031802d376d3c8bbc3fe56130a9b0 # v4.4.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@af1e73f918a031802d376d3c8bbc3fe56130a9b0 # v4.4.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # Each alias names the version's index by digest, so its signatures and
+      # attestations apply to `latest` too.
+      - name: Point latest at the version
+        env:
+          VERSION: ${{ inputs.version }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          for registry in "ghcr.io/$OWNER" docker.io/barbacane; do
+            for image in barbacane barbacane-control barbacane-standalone; do
+              digest=$(docker buildx imagetools inspect "$registry/$image:$VERSION" --format '{{.Manifest.Digest}}')
+              echo "$registry/$image: latest -> $VERSION ($digest)"
+              docker buildx imagetools create -t "$registry/$image:latest" "$registry/$image@$digest"
+              moved=$(docker buildx imagetools inspect "$registry/$image:latest" --format '{{.Manifest.Digest}}')
+              if [ "$moved" != "$digest" ]; then
+                echo "::error::$registry/$image:latest is $moved, not $VERSION's $digest"
+                exit 1
+              fi
+            done
+          done
