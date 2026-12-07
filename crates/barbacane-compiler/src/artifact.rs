@@ -1099,6 +1099,11 @@ fn compile_inner(
         .filter(|p| p.category.as_deref() == Some(AUTHENTICATION_CATEGORY))
         .map(|p| (p.name.as_str(), p.implements.as_slice()))
         .collect();
+    let caching_plugins: HashSet<&str> = plugins
+        .iter()
+        .filter(|p| p.category.as_deref() == Some(CACHING_CATEGORY))
+        .map(|p| p.name.as_str())
+        .collect();
 
     // A bundle can arrive without the files those two read, as it does from the
     // control plane, whose registry stores neither. Neither check then applies
@@ -1401,6 +1406,27 @@ fn compile_inner(
                         name.clone(),
                         format!("{location}: {error}"),
                     ));
+                }
+            }
+
+            // A cache hit ends the chain, so a caching middleware before an
+            // authentication middleware would answer requests it never
+            // authenticated (E1034).
+            let plugin_key = |name: &str| crate::manifest::normalize_plugin_name(name);
+            if let Some(cache_at) = middlewares
+                .iter()
+                .position(|m| caching_plugins.contains(plugin_key(&m.name).as_str()))
+            {
+                if let Some(authentication) = middlewares[cache_at + 1..]
+                    .iter()
+                    .find(|m| authentication_plugins.contains_key(plugin_key(&m.name).as_str()))
+                {
+                    return Err(CompileError::CacheBeforeAuthentication(format!(
+                        "{location}: '{}' runs before '{}', so a cached response would answer \
+                         requests '{}' never authenticated. Put the cache after it, at the \
+                         operation's level when authentication is set there",
+                        middlewares[cache_at].name, authentication.name, authentication.name
+                    )));
                 }
             }
 
@@ -2619,6 +2645,9 @@ fn push_header_name(name: &str, out: &mut BTreeSet<String>) -> Result<(), Compil
 
 /// The plugin family whose members verify a client credential.
 const AUTHENTICATION_CATEGORY: &str = "authentication";
+
+/// The family of a plugin that can answer a request from stored responses.
+const CACHING_CATEGORY: &str = "caching";
 
 /// The request headers the operation's own security requirement names.
 ///
@@ -4581,6 +4610,90 @@ paths:
             "got: {:?}",
             result.warnings
         );
+    }
+
+    /// A cache hit ends the chain, so a caching middleware may not run before
+    /// an authentication middleware, whether both sit on the operation or the
+    /// cache comes from the root chain (E1034).
+    #[test]
+    fn a_cache_before_authentication_is_refused() {
+        let auth = || PluginBundle {
+            name: "token-auth".to_string(),
+            version: "1.0.0".to_string(),
+            plugin_type: "middleware".to_string(),
+            category: Some(AUTHENTICATION_CATEGORY.to_string()),
+            implements: vec!["http:bearer".to_string()],
+            wasm_bytes: crate::abi::test_module("middleware"),
+            body_access: false,
+            host_functions: vec![],
+            limits: DeclaredLimits::default(),
+            secret_fields: vec![],
+            config_schema: None,
+        };
+        let cache = || PluginBundle {
+            name: "memo-cache".to_string(),
+            category: Some(CACHING_CATEGORY.to_string()),
+            implements: vec![],
+            ..auth()
+        };
+        let mock = || PluginBundle {
+            name: "mock".to_string(),
+            plugin_type: "dispatcher".to_string(),
+            category: None,
+            implements: vec![],
+            wasm_bytes: crate::abi::test_module("dispatcher"),
+            ..auth()
+        };
+        let compile_with = |root: &str, operation: &str| {
+            let temp = TempDir::new().unwrap();
+            let spec = format!(
+                r#"openapi: "3.1.0"
+info: {{ title: T, version: "1" }}
+components:
+  securitySchemes:
+    bearer: {{ type: http, scheme: bearer }}
+security:
+  - bearer: []
+x-barbacane-middlewares: [{root}]
+paths:
+  /thing:
+    get:
+      x-barbacane-middlewares: [{operation}]
+      x-barbacane-dispatch:
+        name: mock
+"#
+            );
+            let spec_path = create_test_spec(temp.path(), "test.yaml", &spec);
+            compile(
+                &[spec_path.as_path()],
+                &[auth(), cache(), mock()],
+                &temp.path().join("artifact.bca"),
+                &CompileOptions::default(),
+            )
+            .map(|_| ())
+        };
+        let (cache_entry, auth_entry) = ("{name: memo-cache}", "{name: token-auth}");
+
+        for (root, operation) in [
+            ("", "{name: memo-cache}, {name: token-auth}"),
+            (cache_entry, auth_entry),
+        ] {
+            let refused = compile_with(root, operation);
+            assert!(
+                matches!(refused, Err(CompileError::CacheBeforeAuthentication(_))),
+                "[{root}] [{operation}]: {refused:?}"
+            );
+        }
+        for (root, operation) in [
+            ("", "{name: token-auth}, {name: memo-cache}"),
+            (auth_entry, cache_entry),
+            ("", cache_entry),
+        ] {
+            assert!(
+                compile_with(root, operation).is_ok(),
+                "[{root}] [{operation}]"
+            );
+        }
     }
 
     /// Scopes a security requirement names for a scheme the chain reads are

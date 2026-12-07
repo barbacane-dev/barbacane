@@ -212,10 +212,11 @@ impl Cache {
             .any(|h| h.eq_ignore_ascii_case("authorization"))
     }
 
-    /// Build cache key from request.
-    /// The cache key of `req`: `METHOD:path?query|name=value…` for each vary
-    /// header present. `%`, `?` and `|` inside a part are percent-encoded, so
-    /// they only separate parts and two requests never share a key by accident.
+    /// The cache key of `req`: `METHOD:path?query|consumer=…|name=value…`,
+    /// with the consumer an authentication middleware admitted, if any, and
+    /// each vary header present. A consumer's responses are never served to
+    /// another. `%`, `?` and `|` inside a part are percent-encoded, so they
+    /// only separate parts and two requests never share a key by accident.
     fn build_cache_key(&self, req: &Request) -> String {
         let mut key = format!("{}:{}", req.method, key_part(&req.path));
 
@@ -223,6 +224,12 @@ impl Cache {
         if let Some(query) = &req.query {
             key.push('?');
             key.push_str(&key_part(query));
+        }
+
+        // The gateway drops every `x-auth-*` header a client sends, so this
+        // one was set by an authentication middleware earlier in the chain.
+        if let Some(consumer) = req.headers.get("x-auth-consumer") {
+            key.push_str(&format!("|consumer={}", key_part(consumer)));
         }
 
         // Add vary header values
@@ -553,6 +560,37 @@ mod tests {
         assert_eq!(
             key,
             "GET:/api/users|accept=application/json|accept-language=en-US"
+        );
+    }
+
+    /// Two consumers an authentication middleware admitted never share an
+    /// entry, whatever header carried their credential.
+    #[test]
+    fn each_admitted_consumer_has_its_own_entries() {
+        setup();
+        let cache = Cache {
+            ttl: 300,
+            vary: vec![],
+            methods: default_methods(),
+            cacheable_status: default_cacheable_status(),
+            current_cache_key: None,
+            is_cacheable: false,
+            request_authorized: false,
+            request_headers: BTreeMap::new(),
+        };
+        let as_consumer = |consumer: &str| {
+            let mut req = create_test_request("GET", "/api/users");
+            req.headers
+                .insert("x-api-key".to_string(), format!("{consumer}-key"));
+            req.headers
+                .insert("x-auth-consumer".to_string(), consumer.to_string());
+            cache.build_cache_key(&req)
+        };
+        assert_eq!(as_consumer("key-001"), "GET:/api/users|consumer=key-001");
+        assert_ne!(as_consumer("key-001"), as_consumer("key-002"));
+        assert_ne!(
+            as_consumer("key-001"),
+            cache.build_cache_key(&create_test_request("GET", "/api/users"))
         );
     }
 

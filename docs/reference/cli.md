@@ -263,6 +263,7 @@ plugins and builds an artifact.
 | E1031 | Extension | Plaintext `http://` or `ws://` URL a dispatcher or middleware calls (`url`, `endpoints[].url`, `endpoint`, `opa_url`, `issuer_url`, `introspection_endpoint`) not allowed (use `--allow-plaintext` to override) |
 | E1032 | Security | An operation runs an authentication middleware that reads none of the schemes its `security` requirement names |
 | E1033 | Security | An operation requires a credential and runs no authentication middleware (warning) |
+| E1034 | Security | A caching middleware runs before an authentication middleware in an operation's chain, so a cached response would answer a request that was never authenticated |
 | E1040 | Manifest | Plugin used in spec but not declared in `barbacane.yaml` |
 | E1043 | Plugin | A plugin imports a function the gateway does not provide: anything outside the `barbacane` host functions and the supported WASI functions (see the [plugin guide](../contributing/plugins.md#wasi)) |
 | E1044 | Plugin | Limits for a plugin, in its `plugin.toml`, in `barbacane.yaml` or on the control plane, name an unknown key, or a value below 1 or above the gateway's ceiling (see the [plugin guide](../contributing/plugins.md#resource-limits)) |

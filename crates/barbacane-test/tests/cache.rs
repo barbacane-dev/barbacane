@@ -176,3 +176,45 @@ async fn a_response_varying_on_cookie_is_served_only_to_its_session() {
         "a session page was served to a client without a session"
     );
 }
+
+/// Behind `apikey-auth`, whose credential is not `Authorization`, each
+/// consumer gets its own entries: a second consumer is never served the
+/// first one's cached response.
+#[tokio::test]
+async fn each_consumer_gets_its_own_cached_responses() {
+    let gateway = TestGateway::from_spec(&fixture("cache-consumers.yaml"))
+        .await
+        .expect("failed to start gateway");
+    let get = |key: &'static str| {
+        let request = gateway
+            .request_builder(reqwest::Method::GET, "/profile")
+            .header("X-API-Key", key);
+        async move {
+            let response = request.send().await.expect("request");
+            let cache = response
+                .headers()
+                .get("x-cache")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_string();
+            (response.text().await.unwrap_or_default(), cache)
+        }
+    };
+
+    assert_eq!(
+        get("alpha-key").await,
+        (r#"{"consumer":"alpha"}"#.into(), "MISS".into())
+    );
+    assert_eq!(
+        get("alpha-key").await,
+        (r#"{"consumer":"alpha"}"#.into(), "HIT".into())
+    );
+    assert_eq!(
+        get("beta-key").await,
+        (r#"{"consumer":"beta"}"#.into(), "MISS".into())
+    );
+    assert_eq!(
+        get("beta-key").await,
+        (r#"{"consumer":"beta"}"#.into(), "HIT".into())
+    );
+}
