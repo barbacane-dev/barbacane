@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - **wasm runtime**: Wasmtime 48.0.11, for RUSTSEC-2026-0633 to RUSTSEC-2026-0643 and RUSTSEC-2026-0646 to RUSTSEC-2026-0648: Cranelift code generation (spill slot and jump offsets that wrap, loop-invariant code motion that lets execution outgrow its fuel), bulk memory operations without Spectre guards, the component model, GC references, and host call hooks.
+- **dependencies**: serde_json 1.0.157, for RUSTSEC-2026-0649 and RUSTSEC-2026-0650. A JSON document that nests documents behind the key `$serde_json::private::RawValue` escapes the nesting limit and can overflow the parser's stack, aborting the process. The key is special only with serde_json's `raw_value` feature: the data plane is built without it, so no request reaches it; the control plane builds it (for axum and sqlx), and accepts JSON only from clients it has authenticated, with the admin token or a data plane's API key. RUSTSEC-2026-0649 concerns deserializing a `RawValue` from a `Map`, which Barbacane does not do.
 
 ### Fixed
 
