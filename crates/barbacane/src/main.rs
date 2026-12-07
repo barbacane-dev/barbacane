@@ -2996,10 +2996,14 @@ impl Gateway {
                     // This MUST happen here (not in a temporary runtime) so the
                     // TcpStream is registered with the I/O driver that will drive
                     // the relay task.
+                    // A WebSocket message is held whole, so it gets the
+                    // request body's limit on both sides of the relay.
+                    let max_message_size = self.limits.max_body_size;
                     let ws_upstream = match barbacane_wasm::ws_client::connect_upstream(
                         ws_request,
                         self.allow_internal_egress,
                         self.allow_plaintext_upstream,
+                        max_message_size,
                     )
                     .await
                     {
@@ -3055,7 +3059,7 @@ impl Gateway {
                         let client_ws = tokio_tungstenite::WebSocketStream::from_raw_socket(
                             TokioIo::new(upgraded),
                             tokio_tungstenite::tungstenite::protocol::Role::Server,
-                            None,
+                            Some(barbacane_wasm::ws_client::message_limits(max_message_size)),
                         )
                         .await;
 

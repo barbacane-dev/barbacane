@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 /// The upstream WebSocket stream type after a successful connection.
 pub type UpstreamWsStream =
@@ -32,6 +33,14 @@ const MAX_CONNECT_TIMEOUT_MS: u64 = 30_000;
 
 /// The connect timeout a request runs with: the one it asks for, never past
 /// [`MAX_CONNECT_TIMEOUT_MS`].
+/// A WebSocket configuration that refuses a message or a frame over
+/// `max_message_size` bytes; tungstenite's defaults admit 64 MiB and 16 MiB.
+pub fn message_limits(max_message_size: usize) -> WebSocketConfig {
+    WebSocketConfig::default()
+        .max_message_size(Some(max_message_size))
+        .max_frame_size(Some(max_message_size))
+}
+
 fn connect_timeout(requested_ms: u64) -> Duration {
     Duration::from_millis(requested_ms.min(MAX_CONNECT_TIMEOUT_MS))
 }
@@ -51,10 +60,14 @@ pub struct UpstreamWs {
 /// failure (to be stored in `last_http_result` for the plugin to read).
 /// A `ws://` URL is refused unless `allow_plaintext` is set
 /// (`--allow-plaintext-upstream`), as `http://` is for HTTP upstreams.
+///
+/// The upstream's messages and frames are limited to `max_message_size`
+/// bytes, as the client's are.
 pub async fn connect_upstream(
     req: WsUpgradeRequest,
     allow_internal_egress: bool,
     allow_plaintext: bool,
+    max_message_size: usize,
 ) -> Result<UpstreamWs, String> {
     // SSRF guard: resolve the upstream host and refuse internal / loopback /
     // link-local / cloud-metadata targets unless egress is explicitly allowed.
@@ -127,17 +140,22 @@ pub async fn connect_upstream(
             .await
             .map_err(|e| format!("WebSocket connection failed: {e}"))?;
 
-        tokio_tungstenite::client_async_tls(ws_request, tcp)
-            .await
-            .map(|(stream, response)| UpstreamWs {
-                stream,
-                protocol: response
-                    .headers()
-                    .get("sec-websocket-protocol")
-                    .and_then(|v| v.to_str().ok())
-                    .map(str::to_string),
-            })
-            .map_err(|e| format!("WebSocket connection failed: {}", e))
+        tokio_tungstenite::client_async_tls_with_config(
+            ws_request,
+            tcp,
+            Some(message_limits(max_message_size)),
+            None,
+        )
+        .await
+        .map(|(stream, response)| UpstreamWs {
+            stream,
+            protocol: response
+                .headers()
+                .get("sec-websocket-protocol")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string),
+        })
+        .map_err(|e| format!("WebSocket connection failed: {}", e))
     };
 
     match tokio::time::timeout(timeout, connect_future).await {
@@ -192,7 +210,9 @@ mod tests {
             connect_timeout_ms: 2000,
             headers,
         };
-        let upstream = connect_upstream(req, true, true).await.expect("connects");
+        let upstream = connect_upstream(req, true, true, 1 << 20)
+            .await
+            .expect("connects");
         assert_eq!(upstream.protocol.as_deref(), Some("chat"));
         assert!(!seen_rx.await.unwrap(), "no extension was offered upstream");
     }
@@ -206,7 +226,7 @@ mod tests {
         };
         // Egress disallowed: the SSRF guard must reject the loopback target
         // before any connection attempt.
-        let err = connect_upstream(req, false, true)
+        let err = connect_upstream(req, false, true, 1 << 20)
             .await
             .expect_err("loopback must be blocked when egress is disallowed");
         assert!(
@@ -227,7 +247,7 @@ mod upstream_tests {
             connect_timeout_ms: 1000,
             headers: BTreeMap::new(),
         };
-        let err = connect_upstream(req, true, false)
+        let err = connect_upstream(req, true, false, 1 << 20)
             .await
             .expect_err("ws:// without the flag");
         assert!(err.contains("--allow-plaintext-upstream"), "{err}");
@@ -257,7 +277,7 @@ mod upstream_tests {
             connect_timeout_ms: 1000,
             headers,
         };
-        let _ = connect_upstream(req, true, true).await;
+        let _ = connect_upstream(req, true, true, 1 << 20).await;
 
         let request = received.await.expect("handshake read");
         assert!(

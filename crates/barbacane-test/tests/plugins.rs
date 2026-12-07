@@ -2263,3 +2263,94 @@ async fn a_refused_origin_gets_no_cors_header() {
         "true"
     );
 }
+
+/// Start a WebSocket upstream that sends one `size`-byte binary message as
+/// soon as a client connects. Returns `"ws://127.0.0.1:PORT"`.
+fn start_ws_sending_upstream(size: usize) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("ws://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    listener.set_nonblocking(true).unwrap();
+    tokio::spawn(async move {
+        use futures_util::SinkExt;
+        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await else {
+                    return;
+                };
+                let message =
+                    tokio_tungstenite::tungstenite::Message::Binary(vec![7u8; size].into());
+                let _ = ws.send(message).await;
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            });
+        }
+    });
+    url
+}
+
+/// What the client receives next within 5 s: `Some(len)` of a data message,
+/// or `None` when the relay ended (close, error, end of stream).
+async fn next_data_len<S>(ws: &mut S) -> Option<usize>
+where
+    S: futures_util::Stream<
+            Item = Result<
+                tokio_tungstenite::tungstenite::Message,
+                tokio_tungstenite::tungstenite::Error,
+            >,
+        > + Unpin,
+{
+    use futures_util::StreamExt;
+    match tokio::time::timeout(std::time::Duration::from_secs(5), ws.next()).await {
+        Ok(Some(Ok(message))) if message.is_text() || message.is_binary() => Some(message.len()),
+        _ => None,
+    }
+}
+
+/// A WebSocket message is limited to `--max-body-size`, as a request body is,
+/// in both directions: tungstenite's own limit is 64 MiB.
+#[tokio::test]
+async fn test_ws_relay_limits_messages_to_the_body_size() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+
+    let (_echo, echo_url) = start_ws_echo_server();
+    let (_temp, spec) = create_ws_spec(&echo_url);
+    let gateway =
+        TestGateway::from_spec_with_args(spec.to_str().unwrap(), &["--max-body-size", "65536"])
+            .await
+            .expect("failed to start gateway");
+    let ws_url = format!("ws://127.0.0.1:{}/ws/echo", gateway.port());
+
+    let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url)
+        .await
+        .expect("connects");
+    ws.send(Message::Binary(vec![1u8; 32 * 1024].into()))
+        .await
+        .expect("send");
+    assert_eq!(
+        next_data_len(&mut ws).await,
+        Some(32 * 1024),
+        "under the limit echoes"
+    );
+    let _ = ws.send(Message::Binary(vec![1u8; 128 * 1024].into())).await;
+    assert_eq!(
+        next_data_len(&mut ws).await,
+        None,
+        "a client message over the limit ends the relay"
+    );
+
+    let (_temp, spec) = create_ws_spec(&start_ws_sending_upstream(128 * 1024));
+    let gateway =
+        TestGateway::from_spec_with_args(spec.to_str().unwrap(), &["--max-body-size", "65536"])
+            .await
+            .expect("failed to start gateway");
+    let ws_url = format!("ws://127.0.0.1:{}/ws/echo", gateway.port());
+    let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url)
+        .await
+        .expect("connects");
+    assert_eq!(
+        next_data_len(&mut ws).await,
+        None,
+        "an upstream message over the limit never reaches the client"
+    );
+}

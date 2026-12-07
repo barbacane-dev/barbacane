@@ -132,7 +132,7 @@ barbacane dev [OPTIONS]
 | `--admin-bind` | No | `127.0.0.1:8081` | Admin API listen address. Set to `off` to disable |
 | `--debounce-ms` | No | `300` | Debounce delay in milliseconds before recompiling after a file change |
 | `--log-format` | No | `pretty` | Log format (`json` or `pretty`) |
-| `--max-body-size` | No | `1048576` | Maximum request body size in bytes |
+| `--max-body-size` | No | `1048576` | Maximum request body size in bytes, and maximum WebSocket message size in either direction |
 | `--max-headers` | No | `100` | Maximum number of request headers. See [Request Limits](#request-limits) |
 | `--max-header-size` | No | `8192` | Maximum size of a single header (name and value) in bytes |
 | `--max-uri-length` | No | `8192` | Maximum length in bytes of the request's path and query, on every protocol |
@@ -647,7 +647,7 @@ The examples below assume the key is set.
 | `--otlp-endpoint` | No | - | OTLP collector to export spans to (e.g., `http://localhost:4317` for gRPC, `http://localhost:4318` for HTTP). Also read from `OTEL_EXPORTER_OTLP_ENDPOINT`. Without one, spans are not exported and requests still carry trace context. See [Distributed tracing](../guide/observability.md#distributed-tracing) |
 | `--otlp-protocol` | No | `grpc` | OTLP transport: `grpc` or `http/protobuf` (`http`). Also read from `OTEL_EXPORTER_OTLP_PROTOCOL` |
 | `--trace-sampling` | No | `1.0` | Share of the traces a request starts that are recorded, from 0.0 to 1.0; a request whose `traceparent` says sampled or not keeps that |
-| `--max-body-size` | No | `1048576` | Maximum request body size in bytes (1MB) |
+| `--max-body-size` | No | `1048576` | Maximum request body size in bytes (1MB), and maximum WebSocket message size in either direction |
 | `--max-headers` | No | `100` | Maximum number of request headers. See [Request Limits](#request-limits) |
 | `--max-header-size` | No | `8192` | Maximum size of a single header (name and value) in bytes (8KB) |
 | `--max-uri-length` | No | `8192` | Maximum length in bytes of the request's path and query, on every protocol (8KB) |
