@@ -1,0 +1,41 @@
+openapi: "3.0.3"
+info:
+  title: Cache Consumers Test API
+  version: "1.0.0"
+  description: >-
+    A cached route behind API-key authentication: each consumer gets its own
+    entries, though the key travels in X-API-Key, not Authorization.
+components:
+  securitySchemes:
+    ApiKey:
+      type: apiKey
+      in: header
+      name: X-API-Key
+security:
+  - ApiKey: []
+paths:
+  /profile:
+    get:
+      operationId: getProfile
+      x-barbacane-middlewares:
+        - name: apikey-auth
+          config:
+            keys:
+              - key: alpha-key
+                id: alpha
+              - key: beta-key
+                id: beta
+        - name: cache
+          config:
+            ttl: 60
+      x-barbacane-dispatch:
+        name: mock
+        config:
+          status: 200
+          body: '{"consumer":"{{headers.x-auth-consumer}}"}'
+          content_type: application/json
+      responses:
+        "200":
+          description: Success
+        "401":
+          description: Unauthorized

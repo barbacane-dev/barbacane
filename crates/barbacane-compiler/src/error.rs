@@ -81,6 +81,12 @@ pub enum CompileError {
     #[error("E1057: authentication plugin without a security requirement: {0}")]
     MissingSecurityRequirement(String),
 
+    /// E1034: A caching middleware runs before an authentication middleware
+    /// in an operation's chain. A cache hit ends the chain, so a cached
+    /// response would answer a request that was never authenticated.
+    #[error("E1034: cache before authentication: {0}")]
+    CacheBeforeAuthentication(String),
+
     /// E1023: A plugin's configuration does not satisfy the JSON Schema the
     /// plugin publishes for it. The plugin refuses such a configuration at
     /// init, which the data plane surfaces as a 500 on every request through it,
