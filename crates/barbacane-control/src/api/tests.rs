@@ -1088,6 +1088,14 @@ async fn the_api_description_and_its_page_need_no_token() {
         "the page loads the description from /openapi"
     );
     assert!(!page.contains("/api/openapi"));
+    // One pinned version of the bundle, which the browser checks.
+    assert!(
+        page.contains("@scalar/api-reference@1.85.0/")
+            && page.contains(r#"integrity="sha384-"#)
+            && page.contains(r#"crossorigin="anonymous""#),
+        "{page}"
+    );
+    assert!(!page.contains("@scalar/api-reference\""), "{page}");
     let (status, _) = raw(make_app_with_token(), empty_req(Method::GET, "/projects")).await;
     assert_eq!(
         status,

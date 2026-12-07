@@ -17,8 +17,6 @@ use tower_http::{
 };
 use uuid::Uuid;
 
-use scalar_api_reference::scalar_html_default;
-
 use super::auth::{require_admin, AdminAuth};
 use super::ws::ConnectionManager;
 use super::{
@@ -104,7 +102,19 @@ async fn prometheus_metrics(
     )
 }
 
-/// Handler to serve the Scalar API documentation UI.
+/// The Scalar API reference bundle `/docs` loads: one exact version, which the
+/// browser runs only if it matches [`SCALAR_INTEGRITY`].
+const SCALAR_BUNDLE: &str =
+    "https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.85.0/dist/browser/standalone.js";
+
+/// Subresource integrity of [`SCALAR_BUNDLE`]: the SHA-384 of the file in the
+/// npm package, which jsdelivr serves unchanged.
+const SCALAR_INTEGRITY: &str =
+    "sha384-AFQZ3EtrUL5WZ6bmH4IJDGTnipFpTk1ot4TwMFuHfnV6KGSF31Q2aXGNuyhu0nNZ";
+
+/// Handler to serve the Scalar API documentation UI. The page is where an
+/// operator enters the admin token, so it runs no script but the pinned
+/// bundle and its own initializer, and sends no referrer to the CDN.
 async fn api_docs() -> Html<String> {
     let config = serde_json::json!({
         "spec": {
@@ -116,7 +126,22 @@ async fn api_docs() -> Html<String> {
         "hideDownloadButton": false
     });
 
-    Html(scalar_html_default(&config))
+    Html(format!(
+        r#"<!doctype html>
+<html>
+  <head>
+    <title>Barbacane control plane API</title>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="{SCALAR_BUNDLE}" integrity="{SCALAR_INTEGRITY}" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <script>Scalar.createApiReference('#app', {config})</script>
+  </body>
+</html>
+"#
+    ))
 }
 
 /// Build a CORS layer from the `BARBACANE_CONTROL_ALLOWED_ORIGINS` environment

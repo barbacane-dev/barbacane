@@ -283,7 +283,7 @@ The control plane includes interactive API documentation powered by Scalar:
 http://localhost:9090/docs
 ```
 
-This provides a browsable interface for exploring and testing all API endpoints directly from your browser. `/docs` and the description it loads from `/openapi` need no token; the calls made from the page do.
+This provides a browsable interface for exploring and testing all API endpoints directly from your browser. `/docs` and the description it loads from `/openapi` need no token; the calls made from the page do. The page loads one pinned version of [Scalar](https://github.com/scalar/scalar) from `cdn.jsdelivr.net`, which the browser runs only if it matches the integrity hash the page carries, and sends the CDN no referrer. Without access to jsdelivr the page stays blank; `/openapi` opens in any OpenAPI viewer.
 
 ## Seeding the Plugin Registry
 
