@@ -1,6 +1,10 @@
 use std::collections::HashMap;
 
-/// The routing trie. Maps HTTP paths + methods to route matches.
+use crate::validator::canonical_literal;
+
+/// The routing trie. Maps HTTP paths + methods to route matches. Template
+/// literals are kept in [`crate::validator::canonical_path`]'s form, so a
+/// lookup takes a canonical path.
 #[derive(Debug, Default)]
 pub struct Router {
     root: Node,
@@ -133,8 +137,8 @@ impl Router {
 
     /// Look up a request path and method.
     ///
-    /// Path should be an actual request path (not a template).
-    /// Method should be uppercase.
+    /// Path should be an actual request path (not a template), in
+    /// [`crate::validator::canonical_path`]'s form. Method should be uppercase.
     pub fn lookup(&self, path: &str, method: &str) -> RouteMatch {
         let normalized = normalize_path(path);
         let segments: Vec<&str> = normalized.split('/').filter(|s| !s.is_empty()).collect();
@@ -312,11 +316,11 @@ fn parse_path_template(path: &str) -> Vec<Segment> {
                     None => Segment::Param(name.to_string()),
                 },
                 Some((prefix, name, suffix)) => Segment::Pattern {
-                    prefix: prefix.to_string(),
+                    prefix: canonical_literal(prefix),
                     name: name.to_string(),
-                    suffix: suffix.to_string(),
+                    suffix: canonical_literal(suffix),
                 },
-                None => Segment::Static(s.to_string()),
+                None => Segment::Static(canonical_literal(s)),
             }
         })
         .collect()
@@ -354,6 +358,53 @@ pub fn normalize_path(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::validator::canonical_path;
+
+    fn operation_of(router: &Router, path: &str) -> Option<usize> {
+        match router.lookup(&canonical_path(path), "GET") {
+            RouteMatch::Found { entry, .. } => Some(entry.operation_index),
+            _ => None,
+        }
+    }
+
+    // === Canonical paths ===
+
+    /// A static segment written with escapes reaches the static route, not
+    /// a parameter sibling with another middleware chain.
+    #[test]
+    fn an_escaped_static_segment_routes_to_the_static_route() {
+        let mut router = Router::new();
+        router.insert("/orders/export", "GET", RouteEntry { operation_index: 0 });
+        router.insert("/orders/{id}", "GET", RouteEntry { operation_index: 1 });
+        router.insert("/api/admin", "GET", RouteEntry { operation_index: 2 });
+        router.insert("/api/{path+}", "GET", RouteEntry { operation_index: 3 });
+        router.insert(
+            "/v1/{name}:cancel",
+            "GET",
+            RouteEntry { operation_index: 4 },
+        );
+        router.insert("/v1/{name}", "GET", RouteEntry { operation_index: 5 });
+        router.insert("/caf\u{e9}", "GET", RouteEntry { operation_index: 6 });
+
+        for (path, operation) in [
+            ("/orders/export", 0),
+            ("/orders/%65xport", 0),
+            ("/orders/%65%78%70%6F%72%74", 0),
+            ("//orders//export/", 0),
+            ("/orders/42", 1),
+            ("/orders/%2Fexport", 1),
+            ("/api/admin", 2),
+            ("/api/%61dmin", 2),
+            ("/api/admin/x", 3),
+            ("/v1/job:cancel", 4),
+            ("/v1/job%3Acancel", 4),
+            ("/v1/job", 5),
+            ("/caf%C3%A9", 6),
+            ("/caf%c3%a9", 6),
+        ] {
+            assert_eq!(operation_of(&router, path), Some(operation), "{path}");
+        }
+    }
 
     // === Normalization tests ===
 

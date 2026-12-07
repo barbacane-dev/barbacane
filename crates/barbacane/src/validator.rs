@@ -719,6 +719,86 @@ pub fn percent_decode_path(input: &str) -> String {
     decode(input, false)
 }
 
+/// The form of a request path the gateway routes, and hands to plugins and the
+/// upstream: no empty segment, no trailing `/`, and each escape of a character
+/// a segment may hold unescaped (RFC 3986 `pchar`), `;` excepted, decoded.
+/// Other escapes stay, in upper-case hex: `%2F` stays inside its segment, and
+/// `%3B` stays distinct from a `;` parameter.
+pub fn canonical_path(path: &str) -> String {
+    let mut out = Vec::with_capacity(path.len() + 1);
+    for segment in path.split('/').filter(|segment| !segment.is_empty()) {
+        out.push(b'/');
+        let bytes = segment.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            let escape = (bytes[i] == b'%')
+                .then(|| Some((hex_val(*bytes.get(i + 1)?)?, hex_val(*bytes.get(i + 2)?)?)))
+                .flatten();
+            match escape {
+                Some((high, low)) => {
+                    let byte = (high << 4) | low;
+                    if stands_for_itself(byte) {
+                        out.push(byte);
+                    } else {
+                        out.extend_from_slice(&[b'%', HEX[high as usize], HEX[low as usize]]);
+                    }
+                    i += 3;
+                }
+                None => {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push(b'/');
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A literal segment of a path template in [`canonical_path`]'s form: each
+/// byte a segment may not hold unescaped is escaped.
+pub fn canonical_literal(literal: &str) -> String {
+    let mut out = String::with_capacity(literal.len());
+    for byte in literal.bytes() {
+        if stands_for_itself(byte) || byte == b';' {
+            out.push(char::from(byte));
+        } else {
+            out.push('%');
+            out.push(char::from(HEX[usize::from(byte >> 4)]));
+            out.push(char::from(HEX[usize::from(byte & 0x0f)]));
+        }
+    }
+    out
+}
+
+/// Whether `byte` may stand unescaped in a path segment (RFC 3986 `pchar`:
+/// unreserved characters, sub-delimiters, `:` and `@`), `;` excepted.
+fn stands_for_itself(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+        || matches!(
+            byte,
+            b'-' | b'.'
+                | b'_'
+                | b'~'
+                | b'!'
+                | b'$'
+                | b'&'
+                | b'\''
+                | b'('
+                | b')'
+                | b'*'
+                | b'+'
+                | b','
+                | b'='
+                | b':'
+                | b'@'
+        )
+}
+
+const HEX: &[u8; 16] = b"0123456789ABCDEF";
+
 fn decode(input: &str, plus_is_space: bool) -> String {
     let bytes = input.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
@@ -761,6 +841,50 @@ fn hex_val(b: u8) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_has_one_canonical_form() {
+        for (path, canonical) in [
+            ("/orders/export", "/orders/export"),
+            ("/orders/%65xport", "/orders/export"),
+            ("/%61dmin/users", "/admin/users"),
+            ("//admin//users/", "/admin/users"),
+            ("/", "/"),
+            ("", "/"),
+            ("//", "/"),
+            ("/v1/x%3acancel", "/v1/x:cancel"),
+            ("/a%7Eb%2Dc", "/a~b-c"),
+            ("/a%2fb", "/a%2Fb"),
+            ("/a%3bx=1", "/a%3Bx=1"),
+            ("/a;x=1", "/a;x=1"),
+            ("/a%20b", "/a%20b"),
+            ("/caf%c3%a9", "/caf%C3%A9"),
+            ("/a%25b", "/a%25b"),
+            ("/a%zzb", "/a%zzb"),
+            ("/a%4", "/a%4"),
+            ("/a%", "/a%"),
+        ] {
+            assert_eq!(canonical_path(path), canonical, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_template_literal_takes_the_form_of_a_canonical_path() {
+        for (literal, canonical) in [
+            ("export", "export"),
+            ("a:b", "a:b"),
+            ("a;b", "a;b"),
+            ("café", "caf%C3%A9"),
+            ("a b", "a%20b"),
+            ("50%", "50%25"),
+        ] {
+            assert_eq!(canonical_literal(literal), canonical, "{literal}");
+        }
+        assert_eq!(
+            canonical_path(&format!("/{}", canonical_literal("café"))),
+            "/caf%C3%A9"
+        );
+    }
 
     #[test]
     fn a_schema_that_cannot_be_compiled_is_an_error() {

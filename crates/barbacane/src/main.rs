@@ -1606,6 +1606,11 @@ impl Gateway {
             )));
         }
 
+        // Routing, the plugins and the upstream all see the canonical path, so
+        // an escaped or doubled spelling cannot route to one operation and be
+        // judged or served as another.
+        let path = barbacane_lib::validator::canonical_path(&path);
+
         // Check URI length limit early
         if let Err(e) = self.limits.validate_uri(&uri_string) {
             let response = self.validation_error_response(&[e]);
@@ -1743,14 +1748,50 @@ impl Gateway {
         // Route lookup
         match self.router.lookup(&path, &method_str) {
             RouteMatch::Found { entry, mut params } => {
+                let operation = &self.operations[entry.operation_index];
+                // A `;` in a segment starts a path parameter that servlet-style
+                // upstreams drop, serving another path than the one routed; only
+                // a matrix-style parameter may hold one. An escaped `%3B` is data.
+                let matrix = |name: &str| {
+                    operation.parameters.iter().any(|parameter| {
+                        parameter.location == "path"
+                            && parameter.name == name
+                            && parameter.style.as_deref() == Some("matrix")
+                    })
+                };
+                if params
+                    .iter()
+                    .any(|(name, value)| value.contains(';') && !matrix(name))
+                {
+                    self.metrics.record_validation_failure(
+                        &method_str,
+                        &operation.path,
+                        "path_parameter",
+                    );
+                    let response =
+                        self.bad_request_response("a path segment holds a `;` parameter");
+                    self.record_request_metrics(
+                        &method_str,
+                        &operation.path,
+                        &operation.api,
+                        response.status().as_u16(),
+                        0,
+                        0,
+                        start_time,
+                    );
+                    return Ok(box_full(Self::add_standard_headers(
+                        response,
+                        &request_id,
+                        &trace_id,
+                    )));
+                }
                 // Path-parameter values are percent-decoded once, so validation
                 // and the dispatcher see the same value (segments were matched
-                // raw; `%2F` stays a literal slash within its segment, and `+`
-                // stays `+`).
+                // in canonical form; `%2F` stays a literal slash within its
+                // segment, and `+` stays `+`).
                 for (_, value) in params.iter_mut() {
                     *value = barbacane_lib::validator::percent_decode_path(value);
                 }
-                let operation = &self.operations[entry.operation_index];
                 let validator = &self.validators[entry.operation_index];
                 let route_path = operation.path.clone();
                 {
