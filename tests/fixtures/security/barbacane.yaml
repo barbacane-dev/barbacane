@@ -17,3 +17,5 @@ plugins:
     path: ../../../plugins/request-size-limit/request-size-limit.wasm
   http-log:
     path: ../../../plugins/http-log/http-log.wasm
+  cel:
+    path: ../../../plugins/cel/cel.wasm

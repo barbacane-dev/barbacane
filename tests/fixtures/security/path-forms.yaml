@@ -1,0 +1,99 @@
+openapi: "3.0.3"
+info:
+  title: Path Forms Test API
+  version: "1.0.0"
+  description: >-
+    One operation per path, whatever its spelling: a static route beside a
+    parameter sibling with another chain, a policy on an exact path, and a
+    matrix-style parameter.
+paths:
+  /orders/export:
+    get:
+      operationId: exportOrders
+      x-barbacane-middlewares:
+        - name: cel
+          config:
+            expression: "false"
+            deny_message: "export is closed"
+      x-barbacane-dispatch:
+        name: mock
+        config:
+          status: 200
+          body: '{"route":"export"}'
+          content_type: application/json
+      responses:
+        "200":
+          description: Success
+        "400":
+          description: Bad request
+        "403":
+          description: Forbidden
+
+  /orders/{id}:
+    get:
+      operationId: getOrder
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      x-barbacane-dispatch:
+        name: mock
+        config:
+          status: 200
+          body: '{"route":"order"}'
+          content_type: application/json
+      responses:
+        "200":
+          description: Success
+        "400":
+          description: Bad request
+        "403":
+          description: Forbidden
+
+  /admin/users:
+    get:
+      operationId: listAdminUsers
+      x-barbacane-middlewares:
+        - name: cel
+          config:
+            expression: "request.path != '/admin/users'"
+            deny_message: "admin is closed"
+      x-barbacane-dispatch:
+        name: mock
+        config:
+          status: 200
+          body: '{"route":"admin"}'
+          content_type: application/json
+      responses:
+        "200":
+          description: Success
+        "400":
+          description: Bad request
+        "403":
+          description: Forbidden
+
+  /grid/{cell}:
+    get:
+      operationId: getCell
+      parameters:
+        - name: cell
+          in: path
+          required: true
+          style: matrix
+          schema:
+            type: string
+      x-barbacane-dispatch:
+        name: mock
+        config:
+          status: 200
+          body: '{"route":"grid"}'
+          content_type: application/json
+      responses:
+        "200":
+          description: Success
+        "400":
+          description: Bad request
+        "403":
+          description: Forbidden

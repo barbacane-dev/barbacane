@@ -15,6 +15,7 @@
 //! | BARB-SEC-004    | sandbox / capability| security/sandbox.rs             |
 //! | BARB-SEC-005    | crypto / auth       | security/crypto_auth.rs         |
 //! | BARB-SEC-006    | artifact integrity  | security/artifact_integrity.rs  |
+//! | BARB-SEC-007    | path forms          | security/routing.rs             |
 //!
 //! Run with: `cargo test -p barbacane-test --test security`
 //!
@@ -35,6 +36,7 @@ mod security {
     pub mod authz;
     pub mod crypto_auth;
     pub mod dos;
+    pub mod routing;
     pub mod sandbox;
     pub mod ssrf;
 }
