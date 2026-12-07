@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **compiler, data plane**: JWT signature verification (`jwt-auth`, `oidc-auth`), Ed25519 artifact signing and verification, and the random bytes `random_get` gives plugins run on aws-lc-rs, as TLS and ML-DSA-87 already did, so a FIPS build runs them in the FIPS module; they ran on `ring`, outside it. Keys, signatures and artifacts are unchanged: an Ed25519 key `barbacane key generate` wrote loads and signs as before. `deny.toml` bans `ring` except as a dependency of `async-nats`, `rcgen`, `rustls`, `rustls-webpki` and `tokio-websockets`. The [FIPS guide](docs/guide/fips.md) lists what a FIPS build covers and what stays outside the module (UUIDs, plugin code).
 - **compiler, data plane**: SHA-256 runs on aws-lc-rs, so a FIPS build computes artifact hashes and checksums, plugin download pins and the `hash` capability in the FIPS module; it ran on the `sha2` crate. The hashes are the same: artifacts compiled before verify unchanged.
 
+### Security
+
+- **wasm runtime**: Wasmtime 48.0.11, for RUSTSEC-2026-0633 to RUSTSEC-2026-0643 and RUSTSEC-2026-0646 to RUSTSEC-2026-0648: Cranelift code generation (spill slot and jump offsets that wrap, loop-invariant code motion that lets execution outgrow its fuel), bulk memory operations without Spectre guards, the component model, GC references, and host call hooks.
+
 ### Fixed
 
 - **ci**: Coverage (full) may run for 120 minutes, and a run that times out opens or updates the `Coverage (full) failed` issue as a failed run does. Slower runners took up to 90 minutes, the old limit, and a timed-out run reported nothing.
