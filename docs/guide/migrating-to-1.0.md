@@ -111,8 +111,9 @@ Specs are read by serde-saphyr, configured to read documents as libyaml did. The
 | an alias written after its anchor name is reused (`&string` twice, `*string` later) | could resolve to another anchor's node | the last node with that name | check specs that reuse anchor names |
 | a block scalar (`|`, `>`) ending the file without a final line break | no trailing line break | one trailing line break | end the file with a line break |
 | keys spelled differently but equal as integers (`10` and `0xA`, `1000` and `1_000`) | two keys | one key, the last kept | spell the keys as strings |
+| a line of a flow collection (`[`, `{`) that starts with a tab, as in `tags: [` then `<tab>a,` | read | refused, as YAML 1.2 requires | indent the line with spaces |
 
-The full list of twenty-five classes is in `barbacane_compiler::yaml::differential`.
+The full list of twenty-eight classes is in `barbacane_compiler::yaml::differential`.
 
 ### Resource limits and `--fetch-plugins`
 
