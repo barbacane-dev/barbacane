@@ -53,7 +53,6 @@ prometheus-client = { workspace = true }
 rand = { workspace = true }
 
 # API documentation
-scalar_api_reference = "0.1"
 
 # Plugin seeding
 toml = { workspace = true }
