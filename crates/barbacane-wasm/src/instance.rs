@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use std::time::Duration;
 use wasmtime::{AsContextMut, Caller, Instance, Linker, Memory, Store, TypedFunc};
 
 use barbacane_plugin_sdk::types::base64_body;
@@ -76,6 +77,26 @@ pub const MAX_PLUGIN_HTTP_TIMEOUT_MS: u64 = 60_000;
 /// never past [`MAX_PLUGIN_HTTP_TIMEOUT_MS`].
 fn plugin_http_timeout(timeout_ms: Option<u64>) -> Option<std::time::Duration> {
     timeout_ms.map(|ms| std::time::Duration::from_millis(ms.min(MAX_PLUGIN_HTTP_TIMEOUT_MS)))
+}
+
+/// Wall-clock time a plugin call may run in all, network waits included.
+/// Each wait is bounded on its own; this bounds a call that keeps waiting.
+pub const MAX_CALL_WALL_CLOCK: Duration = Duration::from_secs(120);
+
+/// Give a call its execution budget again after a blocking host call, so
+/// network waits do not count against it.
+fn refresh_deadline(caller: &mut Caller<'_, PluginState>) {
+    let deadline = caller.data().max_execution_ms.max(1);
+    caller.as_context_mut().set_epoch_deadline(deadline);
+}
+
+/// Whether the current call has run its wall-clock limit, network waits
+/// included. A blocking host function then fails at once instead of waiting:
+/// lowering the epoch deadline from a host call would not stop the guest,
+/// which checks against the deadline it read at its function's entry.
+fn wall_clock_spent(caller: &Caller<'_, PluginState>) -> bool {
+    let state = caller.data();
+    state.call_started.elapsed() >= state.max_call_wall_clock
 }
 
 #[derive(Debug, Deserialize)]
@@ -213,6 +234,14 @@ pub struct PluginState {
     /// counting against the deadline only up to twice the memory limit.
     pub hashed_bytes: u64,
 
+    /// When the current call began. A blocking host function gives the call
+    /// its execution budget again only while the call has run less than
+    /// `max_call_wall_clock` in all, network waits included.
+    pub call_started: std::time::Instant,
+
+    /// The wall-clock time a call may run in all; [`MAX_CALL_WALL_CLOCK`].
+    pub max_call_wall_clock: Duration,
+
     /// HTTP client for outbound requests (shared).
     pub http_client: Option<Arc<HttpClient>>,
 
@@ -317,6 +346,8 @@ impl PluginState {
             max_memory: limits.max_memory_bytes,
             max_execution_ms: limits.max_execution_ms,
             hashed_bytes: 0,
+            call_started: std::time::Instant::now(),
+            max_call_wall_clock: MAX_CALL_WALL_CLOCK,
             http_client: None,
             last_http_result: None,
             secrets: crate::secrets::SecretsStore::new(),
@@ -594,6 +625,7 @@ impl PluginInstance {
     /// Reset fuel and the wall-clock deadline to one call's budget.
     fn reset_budget(&mut self) {
         self.store.data_mut().hashed_bytes = 0;
+        self.store.data_mut().call_started = std::time::Instant::now();
         if let Err(e) = self.store.set_fuel(self.limits.max_fuel) {
             tracing::warn!(error = %e, "failed to reset WASM fuel");
         }
@@ -699,6 +731,7 @@ impl PluginInstance {
         // Clear output buffer
         self.store.data_mut().output_buffer.clear();
         self.store.data_mut().hashed_bytes = 0;
+        self.store.data_mut().call_started = std::time::Instant::now();
 
         // Reset fuel before write_to_memory — the `alloc` call runs plugin
         // code and needs fuel. Scale fuel with payload size: large bodies
@@ -841,6 +874,10 @@ fn ldap_host_call<R>(
 where
     R: serde::de::DeserializeOwned + Send + Sync,
 {
+    // A call that has run its wall-clock limit makes no further network call.
+    if wall_clock_spent(&caller) {
+        return -1;
+    }
     let memory = match caller.get_export("memory").and_then(|e| e.into_memory()) {
         Some(m) => m,
         None => return -1,
@@ -888,8 +925,7 @@ where
 
     // Refresh the execution deadline after blocking directory I/O — see the
     // host_kafka_publish handler for the rationale.
-    let deadline = caller.data().max_execution_ms.max(1);
-    caller.as_context_mut().set_epoch_deadline(deadline);
+    refresh_deadline(&mut caller);
 
     let result_json = match result {
         Some(Ok(r)) => serde_json::to_vec(&r),
@@ -928,6 +964,10 @@ fn tls_file_outside_config(
 /// `host_http_call`, and `host_http_pool_call` when `pooled`: send the
 /// plugin's request and leave the response for `host_http_read_result`.
 fn http_call(mut caller: Caller<'_, PluginState>, req_ptr: i32, req_len: i32, pooled: bool) -> i32 {
+    // A call that has run its wall-clock limit makes no further network call.
+    if wall_clock_spent(&caller) {
+        return -1;
+    }
     let memory = match caller.get_export("memory").and_then(|e| e.into_memory()) {
         Some(m) => m,
         None => return -1,
@@ -1102,8 +1142,7 @@ fn http_call(mut caller: Caller<'_, PluginState>, req_ptr: i32, req_len: i32, po
 
     // Refresh the execution deadline after blocking HTTP I/O — see
     // the host_kafka_publish handler for the rationale.
-    let deadline = caller.data().max_execution_ms.max(1);
-    caller.as_context_mut().set_epoch_deadline(deadline);
+    refresh_deadline(&mut caller);
 
     match response_result {
         Some((Some(json), body)) => {
@@ -1512,6 +1551,10 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
             "barbacane",
             "host_http_stream",
             |mut caller: Caller<'_, PluginState>, req_ptr: i32, req_len: i32| -> i32 {
+                // A call that has run its wall-clock limit makes no further network call.
+                if wall_clock_spent(&caller) {
+                    return -1;
+                }
                 let memory = match caller.get_export("memory").and_then(|e| e.into_memory()) {
                     Some(m) => m,
                     None => return -1,
@@ -1684,8 +1727,7 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
 
                 // Refresh the execution deadline after blocking HTTP I/O — see
                 // the host_kafka_publish handler for the rationale.
-                let deadline = caller.data().max_execution_ms.max(1);
-                caller.as_context_mut().set_epoch_deadline(deadline);
+                refresh_deadline(&mut caller);
 
                 match response_result {
                     Some((Some(json), body)) => {
@@ -2243,6 +2285,10 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
             "barbacane",
             "host_kafka_publish",
             |mut caller: Caller<'_, PluginState>, msg_ptr: i32, msg_len: i32| -> i32 {
+                // A call that has run its wall-clock limit makes no further network call.
+                if wall_clock_spent(&caller) {
+                    return -1;
+                }
                 let memory = match caller.get_export("memory").and_then(|e| e.into_memory()) {
                     Some(m) => m,
                     None => return -1,
@@ -2315,8 +2361,7 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                 // not WASM CPU work, so refresh the execution deadline; otherwise a
                 // slow or unavailable broker trips the epoch guard and the dispatch
                 // traps (500) instead of returning a clean broker error (502).
-                let deadline = caller.data().max_execution_ms.max(1);
-                caller.as_context_mut().set_epoch_deadline(deadline);
+                refresh_deadline(&mut caller);
 
                 // Serialize the result
                 let result_json = match result {
@@ -2359,6 +2404,10 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
             "barbacane",
             "host_nats_publish",
             |mut caller: Caller<'_, PluginState>, msg_ptr: i32, msg_len: i32| -> i32 {
+                // A call that has run its wall-clock limit makes no further network call.
+                if wall_clock_spent(&caller) {
+                    return -1;
+                }
                 let memory = match caller.get_export("memory").and_then(|e| e.into_memory()) {
                     Some(m) => m,
                     None => return -1,
@@ -2427,8 +2476,7 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
 
                 // Refresh the execution deadline after blocking broker I/O — see
                 // the host_kafka_publish handler for the rationale.
-                let deadline = caller.data().max_execution_ms.max(1);
-                caller.as_context_mut().set_epoch_deadline(deadline);
+                refresh_deadline(&mut caller);
 
                 // Serialize the result
                 let result_json = match result {
@@ -3237,5 +3285,96 @@ mod log_message_tests {
     #[test]
     fn bytes_that_are_not_utf8_are_not_written() {
         assert_eq!(log_message(&[0xff, 0xfe], 16), None);
+    }
+}
+
+#[cfg(test)]
+mod wall_clock_tests {
+    use super::*;
+    use crate::http_client::{HttpClient, HttpClientConfig};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Instant;
+
+    /// Answers every request with an empty 200 after `delay`.
+    fn slow_server(delay: Duration) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut stream = stream;
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf);
+                    std::thread::sleep(delay);
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                });
+            }
+        });
+        port
+    }
+
+    /// A dispatcher that makes 40 calls of 100 ms each stops waiting once the
+    /// call has run its wall-clock limit, instead of after the 4 s its waits
+    /// add up to: each wait gives back the execution budget, not the wall
+    /// clock.
+    #[test]
+    fn a_call_that_keeps_waiting_stops_at_its_wall_clock_limit() {
+        let port = slow_server(Duration::from_millis(100));
+        let limits = PluginLimits {
+            max_fuel: 10_000_000,
+            max_execution_ms: 10_000,
+            ..PluginLimits::default()
+        };
+        let engine = crate::WasmEngine::with_limits(limits.clone()).expect("engine");
+        let wasm = wat::parse_str(
+            r#"(module
+                (import "barbacane" "host_http_call" (func $call (param i32 i32) (result i32)))
+                (memory (export "memory") 1)
+                (func (export "alloc") (param i32) (result i32) (i32.const 1024))
+                (func (export "init") (param i32 i32) (result i32) (i32.const 0))
+                (func (export "dispatch") (param i32 i32) (result i32)
+                    (local $i i32)
+                    (loop $again
+                        (drop (call $call (local.get 0) (local.get 1)))
+                        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                        (br_if $again (i32.lt_s (local.get $i) (i32.const 40))))
+                    (i32.const 0)))"#,
+        )
+        .expect("valid wat");
+        let module = engine
+            .compile(&wasm, "waits".into(), "0.0.0".into(), false)
+            .expect("compiles");
+        let client = HttpClient::new(HttpClientConfig {
+            allow_plaintext: true,
+            allow_internal_egress: true,
+            ..HttpClientConfig::default()
+        })
+        .expect("client");
+        let mut instance = PluginInstance::new_with_all_options(
+            &module,
+            limits,
+            Some(Arc::new(client)),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("instance");
+        instance.store.data_mut().max_call_wall_clock = Duration::from_millis(500);
+
+        let request =
+            format!(r#"{{"method":"GET","url":"http://127.0.0.1:{port}/","headers":{{}}}}"#);
+        let started = Instant::now();
+        let result = instance.dispatch(request.as_bytes());
+        let elapsed = started.elapsed();
+        // Past the limit, each further call fails at once, so the loop ends
+        // instead of waiting out its 40 calls.
+        assert!(result.is_ok(), "{result:?}");
+        assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
     }
 }

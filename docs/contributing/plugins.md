@@ -740,6 +740,10 @@ refused when it is compiled and loaded.
 The wall clock restarts after each host function that waits on the network, so
 that wait does not count. An outbound HTTP call waits at most 60 seconds (a
 longer `timeout_ms` is cut to 60,000) and a WebSocket connect at most 30.
+A call runs at most 120 seconds in all, waits included: past that, each host
+function that would wait on the network (HTTP, LDAP, Kafka, NATS) fails at once
+with `-1`, so a plugin that keeps calling a slow upstream cannot hold a host
+thread indefinitely.
 `host_sha256` restarts the wall clock too, while the call has hashed at most
 twice the plugin's memory limit; past that, hashing time counts. A call whose
 payload is large gets 100 fuel per byte of it, and a deadline raised by the same
