@@ -202,11 +202,13 @@ jobs:
           fail-build: true
           output-format: table
 
-  # A failed run that no pull request shows opens or updates an issue.
+  # A failed run that no pull request shows opens or updates an issue. A job
+  # that times out ends `cancelled`, which `failure()` misses; a cancelled run
+  # does not report.
   report-failure:
     name: Report failure
     needs: [lock, push-lock, scan-base, scan-release]
-    if: ${{ failure() && github.event_name == 'schedule' }}
+    if: ${{ !cancelled() && (failure() || contains(needs.*.result, 'cancelled')) && github.event_name == 'schedule' }}
     permissions:
       contents: read
       issues: write
