@@ -497,6 +497,11 @@ fn transform_path(path: &str, config: &PathConfig) -> String {
             .0
             .replace_all(&result, &replace_config.replacement)
             .to_string();
+        // A rewritten path stays a path: a pattern that consumes the leading
+        // `/` (`^/api/(.*)` to `$1`) gets it back.
+        if !result.starts_with('/') {
+            result.insert(0, '/');
+        }
     }
 
     result
@@ -1224,6 +1229,22 @@ mod tests {
         assert_eq!(transform_path("/api/v1/users", &config), "/api/users");
         assert_eq!(transform_path("/api/v2/orders", &config), "/api/orders");
         assert_eq!(transform_path("/api/users", &config), "/api/users");
+    }
+
+    /// A replacement that consumes the leading `/` still yields a path, so
+    /// the dispatcher never joins the remainder onto its upstream's host.
+    #[test]
+    fn a_replaced_path_keeps_its_leading_slash() {
+        let config = PathConfig {
+            strip_prefix: None,
+            add_prefix: None,
+            replace: Some(PathReplaceConfig {
+                pattern: Pattern::new(r"^/api/(.*)"),
+                replacement: "$1".to_string(),
+            }),
+        };
+        assert_eq!(transform_path("/api/users", &config), "/users");
+        assert_eq!(transform_path("/api/@evil.com/x", &config), "/@evil.com/x");
     }
 
     #[test]

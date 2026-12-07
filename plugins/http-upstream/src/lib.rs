@@ -90,14 +90,8 @@ impl HttpUpstreamDispatcher {
         // A single upstream gets the full URL; a pool gets the path and query,
         // and the host puts the endpoint it selects in front of it.
         let url = match (&self.url, &self.endpoints) {
-            (Some(base), _) => {
-                if base.ends_with('/') || path_and_query.starts_with('/') {
-                    format!("{}{}", base.trim_end_matches('/'), path_and_query)
-                } else {
-                    format!("{}{}", base, path_and_query)
-                }
-            }
-            (None, Some(endpoints)) if !endpoints.is_empty() => path_and_query,
+            (Some(base), _) => join_url(base, &path_and_query),
+            (None, Some(endpoints)) if !endpoints.is_empty() => join_url("", &path_and_query),
             _ => {
                 return self.error_response(
                     500,
@@ -206,9 +200,66 @@ impl HttpUpstreamDispatcher {
     }
 }
 
+/// `base` and the request's path and query joined by exactly one `/`, so the
+/// path only extends `base`'s path: a path without a leading `/` (from a
+/// rewrite or a template) cannot run into `base`'s host or port.
+fn join_url(base: &str, path_and_query: &str) -> String {
+    format!(
+        "{}/{}",
+        base.trim_end_matches('/'),
+        path_and_query.trim_start_matches('/')
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_request_path_never_reaches_the_upstream_host() {
+        for (base, path, url) in [
+            (
+                "https://api.internal",
+                "/users",
+                "https://api.internal/users",
+            ),
+            (
+                "https://api.internal/",
+                "/users",
+                "https://api.internal/users",
+            ),
+            (
+                "https://api.internal",
+                "users",
+                "https://api.internal/users",
+            ),
+            (
+                "https://api.internal",
+                "@evil.com/x",
+                "https://api.internal/@evil.com/x",
+            ),
+            (
+                "https://api.internal",
+                ".evil.com/x",
+                "https://api.internal/.evil.com/x",
+            ),
+            (
+                "https://api.internal:8443",
+                "1/x",
+                "https://api.internal:8443/1/x",
+            ),
+            (
+                "https://api.internal/v1",
+                "users?a=1",
+                "https://api.internal/v1/users?a=1",
+            ),
+            ("https://api.internal", "?a=1", "https://api.internal/?a=1"),
+            ("", "users", "/users"),
+            ("", "/users", "/users"),
+        ] {
+            assert_eq!(join_url(base, path), url, "{base} + {path}");
+        }
+    }
 
     fn make_request(
         method: &str,
