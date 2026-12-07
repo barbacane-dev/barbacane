@@ -89,13 +89,14 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 async-nats = "0.47"
 
 # Kafka client
-rskafka = { version = "0.6", features = ["transport-socks5"] }
+rskafka = { version = "0.6", features = ["transport-socks5", "transport-tls"] }
 ldap3 = { version = "0.12", default-features = false, features = ["tls-rustls-aws-lc-rs"] }
 
 # TLS
 rustls = { version = "0.23", features = ["aws-lc-rs"] }
 tokio-rustls = "0.26"
 rustls-pemfile = "2"
+webpki-roots = "1"
 rcgen = "0.13"
 
 # Sync primitives

@@ -40,6 +40,11 @@
       "description": "Include publish metadata (partition, offset) in response",
       "default": false
     },
+    "tls": {
+      "type": "boolean",
+      "description": "Connect to the brokers over TLS (Kafka's SSL listeners), verifying their certificates against the Mozilla root certificates",
+      "default": false
+    },
     "headers_from_request": {
       "type": "array",
       "format": "header-name",

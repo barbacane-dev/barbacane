@@ -88,25 +88,27 @@ impl KafkaPublisher {
     pub fn publish_blocking(
         &self,
         brokers: &str,
+        tls: bool,
         topic: &str,
         key: Option<String>,
         payload: &[u8],
         headers: BTreeMap<String, String>,
     ) -> Result<PublishResult, BrokerError> {
         self.runtime()
-            .block_on(self.publish(brokers, topic, key, payload, headers))
+            .block_on(self.publish(brokers, tls, topic, key, payload, headers))
     }
 
     /// Publish a message to a Kafka topic (async).
     async fn publish(
         &self,
         brokers: &str,
+        tls: bool,
         topic: &str,
         key: Option<String>,
         payload: &[u8],
         headers: BTreeMap<String, String>,
     ) -> Result<PublishResult, BrokerError> {
-        let client = self.get_or_connect(brokers).await?;
+        let client = self.get_or_connect(brokers, tls).await?;
 
         let partitions = self.partition_count(&client, brokers, topic).await;
         let partition = choose_partition(
@@ -174,11 +176,18 @@ impl KafkaPublisher {
     }
 
     /// Get a cached client or establish a new one.
-    async fn get_or_connect(&self, brokers: &str) -> Result<Arc<Client>, BrokerError> {
+    async fn get_or_connect(&self, brokers: &str, tls: bool) -> Result<Arc<Client>, BrokerError> {
+        // A TLS client and a plaintext one to the same brokers are two entries.
+        let cache_key = if tls {
+            format!("tls:{brokers}")
+        } else {
+            brokers.to_string()
+        };
+        let brokers_key = cache_key.as_str();
         // Check cache (lock is held briefly, no await while locked)
         {
             let clients = self.clients.lock();
-            if let Some(client) = clients.get(brokers) {
+            if let Some(client) = clients.get(brokers_key) {
                 return Ok(client.clone());
             }
         }
@@ -223,6 +232,9 @@ impl KafkaPublisher {
             // every connection goes through the relay that applies the guard.
             builder = builder.socks5_proxy(self.relay(permit)?.to_string());
         }
+        if tls {
+            builder = builder.tls_config(kafka_tls_config()?);
+        }
         let client = builder
             .build()
             .await
@@ -234,16 +246,32 @@ impl KafkaPublisher {
         // Cache the new connection, bounding the cache size.
         {
             let mut clients = self.clients.lock();
-            if clients.len() >= MAX_KAFKA_CONNECTIONS && !clients.contains_key(brokers) {
+            if clients.len() >= MAX_KAFKA_CONNECTIONS && !clients.contains_key(brokers_key) {
                 return Err(BrokerError::ConnectionFailed(
                     "Kafka connection cache is full".to_string(),
                 ));
             }
-            clients.insert(brokers.to_string(), client.clone());
+            clients.insert(cache_key.clone(), client.clone());
         }
 
         Ok(client)
     }
+}
+
+/// The TLS configuration of a Kafka connection over TLS: the Mozilla root
+/// certificates (webpki-roots), on aws-lc-rs, which a FIPS build runs in its
+/// FIPS module. The server name is the broker's host.
+fn kafka_tls_config() -> Result<Arc<rustls::ClientConfig>, BrokerError> {
+    let roots = rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| BrokerError::ConnectionFailed(format!("Kafka TLS configuration: {e}")))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(Arc::new(config))
 }
 
 impl KafkaPublisher {
@@ -431,6 +459,7 @@ mod tests {
         let publisher = KafkaPublisher::new(false).expect("kafka publisher");
         let result = publisher.publish_blocking(
             "169.254.169.254:9092",
+            false,
             "test-topic",
             None,
             b"hello",
@@ -444,6 +473,7 @@ mod tests {
         let publisher = KafkaPublisher::new(true).expect("kafka publisher");
         let result = publisher.publish_blocking(
             "127.0.0.1:19092",
+            false,
             "test-topic",
             None,
             b"hello",
@@ -461,6 +491,7 @@ mod tests {
             s.spawn(|| {
                 publisher.publish_blocking(
                     "127.0.0.1:19092",
+                    false,
                     "test-topic",
                     None,
                     b"hello",
@@ -481,6 +512,7 @@ mod tests {
 
         let result = publisher.publish_blocking(
             "127.0.0.1:19092",
+            false,
             "test-topic",
             Some("order-456".to_string()),
             br#"{"orderId":"456"}"#,
@@ -565,6 +597,43 @@ mod tests {
         }
     }
 
+    /// With `tls`, the first bytes a broker receives open a TLS handshake,
+    /// not a plaintext Kafka request, through the egress relay too.
+    #[test]
+    fn a_tls_publish_opens_with_a_tls_handshake() {
+        let broker = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = broker.local_addr().expect("addr");
+        let (sent, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = broker.accept() {
+                let mut first = [0u8; 3];
+                let _ = std::io::Read::read_exact(&mut stream, &mut first);
+                let _ = sent.send(first);
+            }
+        });
+
+        let publisher =
+            KafkaPublisher::with_permit(Some(Arc::new(move |addr: &SocketAddr| *addr == address)))
+                .expect("kafka publisher");
+        let _ = publisher.publish_blocking(
+            &address.to_string(),
+            true,
+            "test-topic",
+            None,
+            b"hello",
+            BTreeMap::new(),
+        );
+
+        let first = received
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the broker was reached");
+        assert_eq!(
+            &first[..2],
+            &[0x16, 0x03],
+            "a TLS handshake record: {first:?}"
+        );
+    }
+
     #[test]
     fn an_advertised_broker_passes_the_egress_guard() {
         let advertised = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -585,6 +654,7 @@ mod tests {
         .expect("kafka publisher");
         let result = publisher.publish_blocking(
             &bootstrap.to_string(),
+            false,
             "test-topic",
             None,
             b"hello",
@@ -607,8 +677,14 @@ mod tests {
     fn an_ipv6_broker_address_is_refused_while_the_guard_is_on() {
         let publisher =
             KafkaPublisher::with_permit(Some(Arc::new(|_: &SocketAddr| true))).expect("publisher");
-        let result =
-            publisher.publish_blocking("[::1]:9092", "test-topic", None, b"hello", BTreeMap::new());
+        let result = publisher.publish_blocking(
+            "[::1]:9092",
+            false,
+            "test-topic",
+            None,
+            b"hello",
+            BTreeMap::new(),
+        );
         assert!(
             matches!(&result, Err(BrokerError::ConnectionFailed(m)) if m.contains("use a host name")),
             "{result:?}"
@@ -620,6 +696,7 @@ mod tests {
         let publisher = KafkaPublisher::new(true).expect("kafka publisher");
         let result = publisher.publish_blocking(
             "127.0.0.1:19092, 127.0.0.1:19093",
+            false,
             "test-topic",
             None,
             b"hello",
