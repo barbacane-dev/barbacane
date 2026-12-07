@@ -297,12 +297,14 @@ pub static KNOWN: &[KnownDivergence] = &[
         name: "integer keys written with underscores",
         reason: "serde-saphyr reads `1_000` as the string `1_000`, as libyaml does, but its \
                  duplicate-key check compares it as the integer 1000, so `1000:` and `1_000:` \
-                 are one key and the last is kept; libyaml keeps both. A bug in serde-saphyr: \
+                 are one key and the last is kept; libyaml keeps both. A key libyaml keeps can \
+                 then be the same text as an earlier one, as `\"1_0\"` and `1_0` are, and its \
+                 value replaces that key's value, which the module keeps. A bug in serde-saphyr: \
                  the check does not honour `underscored_numbers_as_strings`",
         example: "1000: a\n1_000: b\n",
         matches: |input, d| {
             has_keys_equal_with_underscores(input)
-                && matches!(d, Difference::Value { pointer, ours: Value::Null, .. }
+                && matches!(d, Difference::Value { pointer, .. }
                     if pointer.rsplit('/').next().and_then(integer_value_with_underscores).is_some())
         },
     },
@@ -315,6 +317,18 @@ pub static KNOWN: &[KnownDivergence] = &[
         matches: |_, d| {
             matches!(d, Difference::OnlyOursFailed { error }
                 if error.contains("simple key expected ':'"))
+        },
+    },
+    KnownDivergence {
+        name: "tabs indenting a line of a flow collection",
+        reason: "YAML 1.2 indents a line of a flow collection inside a block collection with \
+                 spaces, and refuses a tab there (yaml-test-suite Y79Y/003); libyaml reads the \
+                 tab as indentation, the module refuses the document",
+        example: "- [\n\tfoo,\n foo\n ]\n",
+        matches: |input, d| {
+            input.contains("\n\t")
+                && matches!(d, Difference::OnlyOursFailed { error }
+                    if error.contains("tabs disallowed within this context"))
         },
     },
     KnownDivergence {
@@ -523,9 +537,10 @@ enum Scan {
 
 /// The byte offset just past each `?` or `:` in `input` that starts a node in a
 /// flow collection and is directly followed by a character other than
-/// whitespace, with the indicator. A `:` right after such a `?` starts a node
-/// too. Inside a plain or quoted scalar, `?` and `:` are content; outside flow
-/// collections, both parsers read them alike.
+/// whitespace, with the indicator. A `:` right after such a `?`, or on the line
+/// after a comment that ends a plain scalar, starts a node too. Inside a plain
+/// or quoted scalar, `?` and `:` are content; outside flow collections, both
+/// parsers read them alike, and a plain scalar holds `,`, `[`, `]`, `{` and `}`.
 fn unspaced_indicators(input: &str) -> Vec<(usize, char)> {
     let chars: Vec<(usize, char)> = input.char_indices().collect();
     let mut found = Vec::new();
@@ -535,7 +550,19 @@ fn unspaced_indicators(input: &str) -> Vec<(usize, char)> {
     while let Some(&(at, c)) = chars.get(i) {
         let next = chars.get(i + 1).map(|&(_, n)| n);
         let spaced = next.is_none_or(char::is_whitespace);
+        let after_whitespace = i == 0 || chars[i - 1].1.is_whitespace();
+        if c == '#' && after_whitespace && !matches!(scan, Scan::Quoted(_)) {
+            while chars.get(i).is_some_and(|&(_, c)| c != '\n' && c != '\r') {
+                i += 1;
+            }
+            if !matches!(scan, Scan::AfterNode) {
+                scan = Scan::NodeStart;
+            }
+            continue;
+        }
+        let in_flow = depth > 0;
         match c {
+            _ if matches!(scan, Scan::Plain) && !in_flow => {}
             '[' | '{' if !matches!(scan, Scan::Quoted(_) | Scan::Property) => depth += 1,
             ']' | '}' if !matches!(scan, Scan::Quoted(_)) => depth = depth.saturating_sub(1),
             _ => {}
@@ -575,8 +602,8 @@ fn unspaced_indicators(input: &str) -> Vec<(usize, char)> {
                 _ => Scan::Property,
             },
             Scan::Plain => match c {
-                ',' | '[' | '{' => Scan::NodeStart,
-                ']' | '}' => Scan::AfterNode,
+                ',' | '[' | '{' if in_flow => Scan::NodeStart,
+                ']' | '}' if in_flow => Scan::AfterNode,
                 ':' if spaced || next.is_some_and(|n| matches!(n, ',' | '[' | ']' | '{' | '}')) => {
                     Scan::NodeStart
                 }
@@ -621,8 +648,9 @@ fn with_spaced_indicators(input: &str) -> Option<String> {
 ///   at the pointer, or no longer has a key there that only its reading had
 ///   (libyaml's side is then `Null`, as `first_difference` reports a key one
 ///   reading lacks); or libyaml's value is under an empty key and the module's
-///   mapping there has a key `:` or `?:` followed by text that reads as it,
-///   which covers a `:` libyaml reads as part of a multi-line plain scalar;
+///   mapping there has a key `:` or `?:` followed by that value's text, or by
+///   text that reads as it, which covers a `:` libyaml reads as part of a
+///   multi-line plain scalar;
 /// - a refusal: with those indicators spaced, the module reads the document, or
 ///   refuses it for a reason of another known class.
 fn explained_by_unspaced_indicators(input: &str, difference: &Difference) -> bool {
@@ -655,9 +683,11 @@ fn explained_by_unspaced_indicators(input: &str, difference: &Difference) -> boo
 }
 
 /// Whether, in the module's reading of `input`, the mapping at `parent` has a
-/// key `:` or `?:` followed by text that reads as `value`, or that the module
-/// refuses for a reason of another known class: an entry libyaml reads as an
-/// empty key with that value.
+/// key `:` or `?:` followed by `value`'s text when it is a string, or by text
+/// that reads as `value` or that the module refuses for a reason of another
+/// known class: an entry libyaml reads as an empty key with that value. A
+/// multi-line plain scalar is compared by its text, as reading the text again
+/// folds its line breaks a second time.
 fn has_indicator_key_reading_as(input: &str, parent: &str, value: &Value) -> bool {
     let Ok(ours) = crate::yaml::from_str::<Value>(input) else {
         return false;
@@ -671,12 +701,14 @@ fn has_indicator_key_reading_as(input: &str, parent: &str, value: &Value) -> boo
                     .strip_prefix(':')
                     .is_some_and(|text| {
                         text.starts_with(|c: char| !c.is_whitespace())
-                            && match crate::yaml::from_str::<Value>(text) {
-                                Ok(read) => read == *value,
-                                Err(error) => {
-                                    classify(text, &Difference::OnlyOursFailed { error }).is_some()
-                                }
-                            }
+                            && (value.as_str() == Some(text)
+                                || match crate::yaml::from_str::<Value>(text) {
+                                    Ok(read) => read == *value,
+                                    Err(error) => {
+                                        classify(text, &Difference::OnlyOursFailed { error })
+                                            .is_some()
+                                    }
+                                })
                     })
             })
         })
@@ -977,6 +1009,12 @@ mod tests {
         assert_eq!(found("{\"\": 1, ?:a}"), ['?', ':']);
         assert_eq!(found("[?! \"a,b\"]"), ['?']);
         assert_eq!(found("{?\n:\"a\"}"), [':']);
+        // After a comment, and after a comment that ends a plain scalar.
+        assert_eq!(found("{ #\n?\",<\"}"), ['?']);
+        assert_eq!(found("{?m #\n:e}"), ['?', ':']);
+        assert_eq!(found("{l,?e\n#\n:b}"), ['?', ':']);
+        // A block-level plain scalar holds flow indicators and quotes.
+        assert_eq!(found("L[': {\"\",! :0}"), [':']);
         // Inside scalars, after a JSON-like key, and with whitespace after.
         for input in [
             "{\"a\":\"b\"}",
@@ -988,6 +1026,9 @@ mod tests {
             "{a: b\n:c}",
             "{? a: 1, ! : b}",
             "a: b?c",
+            "a: x #{?y\n",
+            "{a: \"#\" ?x}",
+            "a{b: c ?:d\n",
         ] {
             assert!(found(input).is_empty(), "{input:?}: {:?}", found(input));
         }
