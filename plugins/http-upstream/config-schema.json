@@ -43,7 +43,8 @@
     },
     "path": {
       "type": "string",
-      "description": "Path template for the upstream request. Supports {param} substitution from path parameters. If not specified, uses the original request path."
+      "pattern": "^/",
+      "description": "Path template for the upstream request, starting with `/`. Supports {param} substitution from path parameters. If not specified, uses the original request path."
     },
     "timeout": {
       "type": "number",

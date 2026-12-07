@@ -2266,3 +2266,67 @@ async fn test_a_dot_segment_never_reaches_the_upstream() {
         ["/raw/x/y", "/a/b/c.txt"]
     );
 }
+
+/// A path rewrite that consumes the leading `/` still reaches the upstream
+/// as a path under its URL, never as text after its host and port.
+#[tokio::test]
+async fn a_rewritten_path_without_its_slash_stays_under_the_upstream_url() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let upstream = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/users"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("users"))
+        .mount(&upstream)
+        .await;
+
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    std::fs::write(
+        temp.path().join("rewrite.yaml"),
+        format!(
+            r#"openapi: "3.1.0"
+info:
+  title: Path Rewrite Test API
+  version: "1.0.0"
+paths:
+  /api/users:
+    get:
+      operationId: listUsers
+      x-barbacane-middlewares:
+        - name: request-transformer
+          config:
+            path:
+              replace:
+                pattern: "^/api/(.*)"
+                replacement: "$1"
+      x-barbacane-dispatch:
+        name: http-upstream
+        config:
+          url: "{url}"
+          timeout: 10.0
+      responses:
+        "200":
+          description: OK
+"#,
+            url = upstream.uri()
+        ),
+    )
+    .expect("write spec");
+    std::fs::write(
+        temp.path().join("barbacane.yaml"),
+        format!(
+            "plugins:\n  http-upstream:\n    path: {}\n  request-transformer:\n    path: {}\n",
+            plugin_wasm("http-upstream").display(),
+            plugin_wasm("request-transformer").display()
+        ),
+    )
+    .expect("write manifest");
+    let gateway = TestGateway::from_spec(temp.path().join("rewrite.yaml").to_str().unwrap())
+        .await
+        .expect("failed to start gateway");
+
+    let resp = gateway.get("/api/users").await.unwrap();
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.text().await.unwrap(), "users");
+}

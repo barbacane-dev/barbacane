@@ -54,7 +54,13 @@ impl LambdaDispatcher {
     /// The Function URL with the request's path and query after it: the
     /// function reads them as `rawPath` and `rawQueryString`.
     fn invocation_url(&self, req: &Request) -> String {
-        let mut url = format!("{}{}", self.url.trim_end_matches('/'), req.path);
+        // Exactly one `/` between the URL and the path, so a path without a
+        // leading `/` cannot run into the URL's host.
+        let mut url = format!(
+            "{}/{}",
+            self.url.trim_end_matches('/'),
+            req.path.trim_start_matches('/')
+        );
         if let Some(query) = req.query.as_deref().filter(|q| !q.is_empty()) {
             url.push('?');
             url.push_str(query);
@@ -160,6 +166,11 @@ mod tests {
         assert_eq!(
             config.invocation_url(&Request::new("POST", "/")),
             "https://example.lambda-url.us-east-1.on.aws/"
+        );
+        // A path a middleware rewrote without its leading `/` stays a path.
+        assert_eq!(
+            config.invocation_url(&Request::new("GET", "@evil.com/x")),
+            "https://example.lambda-url.us-east-1.on.aws/@evil.com/x"
         );
     }
 

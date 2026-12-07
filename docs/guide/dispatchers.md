@@ -139,7 +139,7 @@ x-barbacane-dispatch:
 | `url` | string | One of `url`, `endpoints` | - | Base URL of the upstream (must be HTTPS in production) |
 | `endpoints` | array | One of `url`, `endpoints` | - | Instances of the upstream to balance requests across (see below) |
 | `retries` | integer | No | 1 | With `endpoints`: how many other endpoints a failed request may be sent to |
-| `path` | string | No | Same as operation path | Upstream path template with `{param}` substitution |
+| `path` | string | No | Same as operation path | Upstream path template with `{param}` substitution, starting with `/` |
 | `timeout` | number | No | 30.0 | Request timeout in seconds, at most 60 |
 | `tls` | object | No | - | Client certificate and CA for the upstream connection (see below) |
 
