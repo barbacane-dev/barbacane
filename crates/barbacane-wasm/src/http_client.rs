@@ -155,6 +155,9 @@ impl HttpClient {
             // Disable redirect following: a permitted host could otherwise 3xx
             // to an internal/metadata target, bypassing the SSRF guard below.
             .redirect(reqwest::redirect::Policy::none())
+            // No proxy from the environment: through a proxy, the resolver
+            // below would vet only the proxy's address, not the target's.
+            .no_proxy()
             // Enforce the SSRF guard at connect-time resolution to close the
             // DNS-rebinding TOCTOU window.
             .dns_resolver(Arc::new(GuardedResolver {
@@ -228,6 +231,8 @@ impl HttpClient {
             .connect_timeout(self.base_config.connect_timeout)
             .timeout(self.base_config.default_timeout)
             .redirect(reqwest::redirect::Policy::none())
+            // No proxy from the environment, as in `with_balancer`.
+            .no_proxy()
             // Enforce the SSRF guard at connect-time resolution (DNS-rebinding).
             .dns_resolver(Arc::new(GuardedResolver {
                 allow_internal: self.base_config.allow_internal_egress,
