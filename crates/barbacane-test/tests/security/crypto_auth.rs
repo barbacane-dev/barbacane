@@ -1,11 +1,12 @@
 //! Crypto and auth through the gateway: JWT validation (`alg:none`, expired
 //! `exp`, wrong `aud` and a tampered signature are rejected; a validly signed
-//! token is accepted) and forged `X-Forwarded-For` headers (ignored unless
-//! the peer is a configured trusted proxy).
+//! token is accepted), ML-DSA JWTs checked against the JOSE post-quantum test
+//! vectors, and forged `X-Forwarded-For` headers (ignored unless the peer is a
+//! configured trusted proxy).
 
 use barbacane_test::TestGateway;
 
-use crate::{encode_jwt, fixture, now_timestamp, security_fixture};
+use crate::{encode_jwt, fixture, fixtures_dir, now_timestamp, security_fixture};
 
 /// Fixed P-256 signing key for the signature tests. Deterministic, so the
 /// public JWK embedded in the spec is stable.
@@ -242,6 +243,138 @@ async fn jwt_valid_signature_is_accepted() {
         .await
         .unwrap();
     assert_eq!(resp.status(), 200, "a validly signed token is accepted");
+}
+
+// ---------------------------------------------------------------------------
+// ML-DSA (RFC 9964): the JOSE post-quantum test vectors
+// ---------------------------------------------------------------------------
+
+/// The ML-DSA parameter sets of `tests/fixtures/jose-pq-vectors`.
+const ML_DSA_SETS: [&str; 3] = ["ml-dsa-44", "ml-dsa-65", "ml-dsa-87"];
+
+/// The `verify` tests of the vectors for `set` whose key is that of the set's
+/// `jwt` test, with that key.
+fn main_key_vectors(set: &str) -> (serde_json::Value, Vec<serde_json::Value>) {
+    let path = fixtures_dir().join(format!("jose-pq-vectors/{set}.json"));
+    let vectors: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).expect("read vectors"))
+            .expect("parse vectors");
+    let tests = vectors["tests"].as_array().expect("tests");
+    let key = tests
+        .iter()
+        .find(|t| t["id"] == format!("{set}/jwt"))
+        .expect("the jwt test")["jwk"]
+        .clone();
+    let verify = tests
+        .iter()
+        .filter(|t| t["kind"] == "verify" && t["jwk"] == key)
+        .cloned()
+        .collect();
+    (key, verify)
+}
+
+/// A temp spec with one route per ML-DSA parameter set, `/<set>`, whose
+/// jwt-auth verifies tokens against that set's key.
+fn ml_dsa_spec() -> (tempfile::TempDir, std::path::PathBuf) {
+    let plugins = fixtures_dir().join("../../plugins");
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    std::fs::write(
+        temp.path().join("barbacane.yaml"),
+        format!(
+            "plugins:\n  mock:\n    path: {}\n  jwt-auth:\n    path: {}\n",
+            plugins.join("mock/mock.wasm").display(),
+            plugins.join("jwt-auth/jwt-auth.wasm").display()
+        ),
+    )
+    .expect("write manifest");
+    let mut paths = String::new();
+    for set in ML_DSA_SETS {
+        let (key, _) = main_key_vectors(set);
+        paths.push_str(&format!(
+            r#"  /{set}:
+    get:
+      operationId: get-{set}
+      x-barbacane-middlewares:
+        - name: jwt-auth
+          config:
+            public_key_jwk: {key}
+      x-barbacane-dispatch:
+        name: mock
+        config:
+          status: 200
+          body: '{{"message":"Access granted"}}'
+          content_type: application/json
+      responses:
+        "200":
+          description: Success
+        "401":
+          description: Unauthorized
+"#
+        ));
+    }
+    let spec = temp.path().join("ml-dsa.yaml");
+    std::fs::write(
+        &spec,
+        format!(
+            r#"openapi: "3.1.0"
+info:
+  title: ML-DSA JWT Verification Test API
+  version: "1.0.0"
+paths:
+{paths}security:
+  - BearerAuth: []
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+"#
+        ),
+    )
+    .expect("write spec");
+    (temp, spec)
+}
+
+/// Every vector signed for the key a route trusts is accepted (`200`) or
+/// refused (`401`) as the vectors expect: among the refused, a tampered
+/// payload, another key's signature, a signature made with a context string or
+/// without ML-DSA's domain separation, a header naming another parameter set,
+/// signatures of the wrong length and loosely encoded base64url.
+#[tokio::test]
+async fn ml_dsa_jwts_are_verified_as_the_jose_pq_vectors_expect() {
+    let (_tmp, spec) = ml_dsa_spec();
+    let gw = TestGateway::from_spec(spec.to_str().unwrap())
+        .await
+        .expect("failed to start gateway");
+    let mut checked = 0;
+    let mut wrong = Vec::new();
+    for set in ML_DSA_SETS {
+        for test in main_key_vectors(set).1 {
+            let jws = test["jws"].as_str().expect("jws");
+            let status = gw
+                .request_builder(reqwest::Method::GET, &format!("/{set}"))
+                .header("Authorization", format!("Bearer {jws}"))
+                .send()
+                .await
+                .unwrap()
+                .status();
+            let expected = if test["expected"] == "valid" {
+                200
+            } else {
+                401
+            };
+            checked += 1;
+            if status != expected {
+                wrong.push(format!("{}: {status}, expected {expected}", test["id"]));
+            }
+        }
+    }
+    assert_eq!(
+        checked, 49,
+        "every vector signed for a route's key was sent"
+    );
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 // ---------------------------------------------------------------------------

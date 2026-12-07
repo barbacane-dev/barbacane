@@ -154,6 +154,9 @@ struct Jwk {
     y: Option<String>,
     #[serde(default)]
     crv: Option<String>,
+    // AKP fields
+    #[serde(default, rename = "pub")]
+    public: Option<String>,
 }
 
 /// JWKS document from the provider.
@@ -199,10 +202,14 @@ thread_local! {
 /// Whether a JWK may be used to verify a token with the given algorithm:
 /// the key type must match the algorithm family, the key's declared `alg` (if
 /// present) must equal the token's `alg` (RFC 8725), and the key's `use` (if
-/// present) must be `sig` (never an encryption key).
+/// present) must be `sig` (never an encryption key). An AKP key must declare
+/// its `alg` (RFC 9964).
 fn key_is_compatible(key: &Jwk, expected_kty: &str, alg: &str) -> bool {
     key.kty == expected_kty
-        && key.alg.as_deref().is_none_or(|a| a == alg)
+        && match key.alg.as_deref() {
+            Some(key_alg) => key_alg == alg,
+            None => key.kty != "AKP",
+        }
         && key.use_.as_deref().is_none_or(|u| u == "sig")
 }
 
@@ -522,7 +529,8 @@ impl OidcAuth {
     /// Validate the JWT algorithm.
     fn validate_algorithm(&self, alg: &str) -> Result<(), OidcError> {
         match alg {
-            "RS256" | "RS384" | "RS512" | "ES256" | "ES384" => Ok(()),
+            "RS256" | "RS384" | "RS512" | "ES256" | "ES384" | "ML-DSA-44" | "ML-DSA-65"
+            | "ML-DSA-87" => Ok(()),
             "none" | "HS256" | "HS384" | "HS512" => {
                 Err(OidcError::UnsupportedAlgorithm(alg.to_string()))
             }
@@ -658,6 +666,7 @@ impl OidcAuth {
         let expected_kty = match alg {
             "RS256" | "RS384" | "RS512" => "RSA",
             "ES256" | "ES384" => "EC",
+            "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87" => "AKP",
             _ => return Err(OidcError::UnsupportedAlgorithm(alg.to_string())),
         };
 
@@ -1177,6 +1186,7 @@ mod tests {
             x: None,
             y: None,
             crv: None,
+            public: None,
         }
     }
 
@@ -1191,6 +1201,22 @@ mod tests {
             x: Some("f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU".to_string()),
             y: Some("x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0".to_string()),
             crv: Some("P-256".to_string()),
+            public: None,
+        }
+    }
+
+    fn create_test_jwk_akp(kid: &str, alg: Option<&str>) -> Jwk {
+        Jwk {
+            kty: "AKP".to_string(),
+            kid: Some(kid.to_string()),
+            alg: alg.map(str::to_string),
+            use_: Some("sig".to_string()),
+            n: None,
+            e: None,
+            x: None,
+            y: None,
+            crv: None,
+            public: Some("AAAA".to_string()),
         }
     }
 
@@ -1922,6 +1948,54 @@ mod tests {
             config.find_key(None, "RS256"),
             Err(OidcError::KeyNotFound(_))
         ));
+    }
+
+    #[test]
+    fn ml_dsa_algorithms_are_accepted() {
+        let config = create_test_config();
+        for alg in ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"] {
+            assert!(config.validate_algorithm(alg).is_ok(), "{alg}");
+        }
+        assert!(config.validate_algorithm("ml-dsa-65").is_err());
+    }
+
+    /// An AKP key verifies only the ML-DSA parameter set its `alg` names, and
+    /// one without `alg` verifies nothing (RFC 9964).
+    #[test]
+    fn find_key_selects_an_akp_key_by_its_alg() {
+        let mut config = create_test_config();
+        config.jwks_cache = Some(JwksCache {
+            keys: vec![
+                create_test_jwk_rsa(),
+                create_test_jwk_akp("mldsa-44", Some("ML-DSA-44")),
+                create_test_jwk_akp("mldsa-65", Some("ML-DSA-65")),
+                create_test_jwk_akp("no-alg", None),
+            ],
+            fetched_at: 1000,
+        });
+        assert_eq!(
+            config.find_key(None, "ML-DSA-65").unwrap().kid.as_deref(),
+            Some("mldsa-65")
+        );
+        assert_eq!(
+            config
+                .find_key(Some("mldsa-44"), "ML-DSA-44")
+                .unwrap()
+                .kid
+                .as_deref(),
+            Some("mldsa-44")
+        );
+        for (kid, alg) in [
+            (Some("mldsa-65"), "ML-DSA-87"),
+            (Some("no-alg"), "ML-DSA-65"),
+            (Some("test-key-1"), "ML-DSA-65"),
+            (None, "ML-DSA-87"),
+        ] {
+            assert!(
+                matches!(config.find_key(kid, alg), Err(OidcError::KeyNotFound(_))),
+                "{kid:?} {alg}"
+            );
+        }
     }
 
     // --- Discovery URL test ---

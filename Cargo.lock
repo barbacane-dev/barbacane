@@ -569,6 +569,7 @@ name = "barbacane-test"
 version = "1.0.0-rc.6"
 dependencies = [
  "assert_cmd",
+ "aws-lc-rs",
  "barbacane-compiler",
  "barbacane-sigv4",
  "base64",

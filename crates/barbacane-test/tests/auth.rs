@@ -1196,12 +1196,20 @@ fn create_oidc_token(iss: &str, kid: &str) -> String {
 /// A mock issuer serving discovery and a JWKS holding [`jwt_signing_key`]'s
 /// public key under `kid` `k1`.
 async fn mock_oidc_issuer() -> wiremock::MockServer {
+    let (x, y) = jwt_public_jwk_xy();
+    mock_oidc_issuer_with_keys(serde_json::json!([
+        {"kty": "EC", "crv": "P-256", "alg": "ES256", "kid": "k1", "x": x, "y": y}
+    ]))
+    .await
+}
+
+/// A mock issuer serving discovery and a JWKS holding `keys`.
+async fn mock_oidc_issuer_with_keys(keys: serde_json::Value) -> wiremock::MockServer {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     let server = MockServer::start().await;
     let issuer = server.uri();
-    let (x, y) = jwt_public_jwk_xy();
     Mock::given(method("GET"))
         .and(path("/.well-known/openid-configuration"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -1213,7 +1221,7 @@ async fn mock_oidc_issuer() -> wiremock::MockServer {
     Mock::given(method("GET"))
         .and(path("/jwks"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "keys": [{"kty": "EC", "crv": "P-256", "alg": "ES256", "kid": "k1", "x": x, "y": y}]
+            "keys": keys
         })))
         .mount(&server)
         .await;
@@ -1255,6 +1263,91 @@ async fn test_oidc_auth_valid_token() {
 
     let resp = gateway.get("/protected").await.unwrap();
     assert_eq!(resp.status(), 401, "no token");
+}
+
+/// An ML-DSA-65 token signed with `key` under the header `alg`, with `kid`,
+/// for `iss`.
+fn ml_dsa_token(
+    key: &aws_lc_rs::signature::PqdsaKeyPair,
+    alg: &str,
+    iss: &str,
+    kid: &str,
+) -> String {
+    use aws_lc_rs::signature::ML_DSA_65_SIGNING;
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+
+    let header = serde_json::json!({"alg": alg, "typ": "JWT", "kid": kid});
+    let claims = serde_json::json!({
+        "sub": "user-1",
+        "iss": iss,
+        "aud": "test-audience",
+        "exp": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 3600,
+    });
+    let signing_input = format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(header.to_string().as_bytes()),
+        URL_SAFE_NO_PAD.encode(claims.to_string().as_bytes())
+    );
+    let mut signature = vec![0; ML_DSA_65_SIGNING.signature_len()];
+    let len = key
+        .sign(signing_input.as_bytes(), &mut signature)
+        .expect("ML-DSA-65 signing");
+    signature.truncate(len);
+    format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(signature))
+}
+
+/// An ML-DSA-65 token (RFC 9964) verifies against the issuer's AKP key; the
+/// same token with one signature bit flipped, and a token whose header names
+/// ML-DSA-87, are refused.
+#[tokio::test]
+async fn test_oidc_auth_ml_dsa_token() {
+    use aws_lc_rs::signature::{KeyPair, PqdsaKeyPair, ML_DSA_65_SIGNING};
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+
+    let key = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).expect("generate ML-DSA-65 key");
+    let issuer = mock_oidc_issuer_with_keys(serde_json::json!([{
+        "kty": "AKP",
+        "alg": "ML-DSA-65",
+        "kid": "pq1",
+        "pub": URL_SAFE_NO_PAD.encode(key.public_key().as_ref()),
+    }]))
+    .await;
+    let (_temp, spec) = oidc_auth_spec(&issuer.uri());
+    let gateway = TestGateway::from_spec(spec.to_str().unwrap())
+        .await
+        .expect("failed to start gateway");
+
+    let valid = ml_dsa_token(&key, "ML-DSA-65", &issuer.uri(), "pq1");
+    let flipped = {
+        let (signing_input, signature) = valid.rsplit_once('.').unwrap();
+        let mut signature = URL_SAFE_NO_PAD.decode(signature).unwrap();
+        signature[100] ^= 1;
+        format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(signature))
+    };
+    let other_parameter_set = ml_dsa_token(&key, "ML-DSA-87", &issuer.uri(), "pq1");
+
+    for (name, token, expected) in [
+        ("a valid ML-DSA-65 token", valid, 200),
+        ("a flipped signature bit", flipped, 401),
+        ("a header naming ML-DSA-87", other_parameter_set, 401),
+    ] {
+        let resp = gateway
+            .request_builder(reqwest::Method::GET, "/protected")
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            expected,
+            "{name}: {}",
+            resp.text().await.unwrap_or_default()
+        );
+    }
 }
 
 /// Discovery and the JWKS are fetched once and reused across requests, up to

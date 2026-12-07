@@ -46,8 +46,9 @@ pub struct JwtAuth {
     skip_signature_validation: bool,
 
     /// Inline public key as a JWK, used to verify the token signature via the
-    /// host `verify_signature` capability. Supports RSA (`RS256/384/512`) and
-    /// EC (`ES256/384`) keys. When set, every token must carry a valid
+    /// host `verify_signature` capability. Supports RSA (`RS256/384/512`), EC
+    /// (`ES256/384`) and AKP (`ML-DSA-44/65/87`, RFC 9964) keys. An AKP key
+    /// names its algorithm in `alg`. When set, every token must carry a valid
     /// signature under this key.
     #[serde(default)]
     public_key_jwk: Option<Jwk>,
@@ -76,6 +77,9 @@ struct Jwk {
     y: Option<String>,
     #[serde(default)]
     crv: Option<String>,
+    // AKP
+    #[serde(default, rename = "pub")]
+    public: Option<String>,
 }
 
 /// Request payload for the host `verify_signature` capability.
@@ -320,7 +324,8 @@ impl JwtAuth {
     /// Validate the JWT algorithm.
     fn validate_algorithm(&self, header: &JwtHeader) -> Result<(), JwtError> {
         match header.alg.as_str() {
-            "RS256" | "RS384" | "RS512" | "ES256" | "ES384" => Ok(()),
+            "RS256" | "RS384" | "RS512" | "ES256" | "ES384" | "ML-DSA-44" | "ML-DSA-65"
+            | "ML-DSA-87" => Ok(()),
             "none" => Err(JwtError::UnsupportedAlgorithm("none".to_string())),
             "HS256" | "HS384" | "HS512" => {
                 // HMAC algorithms are not recommended for distributed systems
@@ -343,11 +348,14 @@ impl JwtAuth {
 
         // Bind the key to the token algorithm (RFC 8725): a key tagged with a
         // specific `alg`/`use` must match what the token claims, and the key
-        // type must match the algorithm family.
-        if let Some(key_alg) = &jwk.alg {
-            if key_alg != &parsed.header.alg {
-                return Err(JwtError::SignatureInvalid);
+        // type must match the algorithm family. An AKP key must name its
+        // algorithm (RFC 9964).
+        match &jwk.alg {
+            Some(key_alg) if key_alg != &parsed.header.alg => {
+                return Err(JwtError::SignatureInvalid)
             }
+            None if jwk.kty == "AKP" => return Err(JwtError::SignatureInvalid),
+            _ => {}
         }
         if let Some(use_) = &jwk.use_ {
             if use_ != "sig" {
@@ -357,6 +365,7 @@ impl JwtAuth {
         let expected_kty = match parsed.header.alg.as_str() {
             "RS256" | "RS384" | "RS512" => "RSA",
             "ES256" | "ES384" => "EC",
+            "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87" => "AKP",
             other => return Err(JwtError::UnsupportedAlgorithm(other.to_string())),
         };
         if jwk.kty != expected_kty {
@@ -461,10 +470,17 @@ extern "C" {
 }
 
 /// Non-WASM stub: signature verification is unavailable off-target, so it
-/// fails closed. Unit tests use `skip_signature_validation` instead.
+/// fails closed. Unit tests use `skip_signature_validation` instead, and count
+/// the calls to tell a key the plugin refuses from one the host is asked about.
 #[cfg(not(target_arch = "wasm32"))]
 unsafe fn host_verify_signature(_req_ptr: i32, _req_len: i32) -> i32 {
+    HOST_VERIFY_CALLS.with(|count| count.set(count.get() + 1));
     -1
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+thread_local! {
+    static HOST_VERIFY_CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// The `audience` setting. Without one, tokens for any audience at the issuer are
@@ -1429,5 +1445,68 @@ mod config_shape_tests {
         let header: super::JwtHeader =
             serde_json::from_str(r#"{"alg": "ES512", "typ": "JWT"}"#).unwrap();
         assert!(plugin.validate_algorithm(&header).is_err());
+    }
+}
+
+#[cfg(test)]
+mod ml_dsa_tests {
+    use super::{JwtAuth, JwtError, JwtHeader, HOST_VERIFY_CALLS};
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+
+    fn header(alg: &str) -> JwtHeader {
+        serde_json::from_str(&format!(r#"{{"alg": "{alg}"}}"#)).unwrap()
+    }
+
+    #[test]
+    fn ml_dsa_algorithms_are_accepted() {
+        let plugin: JwtAuth = serde_json::from_str("{}").unwrap();
+        for alg in ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"] {
+            assert!(plugin.validate_algorithm(&header(alg)).is_ok(), "{alg}");
+        }
+        for alg in ["ml-dsa-65", "ML-DSA-128", "MLDSA65"] {
+            assert!(plugin.validate_algorithm(&header(alg)).is_err(), "{alg}");
+        }
+    }
+
+    /// Whether `jwk` lets a token signed with `alg` reach the host, which
+    /// verifies the signature.
+    fn reaches_the_host(jwk: &str, alg: &str) -> bool {
+        let plugin: JwtAuth =
+            serde_json::from_str(&format!(r#"{{"public_key_jwk": {jwk}}}"#)).unwrap();
+        let token = format!(
+            "{}.{}.{}",
+            URL_SAFE_NO_PAD.encode(format!(r#"{{"alg":"{alg}","typ":"JWT"}}"#)),
+            URL_SAFE_NO_PAD.encode(r#"{"sub":"alice"}"#),
+            URL_SAFE_NO_PAD.encode([0u8; 16]),
+        );
+        let parsed = plugin.parse_jwt(&token).unwrap();
+        let before = HOST_VERIFY_CALLS.with(|count| count.get());
+        assert!(matches!(
+            plugin.validate_signature(&parsed),
+            Err(JwtError::SignatureInvalid)
+        ));
+        HOST_VERIFY_CALLS.with(|count| count.get()) > before
+    }
+
+    #[test]
+    fn an_akp_key_is_used_only_for_the_algorithm_it_names() {
+        assert!(reaches_the_host(
+            r#"{"kty": "AKP", "alg": "ML-DSA-65", "pub": "AAAA"}"#,
+            "ML-DSA-65"
+        ));
+        for (jwk, why) in [
+            (r#"{"kty": "AKP", "pub": "AAAA"}"#, "no alg (RFC 9964)"),
+            (
+                r#"{"kty": "AKP", "alg": "ML-DSA-87", "pub": "AAAA"}"#,
+                "another parameter set",
+            ),
+            (
+                r#"{"kty": "OKP", "alg": "ML-DSA-65", "pub": "AAAA"}"#,
+                "not an AKP key",
+            ),
+            (r#"{"kty": "RSA", "n": "AQAB", "e": "AQAB"}"#, "an RSA key"),
+        ] {
+            assert!(!reaches_the_host(jwk, "ML-DSA-65"), "{why}");
+        }
     }
 }
