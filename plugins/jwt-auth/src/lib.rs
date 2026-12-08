@@ -105,6 +105,10 @@ struct JwtHeader {
     #[allow(dead_code)]
     #[serde(default)]
     kid: Option<String>,
+    /// Extensions the token requires its verifier to understand (RFC 7515
+    /// section 4.1.11); the plugin understands none.
+    #[serde(default)]
+    crit: Option<serde_json::Value>,
 }
 
 /// JWT claims (registered claims + extra for custom claims like groups).
@@ -158,6 +162,8 @@ enum JwtError {
     InvalidAudience,
     UnsupportedAlgorithm(String),
     SignatureInvalid,
+    MissingExpiration,
+    UnsupportedCritical,
 }
 
 impl JwtError {
@@ -174,6 +180,8 @@ impl JwtError {
             JwtError::InvalidAudience => "invalid_token",
             JwtError::UnsupportedAlgorithm(_) => "invalid_token",
             JwtError::SignatureInvalid => "invalid_token",
+            JwtError::MissingExpiration => "invalid_token",
+            JwtError::UnsupportedCritical => "invalid_token",
         }
     }
 
@@ -192,6 +200,8 @@ impl JwtError {
             JwtError::InvalidAudience => "Token audience mismatch",
             JwtError::UnsupportedAlgorithm(_) => "Unsupported algorithm",
             JwtError::SignatureInvalid => "Token signature verification failed",
+            JwtError::MissingExpiration => "Token has no expiration",
+            JwtError::UnsupportedCritical => "Token requires an unsupported extension",
         }
     }
 }
@@ -219,6 +229,8 @@ impl JwtAuth {
             Ok(claims) => {
                 // Add auth context to request headers for downstream use
                 let mut modified_req = req;
+                // A middleware earlier in the chain may have set another identity.
+                barbacane_plugin_sdk::identity::clear(&mut modified_req.headers);
                 if let Some(sub) = &claims.sub {
                     modified_req
                         .headers
@@ -321,8 +333,12 @@ impl JwtAuth {
         })
     }
 
-    /// Validate the JWT algorithm.
+    /// Validate the JWT algorithm, and refuse a header that lists critical
+    /// extensions, none of which the plugin understands.
     fn validate_algorithm(&self, header: &JwtHeader) -> Result<(), JwtError> {
+        if header.crit.is_some() {
+            return Err(JwtError::UnsupportedCritical);
+        }
         match header.alg.as_str() {
             "RS256" | "RS384" | "RS512" | "ES256" | "ES384" | "ML-DSA-44" | "ML-DSA-65"
             | "ML-DSA-87" => Ok(()),
@@ -395,11 +411,11 @@ impl JwtAuth {
     fn validate_claims(&self, claims: &JwtClaims) -> Result<(), JwtError> {
         let now = current_timestamp();
 
-        // Validate expiration (exp)
-        if let Some(exp) = claims.exp {
-            if now > exp.saturating_add(self.clock_skew_seconds) {
-                return Err(JwtError::TokenExpired);
-            }
+        // Validate expiration (exp). A token without one would be valid
+        // forever, so it is refused (RFC 9068 section 2.2 requires it).
+        let exp = claims.exp.ok_or(JwtError::MissingExpiration)?;
+        if now > exp.saturating_add(self.clock_skew_seconds) {
+            return Err(JwtError::TokenExpired);
         }
 
         // Validate not before (nbf)
@@ -734,6 +750,7 @@ mod tests {
             alg: "RS256".to_string(),
             typ: Some("JWT".to_string()),
             kid: None,
+            crit: None,
         };
         assert!(config.validate_algorithm(&header).is_ok());
     }
@@ -753,6 +770,7 @@ mod tests {
             alg: "ES256".to_string(),
             typ: Some("JWT".to_string()),
             kid: None,
+            crit: None,
         };
         assert!(config.validate_algorithm(&header).is_ok());
     }
@@ -772,6 +790,7 @@ mod tests {
             alg: "none".to_string(),
             typ: Some("JWT".to_string()),
             kid: None,
+            crit: None,
         };
         let result = config.validate_algorithm(&header);
         assert!(matches!(result, Err(JwtError::UnsupportedAlgorithm(_))));
@@ -792,6 +811,7 @@ mod tests {
             alg: "HS256".to_string(),
             typ: Some("JWT".to_string()),
             kid: None,
+            crit: None,
         };
         let result = config.validate_algorithm(&header);
         assert!(matches!(result, Err(JwtError::UnsupportedAlgorithm(_))));
@@ -864,7 +884,7 @@ mod tests {
             sub: None,
             iss: None,
             aud: None,
-            exp: None,
+            exp: Some(u64::MAX / 2),
             nbf: Some(500),
             iat: None,
             jti: None,
@@ -890,7 +910,7 @@ mod tests {
             sub: None,
             iss: Some("wrong-issuer".to_string()),
             aud: None,
-            exp: None,
+            exp: Some(u64::MAX / 2),
             nbf: None,
             iat: None,
             jti: None,
@@ -916,7 +936,7 @@ mod tests {
             sub: None,
             iss: None,
             aud: Some(Audience::Single("wrong-audience".to_string())),
-            exp: None,
+            exp: Some(u64::MAX / 2),
             nbf: None,
             iat: None,
             jti: None,
@@ -1257,12 +1277,18 @@ mod tests {
             r#"{"alg":"RS256","typ":"JWT"}"#,
             r#"{"sub":"alice","exp":2000}"#,
         );
-        let req = create_test_request(Some(&format!("Bearer {}", token)));
+        let mut req = create_test_request(Some(&format!("Bearer {}", token)));
+        // An identity an earlier plugin set does not survive.
+        req.headers.insert(
+            "x-auth-key-id".to_string(),
+            "another-plugins-key".to_string(),
+        );
 
         match config.on_request(req) {
             Action::Continue(r) => {
                 assert_eq!(r.headers.get("x-auth-consumer").unwrap(), "alice");
                 assert_eq!(r.headers.get("x-auth-sub").unwrap(), "alice");
+                assert!(!r.headers.contains_key("x-auth-key-id"));
             }
             _ => panic!("Expected request to be allowed"),
         }
@@ -1448,6 +1474,50 @@ mod config_shape_tests {
         let header: super::JwtHeader =
             serde_json::from_str(r#"{"alg": "ES512", "typ": "JWT"}"#).unwrap();
         assert!(plugin.validate_algorithm(&header).is_err());
+    }
+}
+
+#[cfg(test)]
+mod required_claims_tests {
+    use super::{JwtAuth, JwtError, JwtHeader};
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+
+    /// A token without `exp` would be valid forever, so it is refused.
+    #[test]
+    fn a_token_without_an_expiration_is_refused() {
+        let plugin: JwtAuth = serde_json::from_str("{}").unwrap();
+        let token = format!(
+            "{}.{}.c2ln",
+            URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256"}"#),
+            URL_SAFE_NO_PAD.encode(r#"{"sub":"alice"}"#)
+        );
+        let parsed = plugin.parse_jwt(&token).unwrap();
+        assert!(matches!(
+            plugin.validate_claims(&parsed.claims),
+            Err(JwtError::MissingExpiration)
+        ));
+    }
+
+    /// A header listing critical extensions, which the plugin does not
+    /// understand, is refused (RFC 7515 section 4.1.11).
+    #[test]
+    fn a_critical_extension_is_refused() {
+        let plugin: JwtAuth = serde_json::from_str("{}").unwrap();
+        for header in [
+            r#"{"alg": "RS256", "crit": ["exp"]}"#,
+            r#"{"alg": "RS256", "crit": []}"#,
+        ] {
+            let header: JwtHeader = serde_json::from_str(header).unwrap();
+            assert!(
+                matches!(
+                    plugin.validate_algorithm(&header),
+                    Err(JwtError::UnsupportedCritical)
+                ),
+                "{header:?}"
+            );
+        }
+        let plain: JwtHeader = serde_json::from_str(r#"{"alg": "RS256"}"#).unwrap();
+        assert!(plugin.validate_algorithm(&plain).is_ok());
     }
 }
 

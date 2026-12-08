@@ -126,7 +126,7 @@ x-barbacane-middlewares:
 
 Origins can be:
 - Exact match: `https://app.example.com`
-- Wildcard subdomain: `*.example.com` (matches `sub.example.com` and `a.b.example.com`, but not `example.com` itself or `evilexample.com`)
+- Wildcard subdomain: `*.example.com` or `https://*.example.com` (matches `https://sub.example.com` and `https://a.b.example.com`, but not `example.com` itself, `evilexample.com` or an `http://` origin). Write `http://*.example.com` to admit plaintext subdomains.
 - Wildcard: `*` (only when `allow_credentials: false`)
 
 ### Requests from an origin not in the list

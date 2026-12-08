@@ -92,6 +92,8 @@ impl BasicAuth {
         match self.validate_request(&req) {
             Ok((username, entry)) => {
                 let mut modified_req = req;
+                // A middleware earlier in the chain may have set another identity.
+                barbacane_plugin_sdk::identity::clear(&mut modified_req.headers);
 
                 // Strip Authorization header before forwarding
                 if self.strip_credentials {
@@ -437,12 +439,18 @@ mod tests {
             "authorization".to_string(),
             basic_header("admin", "secret123"),
         );
-        let req = request_with_headers(headers);
+        let mut req = request_with_headers(headers);
+        // An identity an earlier plugin set does not survive.
+        req.headers.insert(
+            "x-auth-key-id".to_string(),
+            "another-plugins-key".to_string(),
+        );
 
         match plugin.on_request(req) {
             Action::Continue(modified) => {
                 assert!(!modified.headers.contains_key("authorization"));
                 assert!(!modified.headers.contains_key("Authorization"));
+                assert!(!modified.headers.contains_key("x-auth-key-id"));
                 assert_eq!(modified.headers.get("x-auth-user").unwrap(), "admin");
                 assert_eq!(
                     modified.headers.get("x-auth-roles").unwrap(),

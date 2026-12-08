@@ -196,6 +196,8 @@ impl OAuth2Auth {
     /// context the token gives it.
     fn admit(&self, req: Request, introspection: &IntrospectionResponse) -> Request {
         let mut modified_req = req;
+        // A middleware earlier in the chain may have set another identity.
+        barbacane_plugin_sdk::identity::clear(&mut modified_req.headers);
 
         if let Some(sub) = &introspection.sub {
             modified_req
@@ -997,10 +999,17 @@ mod tests {
     #[test]
     fn an_admitted_request_carries_the_consumer_and_the_scope_groups() {
         let plugin = create_test_config();
+        // An identity an earlier plugin set does not survive.
+        let mut earlier = Request::new("GET", "/");
+        earlier.headers.insert(
+            "x-auth-key-id".to_string(),
+            "another-plugins-key".to_string(),
+        );
         let req = plugin.admit(
-            Request::new("GET", "/"),
+            earlier,
             &identity(Some("user-123"), Some("alice"), Some("read write admin")),
         );
+        assert!(!req.headers.contains_key("x-auth-key-id"));
         assert_eq!(req.headers["x-auth-consumer"], "user-123");
         assert_eq!(req.headers["x-auth-username"], "alice");
         assert_eq!(req.headers["x-auth-client-id"], "app1");

@@ -34,6 +34,12 @@
       "description": "Include request and response headers in the log entry",
       "default": false
     },
+    "redact_headers": {
+      "type": "array",
+      "description": "Headers logged as [REDACTED] when include_headers is set, matched without case. Replaces the default list; [] logs every header as received.",
+      "items": { "type": "string", "format": "header-name" },
+      "default": ["authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key"]
+    },
     "include_body": {
       "type": "boolean",
       "description": "Include request and response body size in the log entry",

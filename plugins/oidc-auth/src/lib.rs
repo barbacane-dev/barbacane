@@ -238,6 +238,9 @@ struct JwtHeader {
     typ: Option<String>,
     #[serde(default)]
     kid: Option<String>,
+    /// Extensions the token requires its verifier to understand.
+    #[serde(default)]
+    crit: Option<serde_json::Value>,
 }
 
 /// JWT claims.
@@ -291,6 +294,8 @@ enum OidcError {
     InvalidAudience,
     InsufficientScope,
     UnsupportedAlgorithm(String),
+    MissingExpiration,
+    UnsupportedCritical,
 }
 
 impl OidcError {
@@ -312,6 +317,8 @@ impl OidcError {
             OidcError::InvalidAudience => "invalid_token",
             OidcError::InsufficientScope => "insufficient_scope",
             OidcError::UnsupportedAlgorithm(_) => "invalid_token",
+            OidcError::MissingExpiration => "invalid_token",
+            OidcError::UnsupportedCritical => "invalid_token",
         }
     }
 
@@ -336,6 +343,8 @@ impl OidcError {
             OidcError::InvalidAudience => "Token audience mismatch",
             OidcError::InsufficientScope => "Token does not have required scopes",
             OidcError::UnsupportedAlgorithm(_) => "Unsupported algorithm",
+            OidcError::MissingExpiration => "Token has no expiration",
+            OidcError::UnsupportedCritical => "Token requires an unsupported extension",
         }
     }
 
@@ -362,6 +371,23 @@ impl OidcError {
     }
 }
 
+/// Remove every `access_token` query parameter (RFC 6750 §2.3), so the token
+/// is not forwarded upstream.
+fn remove_query_token(req: &mut Request) {
+    if let Some(query) = req.query.take() {
+        let kept: Vec<&str> = query
+            .split('&')
+            .filter(|pair| {
+                let name = pair.split_once('=').map_or(*pair, |(name, _)| name);
+                percent_decode(name) != "access_token"
+            })
+            .collect();
+        if !kept.is_empty() {
+            req.query = Some(kept.join("&"));
+        }
+    }
+}
+
 // --- Implementation ---
 
 impl OidcAuth {
@@ -377,6 +403,11 @@ impl OidcAuth {
     /// the token gives it.
     fn admit(&self, req: Request, claims: &JwtClaims) -> Request {
         let mut modified_req = req;
+        // A middleware earlier in the chain may have set another identity.
+        barbacane_plugin_sdk::identity::clear(&mut modified_req.headers);
+        if self.allow_query_token {
+            remove_query_token(&mut modified_req);
+        }
 
         if let Some(sub) = &claims.sub {
             modified_req
@@ -433,7 +464,7 @@ impl OidcAuth {
     fn validate_request(&mut self, req: &Request) -> Result<JwtClaims, OidcError> {
         let token = self.extract_token(req)?;
         let parsed = self.parse_jwt(&token)?;
-        self.validate_algorithm(&parsed.header.alg)?;
+        self.validate_header(&parsed.header)?;
 
         // Ensure we have discovery and JWKS
         self.ensure_discovery()?;
@@ -524,6 +555,15 @@ impl OidcAuth {
             signing_input: format!("{}.{}", header_part, claims_part),
             signature,
         })
+    }
+
+    /// Refuse a header that lists critical extensions, none of which the
+    /// plugin understands (RFC 7515 section 4.1.11), and check its algorithm.
+    fn validate_header(&self, header: &JwtHeader) -> Result<(), OidcError> {
+        if header.crit.is_some() {
+            return Err(OidcError::UnsupportedCritical);
+        }
+        self.validate_algorithm(&header.alg)
     }
 
     /// Validate the JWT algorithm.
@@ -734,11 +774,11 @@ impl OidcAuth {
     fn validate_claims(&self, claims: &JwtClaims) -> Result<(), OidcError> {
         let now = current_timestamp();
 
-        // Validate expiration
-        if let Some(exp) = claims.exp {
-            if now > exp.saturating_add(self.clock_skew_seconds) {
-                return Err(OidcError::TokenExpired);
-            }
+        // Validate expiration. A token without one would be valid forever, so
+        // it is refused (RFC 9068 section 2.2, OpenID Connect Core 2).
+        let exp = claims.exp.ok_or(OidcError::MissingExpiration)?;
+        if now > exp.saturating_add(self.clock_skew_seconds) {
+            return Err(OidcError::TokenExpired);
         }
 
         // Validate not before
@@ -1546,7 +1586,7 @@ mod tests {
             sub: None,
             iss: None,
             aud: None,
-            exp: None,
+            exp: Some(u64::MAX / 2),
             nbf: Some(500),
             iat: None,
             jti: None,
@@ -1597,7 +1637,7 @@ mod tests {
             sub: None,
             iss: Some("https://evil.example.com".to_string()),
             aud: None,
-            exp: None,
+            exp: Some(u64::MAX / 2),
             nbf: None,
             iat: None,
             jti: None,
@@ -1620,7 +1660,7 @@ mod tests {
             sub: None,
             iss: None,
             aud: Some(Audience::Single("other-api".to_string())),
-            exp: None,
+            exp: Some(u64::MAX / 2),
             nbf: None,
             iat: None,
             jti: None,
@@ -1953,6 +1993,31 @@ mod tests {
         ));
     }
 
+    /// A token without `exp` would be valid forever, so it is refused.
+    #[test]
+    fn a_token_without_an_expiration_is_refused() {
+        let config = create_test_config();
+        let claims: JwtClaims = serde_json::from_str(r#"{"sub": "alice"}"#).unwrap();
+        assert!(matches!(
+            config.validate_claims(&claims),
+            Err(OidcError::MissingExpiration)
+        ));
+    }
+
+    /// A header listing critical extensions is refused.
+    #[test]
+    fn a_critical_extension_is_refused() {
+        let config = create_test_config();
+        let header: JwtHeader =
+            serde_json::from_str(r#"{"alg": "RS256", "crit": ["b64"]}"#).unwrap();
+        assert!(matches!(
+            config.validate_header(&header),
+            Err(OidcError::UnsupportedCritical)
+        ));
+        let plain: JwtHeader = serde_json::from_str(r#"{"alg": "RS256"}"#).unwrap();
+        assert!(config.validate_header(&plain).is_ok());
+    }
+
     #[test]
     fn ml_dsa_algorithms_are_accepted() {
         let config = create_test_config();
@@ -2099,14 +2164,40 @@ mod tests {
     #[test]
     fn an_admitted_request_carries_the_identity_and_the_scope_groups() {
         let plugin = create_test_config_with_groups_claim(None, None);
+        // An identity an earlier plugin set does not survive.
+        let mut earlier = Request::new("GET", "/");
+        earlier.headers.insert(
+            "x-auth-key-id".to_string(),
+            "another-plugins-key".to_string(),
+        );
         let req = plugin.admit(
-            Request::new("GET", "/"),
+            earlier,
             &claims_of(Some("read write admin"), serde_json::json!({})),
         );
+        assert!(!req.headers.contains_key("x-auth-key-id"));
         assert_eq!(req.headers["x-auth-sub"], "alice");
         assert_eq!(req.headers["x-auth-consumer"], "alice");
         assert_eq!(req.headers["x-auth-scope"], "read write admin");
         assert_eq!(req.headers["x-auth-consumer-groups"], "read,write,admin");
+    }
+
+    /// With `allow_query_token`, the query token is not forwarded upstream.
+    #[test]
+    fn the_query_token_is_not_forwarded() {
+        let mut plugin = create_test_config();
+        let claims = claims_of(None, serde_json::json!({}));
+        let req = plugin.admit(create_query_request(Some("access_token=t&page=2")), &claims);
+        assert_eq!(req.query.as_deref(), Some("access_token=t&page=2"));
+
+        plugin.allow_query_token = true;
+        for (query, forwarded) in [
+            ("access_token=t", None),
+            ("page=2&access_token=t&sort=asc", Some("page=2&sort=asc")),
+            ("access%5Ftoken=t&page=2", Some("page=2")),
+        ] {
+            let req = plugin.admit(create_query_request(Some(query)), &claims);
+            assert_eq!(req.query.as_deref(), forwarded, "{query}");
+        }
     }
 
     /// `groups_claim` replaces the scope's groups; the scope header stays.

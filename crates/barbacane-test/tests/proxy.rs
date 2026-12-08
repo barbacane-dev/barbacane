@@ -1053,6 +1053,13 @@ components:
     let body: serde_json::Value = serde_json::from_str(&body_text).unwrap();
     assert_eq!(body["id"], "msg-1");
     assert_eq!(body["content"], "hello world");
+
+    // The key authenticates the client to the gateway, not to the upstream.
+    let received = mock_server.received_requests().await.expect("recording");
+    assert!(!received.is_empty());
+    assert!(received
+        .iter()
+        .all(|request| !request.headers.contains_key("x-api-key")));
 }
 
 /// POST binary body (application/octet-stream) through middleware to upstream.

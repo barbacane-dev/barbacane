@@ -77,8 +77,9 @@ pub struct LdapAuth {
     #[serde(default = "default_group_name_attr")]
     group_name_attr: String,
 
-    /// Emit the first RDN value of each group DN instead of the full DN.
-    #[serde(default = "default_true")]
+    /// Emit the first RDN value of each group DN instead of the full DN. Off
+    /// by default: groups of one name in different OUs would then be one.
+    #[serde(default)]
     group_name_from_dn: bool,
 
     /// Groups the user must belong to (any of). Empty means no requirement.
@@ -215,6 +216,8 @@ impl LdapAuth {
                 .iter()
                 .any(|h| name.eq_ignore_ascii_case(h))
         });
+        // And the identity a middleware earlier in the chain set.
+        barbacane_plugin_sdk::identity::clear(&mut modified.headers);
         // Identity headers for acl and upstreams, and the same identity in the
         // request context for plugins that read `context:auth.*`.
         context::set(context::AUTH_SUB, &identity.consumer);
@@ -954,7 +957,14 @@ mod tests {
         DIRECTORY.with(|d| d.borrow_mut().failure = err);
     }
 
+    /// The plugin with short group names, as most tests read them.
     fn plugin() -> LdapAuth {
+        let mut plugin = plugin_with_defaults();
+        plugin.group_name_from_dn = true;
+        plugin
+    }
+
+    fn plugin_with_defaults() -> LdapAuth {
         serde_json::from_value(serde_json::json!({
             "url": "ldap://directory.example.org:389",
             "bind_dn": format!("cn=svc,ou=services,{BASE}"),
@@ -1005,7 +1015,7 @@ mod tests {
         assert_eq!(p.group_attr, "memberOf");
         assert_eq!(p.group_filter, "(member={dn})");
         assert_eq!(p.group_name_attr, "cn");
-        assert!(p.group_name_from_dn);
+        assert!(!p.group_name_from_dn);
         assert!(p.required_groups.is_empty());
         assert_eq!(p.timeout, 5.0);
         assert_eq!(p.cache_ttl_seconds, 60);
@@ -1122,7 +1132,12 @@ mod tests {
             .insert("x-auth-consumer".to_string(), "alice".to_string());
         req.headers
             .insert("X-Auth-DN".to_string(), "uid=alice,dc=evil".to_string());
+        req.headers.insert(
+            "x-auth-key-id".to_string(),
+            "another-plugins-key".to_string(),
+        );
         let out = expect_continue(p.on_request(req));
+        assert!(!out.headers.contains_key("x-auth-key-id"));
         assert!(!out
             .headers
             .keys()
@@ -1174,11 +1189,12 @@ mod tests {
         assert_eq!(calls(), (2, 1));
     }
 
+    /// By default a group is its full DN: `cn=admins` in two OUs are two
+    /// groups, so creating a group elsewhere grants nothing.
     #[test]
-    fn full_group_dns_when_rdn_reduction_disabled() {
+    fn full_group_dns_by_default() {
         seed_directory();
-        let mut p = plugin();
-        p.group_name_from_dn = false;
+        let mut p = plugin_with_defaults();
         let req = expect_continue(p.on_request(request(Some(&basic("alice", "wonderland")))));
         let header = req.headers.get("x-auth-consumer-groups").unwrap();
         assert_eq!(

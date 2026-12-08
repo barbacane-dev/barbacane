@@ -10,7 +10,7 @@
       "items": {
         "type": "string"
       },
-      "description": "Allowed origins. Use [\"*\"] to allow any origin (not compatible with credentials). Supports wildcard patterns like \"*.example.com\"."
+      "description": "Allowed origins. Use [\"*\"] to allow any origin (not compatible with credentials). Supports wildcard patterns: \"*.example.com\" and \"https://*.example.com\" match https subdomain origins, \"http://*.example.com\" plaintext ones."
     },
     "allowed_methods": {
       "type": "array",

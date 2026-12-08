@@ -162,14 +162,14 @@ The plugin expects OPA to return the standard Data API response:
 }
 ```
 
-**503 Service Unavailable** — OPA is unreachable or returns a non-200 status:
+**503 Service Unavailable** — OPA is unreachable or returns a non-200 status. The cause goes to the gateway log:
 
 ```json
 {
   "type": "urn:barbacane:error:opa-unavailable",
   "title": "Service Unavailable",
   "status": 503,
-  "detail": "OPA service unreachable"
+  "detail": "The authorization service is unavailable"
 }
 ```
 
@@ -302,14 +302,14 @@ Expressions follow the CEL specification. `in` takes a list or a map: a claim th
 }
 ```
 
-**500 Internal Server Error** — invalid expression or non-boolean result:
+**500 Internal Server Error** — invalid expression or non-boolean result. The cause goes to the gateway log:
 
 ```json
 {
   "type": "urn:barbacane:error:cel-evaluation",
   "title": "Internal Server Error",
   "status": 500,
-  "detail": "expression returned string, expected bool"
+  "detail": "The policy expression could not be evaluated"
 }
 ```
 

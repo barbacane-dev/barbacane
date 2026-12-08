@@ -67,8 +67,8 @@
     },
     "group_name_from_dn": {
       "type": "boolean",
-      "description": "Emit the first RDN value of each group DN (e.g. admins from cn=admins,ou=groups,dc=example,dc=com) instead of the full DN in x-auth-consumer-groups.",
-      "default": true
+      "description": "Emit the first RDN value of each group DN (e.g. admins from cn=admins,ou=groups,dc=example,dc=com) instead of the full DN in x-auth-consumer-groups. A group of that name in any OU then matches.",
+      "default": false
     },
     "required_groups": {
       "type": "array",

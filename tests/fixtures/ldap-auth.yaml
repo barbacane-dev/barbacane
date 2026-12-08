@@ -63,6 +63,8 @@ paths:
             user_base_dn: "dc=glauth,dc=com"
             user_filter: "(cn={username})"
             user_attr: "cn"
+            # glauth's group DNs; the acl below names the short form.
+            group_name_from_dn: true
             realm: "test-api"
             timeout: 3
             cache_ttl_seconds: 0

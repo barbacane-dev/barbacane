@@ -29,6 +29,10 @@ pub struct ApiKeyAuth {
     #[serde(default = "default_query_param")]
     query_param: String,
 
+    /// Forward the API key to the upstream. Default: false, the key is removed.
+    #[serde(default)]
+    forward_key: bool,
+
     /// List of valid API keys with their metadata.
     #[serde(default)]
     keys: Vec<ApiKeyEntry>,
@@ -94,6 +98,11 @@ impl ApiKeyAuth {
             Ok(key_entry) => {
                 // Add auth context to request headers for downstream use
                 let mut modified_req = req;
+                // A middleware earlier in the chain may have set another identity.
+                barbacane_plugin_sdk::identity::clear(&mut modified_req.headers);
+                if !self.forward_key {
+                    self.remove_key(&mut modified_req);
+                }
                 modified_req
                     .headers
                     .insert("x-auth-key-id".to_string(), key_entry.id.clone());
@@ -183,6 +192,29 @@ impl ApiKeyAuth {
         }
 
         Err(ApiKeyError::MissingKey)
+    }
+
+    /// Remove the API key from the request, wherever the plugin reads it.
+    fn remove_key(&self, req: &mut Request) {
+        match self.key_location.as_str() {
+            "query" => {
+                if let Some(query) = req.query.take() {
+                    let kept: Vec<&str> = query
+                        .split('&')
+                        .filter(|pair| {
+                            let name = pair.split_once('=').map_or(*pair, |(name, _)| name);
+                            url_decode(name) != self.query_param
+                        })
+                        .collect();
+                    if !kept.is_empty() {
+                        req.query = Some(kept.join("&"));
+                    }
+                }
+            }
+            _ => req
+                .headers
+                .retain(|name, _| !name.eq_ignore_ascii_case(&self.header_name)),
+        }
     }
 
     /// Look up the API key in the configured key store.
@@ -400,9 +432,14 @@ mod tests {
     #[test]
     fn test_on_request_valid_key_injects_headers() {
         let mut plugin = test_plugin();
-        let req = request_with_headers(vec![("X-API-Key", "sk-test-123")]);
+        // `x-auth-sub`: an identity an earlier plugin set, which does not survive.
+        let req = request_with_headers(vec![
+            ("X-API-Key", "sk-test-123"),
+            ("x-auth-sub", "mallory"),
+        ]);
         match plugin.on_request(req) {
             Action::Continue(r) => {
+                assert!(!r.headers.contains_key("x-auth-sub"));
                 assert_eq!(r.headers.get("x-auth-key-id").unwrap(), "key1");
                 assert_eq!(r.headers.get("x-auth-key-name").unwrap(), "Test Key");
                 assert_eq!(r.headers.get("x-auth-key-scopes").unwrap(), "read,write");
@@ -478,6 +515,47 @@ mod tests {
         }
     }
 
+    /// The key authenticates the client to the gateway; the upstream does not
+    /// receive it unless `forward_key` is set.
+    #[test]
+    fn the_key_is_not_forwarded() {
+        let mut plugin = test_plugin();
+        let req = request_with_headers(vec![("x-api-key", "sk-test-123"), ("accept", "*/*")]);
+        match plugin.on_request(req) {
+            Action::Continue(r) => {
+                assert!(!r.headers.contains_key("x-api-key"));
+                assert_eq!(r.headers.get("accept").unwrap(), "*/*");
+            }
+            _ => panic!("expected Continue"),
+        }
+
+        let mut plugin: ApiKeyAuth = serde_json::from_value(serde_json::json!({
+            "key_location": "query",
+            "keys": [{ "key": "mykey", "id": "q1" }]
+        }))
+        .unwrap();
+        for (query, forwarded) in [
+            ("api_key=mykey", None),
+            ("page=2&api_key=mykey&sort=asc", Some("page=2&sort=asc")),
+            ("api_key=mykey&api%5Fkey=other", None),
+        ] {
+            match plugin.on_request(request_with_query(query)) {
+                Action::Continue(r) => assert_eq!(r.query.as_deref(), forwarded, "{query}"),
+                _ => panic!("expected Continue for {query}"),
+            }
+        }
+
+        let mut plugin: ApiKeyAuth = serde_json::from_value(serde_json::json!({
+            "forward_key": true,
+            "keys": [{ "key": "sk-test-123", "id": "key1" }]
+        }))
+        .unwrap();
+        match plugin.on_request(request_with_headers(vec![("x-api-key", "sk-test-123")])) {
+            Action::Continue(r) => assert_eq!(r.headers.get("x-api-key").unwrap(), "sk-test-123"),
+            _ => panic!("expected Continue"),
+        }
+    }
+
     // --- unauthorized_response ---
 
     #[test]
@@ -525,6 +603,7 @@ mod tests {
         assert_eq!(plugin.key_location, "header");
         assert_eq!(plugin.header_name, "X-API-Key");
         assert_eq!(plugin.query_param, "api_key");
+        assert!(!plugin.forward_key);
         assert!(plugin.keys.is_empty());
     }
 

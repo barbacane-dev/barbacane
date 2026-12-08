@@ -194,17 +194,19 @@ impl Cors {
     }
 
     /// Check if origin matches a wildcard pattern like "*.example.com": its
-    /// host is one or more labels followed by `.example.com`.
+    /// host is one or more labels followed by `.example.com`, and its scheme is
+    /// the pattern's, `https` when the pattern names none.
     fn matches_wildcard_origin(&self, pattern: &str, origin: &str) -> bool {
-        let Some(domain) = pattern.strip_prefix("*.") else {
+        let (scheme, pattern_host) = pattern.split_once("://").unwrap_or(("https", pattern));
+        let Some(domain) = pattern_host.strip_prefix("*.") else {
             return false;
         };
-        let Some(host) = origin
-            .strip_prefix("https://")
-            .or_else(|| origin.strip_prefix("http://"))
-        else {
+        let Some((origin_scheme, host)) = origin.split_once("://") else {
             return false;
         };
+        if !origin_scheme.eq_ignore_ascii_case(scheme) {
+            return false;
+        }
         host.strip_suffix(domain)
             .and_then(|labels| labels.strip_suffix('.'))
             .is_some_and(|labels| !labels.is_empty())
@@ -445,6 +447,19 @@ mod tests {
         assert!(!cors.matches_wildcard_origin("*.example.com", "https://other.com"));
     }
 
+    /// A pattern without a scheme admits `https` origins only; one with a
+    /// scheme admits that scheme.
+    #[test]
+    fn a_wildcard_matches_the_pattern_scheme() {
+        let cors = create_test_cors(vec![]);
+        assert!(!cors.matches_wildcard_origin("*.example.com", "http://sub.example.com"));
+        assert!(cors.matches_wildcard_origin("https://*.example.com", "https://sub.example.com"));
+        assert!(!cors.matches_wildcard_origin("https://*.example.com", "http://sub.example.com"));
+        assert!(cors.matches_wildcard_origin("http://*.example.com", "http://sub.example.com"));
+        assert!(!cors.matches_wildcard_origin("http://*.example.com", "https://sub.example.com"));
+        assert!(!cors.matches_wildcard_origin("*.example.com", "sub.example.com"));
+    }
+
     #[test]
     fn a_wildcard_matches_whole_labels_only() {
         let cors = create_test_cors(vec!["*.example.com".to_string()]);
@@ -457,10 +472,10 @@ mod tests {
 
     #[test]
     fn test_matches_wildcard_origin_http() {
-        let cors = create_test_cors(vec!["*.example.com".to_string()]);
-        assert!(cors.matches_wildcard_origin("*.example.com", "http://sub.example.com"));
-        assert!(cors.matches_wildcard_origin("*.example.com", "http://api.example.com"));
-        assert!(!cors.matches_wildcard_origin("*.example.com", "http://example.com"));
+        let cors = create_test_cors(vec!["http://*.example.com".to_string()]);
+        assert!(cors.matches_wildcard_origin("http://*.example.com", "http://sub.example.com"));
+        assert!(cors.matches_wildcard_origin("http://*.example.com", "http://api.example.com"));
+        assert!(!cors.matches_wildcard_origin("http://*.example.com", "http://example.com"));
     }
 
     #[test]
@@ -473,7 +488,7 @@ mod tests {
     fn test_is_origin_allowed_with_wildcard_pattern() {
         let cors = create_test_cors(vec!["*.example.com".to_string()]);
         assert!(cors.is_origin_allowed("https://sub.example.com"));
-        assert!(cors.is_origin_allowed("http://api.example.com"));
+        assert!(!cors.is_origin_allowed("http://api.example.com"));
         assert!(!cors.is_origin_allowed("https://example.com"));
         assert!(!cors.is_origin_allowed("https://other.com"));
     }
