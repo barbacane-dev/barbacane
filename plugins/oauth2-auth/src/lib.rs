@@ -389,7 +389,7 @@ impl OAuth2Auth {
         let mut headers = BTreeMap::new();
         headers.insert(
             "content-type".to_string(),
-            vec!["application/json".to_string()],
+            vec!["application/problem+json".to_string()],
         );
 
         // RFC 6750: WWW-Authenticate header, on the answers that challenge the client.
@@ -751,7 +751,10 @@ mod tests {
 
         let response = config.error_response(&error);
         assert_eq!(response.status, 401);
-        assert_eq!(response.header("content-type").unwrap(), "application/json");
+        assert_eq!(
+            response.header("content-type").unwrap(),
+            "application/problem+json"
+        );
         assert!(response.headers.contains_key("www-authenticate"));
 
         let body = String::from_utf8(response.body.unwrap()).unwrap();
@@ -767,7 +770,10 @@ mod tests {
 
         let response = config.error_response(&error);
         assert_eq!(response.status, 403);
-        assert_eq!(response.header("content-type").unwrap(), "application/json");
+        assert_eq!(
+            response.header("content-type").unwrap(),
+            "application/problem+json"
+        );
 
         let body = String::from_utf8(response.body.unwrap()).unwrap();
         assert!(body.contains("\"status\":403"));

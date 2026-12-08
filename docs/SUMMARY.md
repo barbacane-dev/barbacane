@@ -31,6 +31,7 @@
 - [Spec Extensions](reference/extensions.md)
 - [Artifact Format](reference/artifact.md)
 - [Reserved Endpoints](reference/endpoints.md)
+- [Problem types](reference/problem-types.md)
 - [Stability policy](reference/stability.md)
 
 # Contributing

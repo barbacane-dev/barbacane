@@ -204,7 +204,7 @@ impl ApiKeyAuth {
         let mut headers = BTreeMap::new();
         headers.insert(
             "content-type".to_string(),
-            vec!["application/json".to_string()],
+            vec!["application/problem+json".to_string()],
         );
 
         // WWW-Authenticate header for API key scheme
@@ -485,7 +485,10 @@ mod tests {
         let plugin = test_plugin();
         let resp = plugin.unauthorized_response(&ApiKeyError::MissingKey);
         assert_eq!(resp.status, 401);
-        assert_eq!(resp.header("content-type").unwrap(), "application/json");
+        assert_eq!(
+            resp.header("content-type").unwrap(),
+            "application/problem+json"
+        );
         let body: serde_json::Value = serde_json::from_slice(resp.body.as_ref().unwrap()).unwrap();
         assert_eq!(body["type"], "urn:barbacane:error:authentication-failed");
         assert_eq!(body["status"], 401);

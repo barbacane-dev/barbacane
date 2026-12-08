@@ -437,7 +437,7 @@ impl JwtAuth {
         let mut headers = BTreeMap::new();
         headers.insert(
             "content-type".to_string(),
-            vec!["application/json".to_string()],
+            vec!["application/problem+json".to_string()],
         );
 
         // RFC 6750: WWW-Authenticate header for Bearer token scheme
@@ -986,7 +986,10 @@ mod tests {
         let response = config.unauthorized_response(&error);
 
         assert_eq!(response.status, 401);
-        assert_eq!(response.header("content-type"), Some("application/json"));
+        assert_eq!(
+            response.header("content-type"),
+            Some("application/problem+json")
+        );
         assert!(response.headers.contains_key("www-authenticate"));
 
         let www_auth = response.header("www-authenticate").unwrap();
@@ -1113,7 +1116,7 @@ mod tests {
                 // No groups_claim configured, so no consumer-groups header
                 assert!(!modified_req.headers.contains_key("x-auth-consumer-groups"));
             }
-            Action::ShortCircuit(_) => panic!("Expected request to be allowed"),
+            _ => panic!("Expected request to be allowed"),
         }
     }
 
@@ -1140,7 +1143,7 @@ mod tests {
         let req = create_test_request(Some(&format!("Bearer {}", token)));
         match config.on_request(req) {
             Action::ShortCircuit(response) => assert_eq!(response.status, 401),
-            Action::Continue(_) => panic!("forged/unsigned token must be rejected"),
+            _ => panic!("forged/unsigned token must be rejected"),
         }
     }
 
@@ -1162,7 +1165,7 @@ mod tests {
             Action::ShortCircuit(response) => {
                 assert_eq!(response.status, 401);
             }
-            Action::Continue(_) => panic!("Expected request to be rejected"),
+            _ => panic!("Expected request to be rejected"),
         }
     }
 
@@ -1191,7 +1194,7 @@ mod tests {
                 let body = String::from_utf8(response.body.unwrap()).unwrap();
                 assert!(body.contains("Token has expired"));
             }
-            Action::Continue(_) => panic!("Expected expired token to be rejected"),
+            _ => panic!("Expected expired token to be rejected"),
         }
     }
 
@@ -1261,7 +1264,7 @@ mod tests {
                 assert_eq!(r.headers.get("x-auth-consumer").unwrap(), "alice");
                 assert_eq!(r.headers.get("x-auth-sub").unwrap(), "alice");
             }
-            Action::ShortCircuit(_) => panic!("Expected request to be allowed"),
+            _ => panic!("Expected request to be allowed"),
         }
     }
 
@@ -1292,7 +1295,7 @@ mod tests {
                     "admin,editor"
                 );
             }
-            Action::ShortCircuit(_) => panic!("Expected request to be allowed"),
+            _ => panic!("Expected request to be allowed"),
         }
     }
 
@@ -1320,7 +1323,7 @@ mod tests {
                 let header = r.headers.get("x-auth-consumer-groups").unwrap();
                 assert_eq!(groups::decode(header), ["cn=ops,dc=example", "viewer"]);
             }
-            Action::ShortCircuit(_) => panic!("Expected request to be allowed"),
+            _ => panic!("Expected request to be allowed"),
         }
     }
 
@@ -1351,7 +1354,7 @@ mod tests {
                     "read,write,execute"
                 );
             }
-            Action::ShortCircuit(_) => panic!("Expected request to be allowed"),
+            _ => panic!("Expected request to be allowed"),
         }
     }
 
@@ -1380,7 +1383,7 @@ mod tests {
                 assert_eq!(r.headers.get("x-auth-consumer").unwrap(), "alice");
                 assert!(!r.headers.contains_key("x-auth-consumer-groups"));
             }
-            Action::ShortCircuit(_) => panic!("Expected request to be allowed"),
+            _ => panic!("Expected request to be allowed"),
         }
     }
 

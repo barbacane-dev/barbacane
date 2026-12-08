@@ -70,9 +70,10 @@ impl Connection {
     }
 }
 
-/// Search scope (RFC 4511 §4.5.1).
+/// Search scope (RFC 4511 §4.5.1). A minor release may add scopes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum Scope {
     Base,
     One,

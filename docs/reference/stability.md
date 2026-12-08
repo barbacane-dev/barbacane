@@ -29,7 +29,7 @@ A plugin built against `barbacane-plugin-sdk` 1.x runs on any later 1.x gateway.
 - the plugin contract: each request runs in a fresh instance starting from the memory `init(config)` left, and nothing carries from one request to the next; `init` runs once per plugin and config for a module whose state is all in linear memory (every plugin built with the SDK), and for each instance otherwise ([plugin guide](../contributing/plugins.md#instances-and-state));
 - the WASI functions a plugin may import ([plugin guide](../contributing/plugins.md#wasi));
 - the plugin ABI version, `2` for every 1.x release ([plugin guide](../contributing/plugins.md#abi-version)): the macros embed it, and the compiler and the gateway refuse a plugin built for another;
-- the public Rust API of `barbacane-plugin-sdk` and the attributes of `barbacane-plugin-macros`, under semantic versioning. The SDK's data types and error enums are `#[non_exhaustive]`, so a minor release may add a field or a variant: build the types with their constructors and give a `match` on the enums a `_` arm.
+- the public Rust API of `barbacane-plugin-sdk` and the attributes of `barbacane-plugin-macros`, under semantic versioning. The SDK's data types and enums are `#[non_exhaustive]`, so a minor release may add a field or a variant: build the types with their constructors and give a `match` on the enums a `_` arm.
 
 A minor release may add host functions, capabilities and SDK items.
 
@@ -45,7 +45,7 @@ CI holds the plugin API to this. `cargo-semver-checks` compares the SDK with its
 
 - `BARBACANE_*` environment variables ([reference](configuration.md)): names and meaning.
 - Prometheus metrics ([observability](../guide/observability.md#metrics)): names, types and label names. A minor release may add metrics and labels, and label values (a new `outcome`, for one).
-- Compiler error and warning codes (`E1xxx`, [CLI reference](cli.md#error-codes)) and the problem types the gateway answers with (`urn:barbacane:error:*`): a code keeps its meaning and is not reused.
+- Compiler error and warning codes (`E1xxx`, [CLI reference](cli.md#error-codes)) and the problem types the gateway answers with (`urn:barbacane:error:*`, [list](problem-types.md)): a code keeps its meaning and is not reused.
 
 ## What is not covered
 

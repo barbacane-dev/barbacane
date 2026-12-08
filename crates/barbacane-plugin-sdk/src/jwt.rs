@@ -11,9 +11,11 @@
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 
-/// The JWT `aud` claim: a single audience or a list (RFC 7519 §4.1.3).
+/// The JWT `aud` claim: a single audience or a list (RFC 7519 §4.1.3). A minor
+/// release may add variants.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(untagged)]
+#[non_exhaustive]
 pub enum Audience {
     Single(String),
     Multiple(Vec<String>),

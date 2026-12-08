@@ -327,7 +327,7 @@ Active Directory uses different attribute names:
 | `allow_plaintext` | boolean | `false` | Send passwords over a plaintext `ldap://` connection without StartTLS. The gateway refuses such binds (503, `plaintext_refused` in the log) unless set; for test directories only |
 | `user_base_dn` | string | **required** | Base DN of the user search |
 | `user_filter` | string | `(uid={username})` | User search filter; `{username}` is replaced with the escaped username (RFC 4515) |
-| `user_attr` | string | `uid` | Attribute of the user entry used as `x-auth-consumer`; falls back to the submitted username |
+| `user_attr` | string | `uid` | Attribute of the user entry used as `x-auth-consumer`; when the entry lacks it, the consumer is the entry's DN |
 | `group_attr` | string | `memberOf` | Attribute of the user entry holding group DNs |
 | `group_base_dn` | string | `""` | When set, groups come from a search under this base with `group_filter` instead of `group_attr` |
 | `group_filter` | string | `(member={dn})` | Group search filter; `{dn}` and `{username}` are replaced with escaped values |
@@ -344,7 +344,7 @@ Usernames are escaped before they reach the filter, so a value such as `*)(uid=*
 ### Context headers
 
 Sets headers for downstream:
-- `x-auth-consumer`: consumer identifier (`user_attr` of the entry, or the username)
+- `x-auth-consumer`: consumer identifier (`user_attr` of the entry, or the entry's DN)
 - `x-auth-consumer-groups`: comma-separated group names (only set when the user has groups)
 - `x-auth-user`: the submitted username
 - `x-auth-dn`: the user entry's DN

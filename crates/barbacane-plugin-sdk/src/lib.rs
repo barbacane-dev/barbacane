@@ -62,3 +62,90 @@ pub mod prelude {
     // `http::call`, `ldap::search`, `context::set`, `path::fill_path_template`)
     // to keep the prelude unambiguous.
 }
+
+/// A minor release may add variants to the SDK's enums, so a `match` on one
+/// outside the SDK needs a `_` arm. Without it, the match does not compile:
+///
+/// ```compile_fail
+/// use barbacane_plugin_sdk::prelude::{Action, Request};
+/// fn name(action: Action<Request>) -> &'static str {
+///     match action {
+///         Action::Continue(_) => "continue",
+///         Action::ShortCircuit(_) => "short-circuit",
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use barbacane_plugin_sdk::log::Level;
+/// fn name(level: Level) -> &'static str {
+///     match level {
+///         Level::Error => "error",
+///         Level::Warn => "warn",
+///         Level::Info => "info",
+///         Level::Debug => "debug",
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use barbacane_plugin_sdk::ldap::Scope;
+/// fn name(scope: Scope) -> &'static str {
+///     match scope {
+///         Scope::Base => "base",
+///         Scope::One => "one",
+///         Scope::Sub => "sub",
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use barbacane_plugin_sdk::jwt::Audience;
+/// fn name(audience: Audience) -> &'static str {
+///     match audience {
+///         Audience::Single(_) => "single",
+///         Audience::Multiple(_) => "multiple",
+///     }
+/// }
+/// ```
+///
+/// With the `_` arm, each compiles:
+///
+/// ```
+/// use barbacane_plugin_sdk::jwt::Audience;
+/// use barbacane_plugin_sdk::ldap::Scope;
+/// use barbacane_plugin_sdk::log::Level;
+/// use barbacane_plugin_sdk::prelude::{Action, Request};
+/// fn action(action: Action<Request>) -> &'static str {
+///     match action {
+///         Action::Continue(_) => "continue",
+///         Action::ShortCircuit(_) => "short-circuit",
+///         _ => "other",
+///     }
+/// }
+/// fn level(level: Level) -> &'static str {
+///     match level {
+///         Level::Error => "error",
+///         Level::Warn => "warn",
+///         Level::Info => "info",
+///         Level::Debug => "debug",
+///         _ => "other",
+///     }
+/// }
+/// fn scope(scope: Scope) -> &'static str {
+///     match scope {
+///         Scope::Base => "base",
+///         Scope::One => "one",
+///         Scope::Sub => "sub",
+///         _ => "other",
+///     }
+/// }
+/// fn audience(audience: Audience) -> &'static str {
+///     match audience {
+///         Audience::Single(_) => "single",
+///         Audience::Multiple(_) => "multiple",
+///         _ => "other",
+///     }
+/// }
+/// ```
+mod non_exhaustive_enums {}

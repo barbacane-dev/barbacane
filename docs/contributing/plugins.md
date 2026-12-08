@@ -283,7 +283,7 @@ let denied = Response::new(403)
     .with_body(br#"{"type":"urn:barbacane:error:acl-denied","title":"Forbidden","status":403}"#.to_vec());
 ```
 
-The error enums (`http::HttpError`, `ldap::LdapError`, `jwt::JwtDecodeError`) are `#[non_exhaustive]` too: a `match` on one needs a `_` arm.
+The enums (`Action`, `log::Level`, `ldap::Scope`, `jwt::Audience`, and the errors `http::HttpError`, `ldap::LdapError` and `jwt::JwtDecodeError`) are `#[non_exhaustive]` too: a `match` on one needs a `_` arm.
 
 > **Note:** Bodies travel as raw bytes via side-channel host functions (`host_body_read`/`host_body_set`),
 > not embedded in JSON. The proc macros handle this transparently — plugin authors just read and write

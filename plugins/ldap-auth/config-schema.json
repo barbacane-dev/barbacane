@@ -42,7 +42,7 @@
     },
     "user_attr": {
       "type": "string",
-      "description": "Attribute of the user entry used as the consumer id in x-auth-consumer. Falls back to the submitted username when the entry lacks it.",
+      "description": "Attribute of the user entry used as the consumer id in x-auth-consumer. When the entry lacks it, the consumer is the entry's DN.",
       "default": "uid"
     },
     "group_attr": {

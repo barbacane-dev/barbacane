@@ -212,6 +212,10 @@ pub fn barbacane_middleware(_attr: TokenStream, item: TokenStream) -> TokenStrea
                             }
                             1 // Short-circuit
                         }
+                        // An action this macro does not know: no output, so
+                        // the host answers 500.
+                        #[allow(unreachable_patterns)]
+                        _ => 2,
                     }
                 })
             }
