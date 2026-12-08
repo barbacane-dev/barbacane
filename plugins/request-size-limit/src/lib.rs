@@ -110,7 +110,7 @@ mod tests {
         for req in [chunked, understated] {
             match plugin.on_request(req) {
                 Action::ShortCircuit(resp) => assert_eq!(resp.status, 413),
-                Action::Continue(_) => panic!("expected 413"),
+                _ => panic!("expected 413"),
             }
         }
     }

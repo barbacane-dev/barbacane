@@ -252,7 +252,7 @@ mod tests {
         let req = request_without_consumer();
         match acl.on_request(req) {
             Action::ShortCircuit(resp) => assert_eq!(resp.status, 403),
-            Action::Continue(_) => panic!("Expected 403"),
+            _ => panic!("Expected 403"),
         }
     }
 
@@ -264,7 +264,7 @@ mod tests {
             .insert("x-auth-consumer".to_string(), "".to_string());
         match acl.on_request(req) {
             Action::ShortCircuit(resp) => assert_eq!(resp.status, 403),
-            Action::Continue(_) => panic!("Expected 403"),
+            _ => panic!("Expected 403"),
         }
     }
 
@@ -279,7 +279,7 @@ mod tests {
         let req = request_with_consumer("attacker", Some("admin"));
         match acl.on_request(req) {
             Action::ShortCircuit(resp) => assert_eq!(resp.status, 403),
-            Action::Continue(_) => panic!("Expected 403 — deny_consumers should win"),
+            _ => panic!("Expected 403 — deny_consumers should win"),
         }
     }
 
@@ -292,7 +292,7 @@ mod tests {
         let req = request_with_consumer("superadmin", None);
         match acl.on_request(req) {
             Action::Continue(_) => {}
-            Action::ShortCircuit(_) => panic!("Expected allow — allow_consumers should bypass"),
+            _ => panic!("Expected allow — allow_consumers should bypass"),
         }
     }
 
@@ -305,7 +305,7 @@ mod tests {
         let req = request_with_consumer("alice", Some("editor,viewer"));
         match acl.on_request(req) {
             Action::Continue(_) => {}
-            Action::ShortCircuit(_) => panic!("Expected allow — editor matches"),
+            _ => panic!("Expected allow — editor matches"),
         }
     }
 
@@ -316,7 +316,7 @@ mod tests {
         let req = request_with_consumer("alice", Some("editor,viewer"));
         match acl.on_request(req) {
             Action::ShortCircuit(resp) => assert_eq!(resp.status, 403),
-            Action::Continue(_) => panic!("Expected 403 — no matching allow group"),
+            _ => panic!("Expected 403 — no matching allow group"),
         }
     }
 
@@ -328,7 +328,7 @@ mod tests {
         let req = request_with_consumer("alice", Some("editor,banned"));
         match acl.on_request(req) {
             Action::ShortCircuit(resp) => assert_eq!(resp.status, 403),
-            Action::Continue(_) => panic!("Expected 403 — deny takes precedence"),
+            _ => panic!("Expected 403 — deny takes precedence"),
         }
     }
 
@@ -341,14 +341,14 @@ mod tests {
         deny.deny.push(dn.to_string());
         match deny.on_request(request_with_consumer("alice", Some(&header))) {
             Action::ShortCircuit(resp) => assert_eq!(resp.status, 403),
-            Action::Continue(_) => panic!("a deny rule naming the DN must apply"),
+            _ => panic!("a deny rule naming the DN must apply"),
         }
 
         let mut fragment = default_acl();
         fragment.allow.push("ou=groups".to_string());
         match fragment.on_request(request_with_consumer("alice", Some(&header))) {
             Action::ShortCircuit(resp) => assert_eq!(resp.status, 403),
-            Action::Continue(_) => panic!("part of a group name is not a group"),
+            _ => panic!("part of a group name is not a group"),
         }
     }
 
@@ -359,7 +359,7 @@ mod tests {
         let req = request_with_consumer("alice", Some("editor"));
         match acl.on_request(req) {
             Action::Continue(_) => {}
-            Action::ShortCircuit(_) => panic!("Expected allow — not in deny list"),
+            _ => panic!("Expected allow — not in deny list"),
         }
     }
 
@@ -370,7 +370,7 @@ mod tests {
         let req = request_with_consumer("alice", Some("banned"));
         match acl.on_request(req) {
             Action::ShortCircuit(resp) => assert_eq!(resp.status, 403),
-            Action::Continue(_) => panic!("Expected 403 — banned group matched"),
+            _ => panic!("Expected 403 — banned group matched"),
         }
     }
 
@@ -382,7 +382,7 @@ mod tests {
         let req = request_with_consumer("anyone", Some("whatever"));
         match acl.on_request(req) {
             Action::Continue(_) => {}
-            Action::ShortCircuit(_) => panic!("Expected allow — no rules configured"),
+            _ => panic!("Expected allow — no rules configured"),
         }
     }
 

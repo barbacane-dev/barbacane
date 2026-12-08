@@ -31,7 +31,7 @@
         },
         "deny": {
           "type": "object",
-          "description": "Reject the request with the given problem+json status and code when the expression is true. The `code` becomes the URN suffix on the `type` field and is exposed as the `code` field on the response body.",
+          "description": "Reject the request with the given problem+json status and code when the expression is true. The type is `urn:barbacane:policy:<code>`, outside the gateway's `urn:barbacane:error:*` types, and `code` is also a field of the response body.",
           "required": ["code"],
           "additionalProperties": false,
           "properties": {

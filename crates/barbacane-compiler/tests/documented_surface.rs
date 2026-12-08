@@ -1,8 +1,9 @@
 //! The documented surface against the code. The `BARBACANE_*` variables the
 //! binaries read are the ones the configuration reference lists, and the
 //! error and warning codes the compiler, the CLI and the control plane produce
-//! are the ones the CLI reference lists. Each test fails on a drift in either
-//! direction.
+//! are the ones the CLI reference lists, and the problem types the gateway and
+//! the official plugins answer with are the ones the problem types reference
+//! lists. Each test fails on a drift in either direction.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -137,6 +138,67 @@ fn the_codes_produced_are_the_codes_documented() {
                 && code[1..].chars().all(|c| c.is_ascii_digit())
         })
         .map(str::to_string)
+        .collect();
+    assert_eq!(produced, documented);
+}
+
+/// `text` without its comment lines.
+fn without_comments(text: &str) -> String {
+    text.lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The `urn:barbacane:error:*` types written as string literals in `text`.
+fn problem_types_in(text: &str) -> BTreeSet<String> {
+    let prefix = "\"urn:barbacane:error:";
+    text.match_indices(prefix)
+        .filter_map(|(at, _)| {
+            let rest = &text[at + prefix.len()..];
+            let end = rest.find('"')?;
+            let name = &rest[..end];
+            (!name.is_empty()
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
+            .then(|| format!("urn:barbacane:error:{name}"))
+        })
+        .collect()
+}
+
+#[test]
+fn the_problem_types_produced_are_the_problem_types_documented() {
+    let mut dirs: Vec<PathBuf> = ["barbacane", "barbacane-wasm", "barbacane-plugin-sdk"]
+        .iter()
+        .map(|name| workspace().join("crates").join(name).join("src"))
+        .collect();
+    for entry in std::fs::read_dir(workspace().join("plugins")).expect("the plugins") {
+        let src = entry.expect("an entry").path().join("src");
+        if src.is_dir() {
+            dirs.push(src);
+        }
+    }
+    let mut produced = BTreeSet::new();
+    for dir in dirs {
+        for text in sources(&dir) {
+            let text = without_comments(&text);
+            assert!(
+                !text.contains("\"urn:barbacane:error:{"),
+                "a type in urn:barbacane:error: is built from a value, so the list cannot hold it"
+            );
+            produced.extend(problem_types_in(&text));
+        }
+    }
+    let reference = std::fs::read_to_string(workspace().join("docs/reference/problem-types.md"))
+        .expect("the problem types reference");
+    let documented: BTreeSet<String> = reference
+        .lines()
+        .filter_map(|l| l.strip_prefix("| `urn:barbacane:error:"))
+        .map(|l| {
+            let name = &l[..l.find('`').expect("a closing backtick")];
+            format!("urn:barbacane:error:{name}")
+        })
         .collect();
     assert_eq!(produced, documented);
 }

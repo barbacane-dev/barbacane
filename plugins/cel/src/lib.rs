@@ -28,7 +28,7 @@ struct OnMatch {
 }
 
 /// Configurable deny response for `on_match.deny`. The error code is embedded
-/// into a `urn:barbacane:error:<code>` problem+json type and exposed alongside
+/// into a `urn:barbacane:policy:<code>` problem+json type and exposed alongside
 /// `status` and `detail` so clients can introspect the policy decision.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -231,7 +231,7 @@ impl CelPolicy {
 
         ProblemDetails::new(
             status,
-            format!("urn:barbacane:error:{}", action.code),
+            format!("urn:barbacane:policy:{}", action.code),
             title,
         )
         .detail(detail)
@@ -519,9 +519,8 @@ mod tests {
     fn eval_method_check_allowed() {
         let mut config = create_config("request.method == 'GET'");
         let req = create_request();
-        match config.on_request(req) {
-            Action::Continue(_) => {}
-            Action::ShortCircuit(resp) => panic!("expected continue, got status {}", resp.status),
+        if let Action::ShortCircuit(resp) = config.on_request(req) {
+            panic!("expected continue, got status {}", resp.status);
         }
     }
 
@@ -530,8 +529,8 @@ mod tests {
         let mut config = create_config("request.method == 'POST'");
         let req = create_request();
         match config.on_request(req) {
-            Action::Continue(_) => panic!("expected deny"),
             Action::ShortCircuit(resp) => assert_eq!(resp.status, 403),
+            _ => panic!("expected deny"),
         }
     }
 
@@ -539,9 +538,8 @@ mod tests {
     fn eval_path_starts_with() {
         let mut config = create_config("request.path.startsWith('/api/')");
         let req = create_request();
-        match config.on_request(req) {
-            Action::Continue(_) => {}
-            Action::ShortCircuit(resp) => panic!("expected continue, got status {}", resp.status),
+        if let Action::ShortCircuit(resp) = config.on_request(req) {
+            panic!("expected continue, got status {}", resp.status);
         }
     }
 
@@ -550,8 +548,8 @@ mod tests {
         let mut config = create_config("request.path.startsWith('/admin/')");
         let req = create_request();
         match config.on_request(req) {
-            Action::Continue(_) => panic!("expected deny"),
             Action::ShortCircuit(resp) => assert_eq!(resp.status, 403),
+            _ => panic!("expected deny"),
         }
     }
 
@@ -559,9 +557,8 @@ mod tests {
     fn eval_consumer_check() {
         let mut config = create_config("request.consumer == 'alice'");
         let req = create_request();
-        match config.on_request(req) {
-            Action::Continue(_) => {}
-            Action::ShortCircuit(resp) => panic!("expected continue, got status {}", resp.status),
+        if let Action::ShortCircuit(resp) = config.on_request(req) {
+            panic!("expected continue, got status {}", resp.status);
         }
     }
 
@@ -570,8 +567,8 @@ mod tests {
         let mut config = create_config("request.consumer == 'bob'");
         let req = create_request();
         match config.on_request(req) {
-            Action::Continue(_) => panic!("expected deny"),
             Action::ShortCircuit(resp) => assert_eq!(resp.status, 403),
+            _ => panic!("expected deny"),
         }
     }
 
@@ -579,9 +576,8 @@ mod tests {
     fn eval_header_access() {
         let mut config = create_config("request.headers['content-type'] == 'application/json'");
         let req = create_request();
-        match config.on_request(req) {
-            Action::Continue(_) => {}
-            Action::ShortCircuit(resp) => panic!("expected continue, got status {}", resp.status),
+        if let Action::ShortCircuit(resp) = config.on_request(req) {
+            panic!("expected continue, got status {}", resp.status);
         }
     }
 
@@ -589,9 +585,8 @@ mod tests {
     fn eval_client_ip() {
         let mut config = create_config("request.client_ip.startsWith('10.')");
         let req = create_request();
-        match config.on_request(req) {
-            Action::Continue(_) => {}
-            Action::ShortCircuit(resp) => panic!("expected continue, got status {}", resp.status),
+        if let Action::ShortCircuit(resp) = config.on_request(req) {
+            panic!("expected continue, got status {}", resp.status);
         }
     }
 
@@ -599,9 +594,8 @@ mod tests {
     fn eval_query_string() {
         let mut config = create_config("request.query == 'page=1'");
         let req = create_request();
-        match config.on_request(req) {
-            Action::Continue(_) => {}
-            Action::ShortCircuit(resp) => panic!("expected continue, got status {}", resp.status),
+        if let Action::ShortCircuit(resp) = config.on_request(req) {
+            panic!("expected continue, got status {}", resp.status);
         }
     }
 
@@ -610,9 +604,8 @@ mod tests {
         let mut config =
             create_config("request.method == 'GET' && request.path.startsWith('/api/')");
         let req = create_request();
-        match config.on_request(req) {
-            Action::Continue(_) => {}
-            Action::ShortCircuit(resp) => panic!("expected continue, got status {}", resp.status),
+        if let Action::ShortCircuit(resp) = config.on_request(req) {
+            panic!("expected continue, got status {}", resp.status);
         }
     }
 
@@ -620,9 +613,8 @@ mod tests {
     fn eval_logical_or() {
         let mut config = create_config("request.method == 'POST' || request.consumer == 'alice'");
         let req = create_request();
-        match config.on_request(req) {
-            Action::Continue(_) => {}
-            Action::ShortCircuit(resp) => panic!("expected continue, got status {}", resp.status),
+        if let Action::ShortCircuit(resp) = config.on_request(req) {
+            panic!("expected continue, got status {}", resp.status);
         }
     }
 
@@ -630,9 +622,8 @@ mod tests {
     fn eval_negation() {
         let mut config = create_config("!(request.method == 'DELETE')");
         let req = create_request();
-        match config.on_request(req) {
-            Action::Continue(_) => {}
-            Action::ShortCircuit(resp) => panic!("expected continue, got status {}", resp.status),
+        if let Action::ShortCircuit(resp) = config.on_request(req) {
+            panic!("expected continue, got status {}", resp.status);
         }
     }
 
@@ -646,9 +637,8 @@ mod tests {
             "x-auth-claims".to_string(),
             r#"{"sub":"alice","roles":["admin","editor"]}"#.to_string(),
         );
-        match config.on_request(req) {
-            Action::Continue(_) => {}
-            Action::ShortCircuit(resp) => panic!("expected continue, got status {}", resp.status),
+        if let Action::ShortCircuit(resp) = config.on_request(req) {
+            panic!("expected continue, got status {}", resp.status);
         }
     }
 
@@ -661,8 +651,8 @@ mod tests {
             r#"{"sub":"bob","roles":["viewer"]}"#.to_string(),
         );
         match config.on_request(req) {
-            Action::Continue(_) => panic!("expected deny"),
             Action::ShortCircuit(resp) => assert_eq!(resp.status, 403),
+            _ => panic!("expected deny"),
         }
     }
 
@@ -693,8 +683,8 @@ mod tests {
             req.headers
                 .insert("x-auth-claims".to_string(), claims.to_string());
             match config.on_request(req) {
-                Action::Continue(_) => panic!("{expression} admitted {claims}"),
                 Action::ShortCircuit(resp) => assert_ne!(resp.status, 200, "{expression}"),
+                _ => panic!("{expression} admitted {claims}"),
             }
         }
     }
@@ -707,9 +697,8 @@ mod tests {
             "x-auth-claims".to_string(),
             r#"{"email":"alice@example.com"}"#.to_string(),
         );
-        match config.on_request(req) {
-            Action::Continue(_) => {}
-            Action::ShortCircuit(resp) => panic!("expected continue, got status {}", resp.status),
+        if let Action::ShortCircuit(resp) = config.on_request(req) {
+            panic!("expected continue, got status {}", resp.status);
         }
     }
 
@@ -722,8 +711,8 @@ mod tests {
             r#"{"sub":"alice"}"#.to_string(),
         );
         match config.on_request(req) {
-            Action::Continue(_) => panic!("expected deny"),
             Action::ShortCircuit(resp) => assert_eq!(resp.status, 403),
+            _ => panic!("expected deny"),
         }
     }
 
@@ -734,8 +723,8 @@ mod tests {
         let mut req = create_request();
         req.headers.remove("x-auth-claims");
         match config.on_request(req) {
-            Action::Continue(_) => panic!("expected deny"),
             Action::ShortCircuit(resp) => assert_eq!(resp.status, 403),
+            _ => panic!("expected deny"),
         }
     }
 
@@ -746,8 +735,8 @@ mod tests {
         req.headers
             .insert("x-auth-claims".to_string(), "not-json".to_string());
         match config.on_request(req) {
-            Action::Continue(_) => panic!("expected deny"),
             Action::ShortCircuit(resp) => assert_eq!(resp.status, 403),
+            _ => panic!("expected deny"),
         }
     }
 
@@ -759,9 +748,8 @@ mod tests {
             "x-auth-claims".to_string(),
             r#"{"roles":["admin","editor"]}"#.to_string(),
         );
-        match config.on_request(req) {
-            Action::Continue(_) => {}
-            Action::ShortCircuit(resp) => panic!("expected continue, got status {}", resp.status),
+        if let Action::ShortCircuit(resp) = config.on_request(req) {
+            panic!("expected continue, got status {}", resp.status);
         }
     }
 
@@ -772,9 +760,8 @@ mod tests {
         let mut config = create_config("request.body != ''");
         let mut req = create_request();
         req.body = Some(br#"{"data":"test"}"#.to_vec());
-        match config.on_request(req) {
-            Action::Continue(_) => {}
-            Action::ShortCircuit(resp) => panic!("expected continue, got status {}", resp.status),
+        if let Action::ShortCircuit(resp) = config.on_request(req) {
+            panic!("expected continue, got status {}", resp.status);
         }
     }
 
@@ -782,9 +769,8 @@ mod tests {
     fn eval_body_empty_when_none() {
         let mut config = create_config("request.body == ''");
         let req = create_request(); // body is None → ""
-        match config.on_request(req) {
-            Action::Continue(_) => {}
-            Action::ShortCircuit(resp) => panic!("expected continue, got status {}", resp.status),
+        if let Action::ShortCircuit(resp) = config.on_request(req) {
+            panic!("expected continue, got status {}", resp.status);
         }
     }
 
@@ -795,9 +781,8 @@ mod tests {
         let mut config = create_config("request.body_json.foo == 'bar'");
         let mut req = create_request();
         req.body = Some(br#"{"foo":"bar"}"#.to_vec());
-        match config.on_request(req) {
-            Action::Continue(_) => {}
-            Action::ShortCircuit(resp) => panic!("expected continue, got status {}", resp.status),
+        if let Action::ShortCircuit(resp) = config.on_request(req) {
+            panic!("expected continue, got status {}", resp.status);
         }
     }
 
@@ -814,8 +799,8 @@ mod tests {
 
     fn status_of(config: &mut CelPolicy, req: Request) -> u16 {
         match config.on_request(req) {
-            Action::Continue(_) => 200,
             Action::ShortCircuit(resp) => resp.status,
+            _ => 200,
         }
     }
 
@@ -852,7 +837,6 @@ mod tests {
         let parquet = Some(r#"{"format":"parquet"}"#);
 
         match config.on_request(request_with(Some(r#"{"tier":"free"}"#), parquet)) {
-            Action::Continue(_) => panic!("expected 403 for a free-tier parquet export"),
             Action::ShortCircuit(resp) => {
                 assert_eq!(resp.status, 403);
                 let body: serde_json::Value =
@@ -860,13 +844,14 @@ mod tests {
                 assert_eq!(body["code"], "format_not_permitted_for_tier");
                 assert_eq!(
                     body["type"],
-                    "urn:barbacane:error:format_not_permitted_for_tier"
+                    "urn:barbacane:policy:format_not_permitted_for_tier"
                 );
                 assert_eq!(
                     body["detail"],
                     "Parquet exports are restricted to the premium tier"
                 );
             }
+            _ => panic!("expected 403 for a free-tier parquet export"),
         }
 
         // A token without a tier claim counts as not premium.
@@ -940,8 +925,8 @@ mod tests {
         }"#;
         let mut config: CelPolicy = serde_json::from_str(json).expect("config parses");
         match config.on_request(create_request()) {
-            Action::Continue(_) => panic!("expected deny"),
             Action::ShortCircuit(resp) => assert_eq!(resp.status, 403),
+            _ => panic!("expected deny"),
         }
     }
 
@@ -954,7 +939,6 @@ mod tests {
         }"#;
         let mut config: CelPolicy = serde_json::from_str(json).expect("config parses");
         match config.on_request(create_request()) {
-            Action::Continue(_) => panic!("expected deny"),
             Action::ShortCircuit(resp) => {
                 assert_eq!(resp.status, 429);
                 let body: serde_json::Value =
@@ -962,6 +946,7 @@ mod tests {
                 assert_eq!(body["title"], "Too Many Requests");
                 assert_eq!(body["code"], "budget_exhausted");
             }
+            _ => panic!("expected deny"),
         }
     }
 
@@ -982,8 +967,8 @@ mod tests {
         })
         .expect("compiles");
         match config.on_request(create_request()) {
-            Action::Continue(_) => panic!("expected deny"),
             Action::ShortCircuit(resp) => assert_eq!(resp.status, 403),
+            _ => panic!("expected deny"),
         }
     }
 
@@ -1000,12 +985,12 @@ mod tests {
         }"#;
         let mut config: CelPolicy = serde_json::from_str(json).expect("config parses");
         match config.on_request(create_request()) {
-            Action::Continue(_) => panic!("expected deny"),
             Action::ShortCircuit(resp) => {
                 let body: serde_json::Value =
                     serde_json::from_slice(&resp.body.unwrap()).expect("problem+json");
                 assert_eq!(body["detail"], "gpt-4o is reserved for premium tier");
             }
+            _ => panic!("expected deny"),
         }
     }
 
@@ -1017,12 +1002,12 @@ mod tests {
         }"#;
         let mut config: CelPolicy = serde_json::from_str(json).expect("config parses");
         match config.on_request(create_request()) {
-            Action::Continue(_) => panic!("expected deny"),
             Action::ShortCircuit(resp) => {
                 let body: serde_json::Value =
                     serde_json::from_slice(&resp.body.unwrap()).expect("problem+json");
                 assert_eq!(body["detail"], "model_not_permitted");
             }
+            _ => panic!("expected deny"),
         }
     }
 
@@ -1041,8 +1026,8 @@ mod tests {
         }"#;
         let mut config: CelPolicy = serde_json::from_str(json).expect("config parses");
         match config.on_request(create_request()) {
-            Action::Continue(_) => panic!("expected deny"),
             Action::ShortCircuit(resp) => assert_eq!(resp.status, 403),
+            _ => panic!("expected deny"),
         }
         let policy = host::context_value("ai.policy");
         assert!(
@@ -1062,9 +1047,8 @@ mod tests {
             "on_match": { "deny": { "code": "model_not_permitted" } }
         }"#;
         let mut config: CelPolicy = serde_json::from_str(json).expect("config parses");
-        match config.on_request(create_request()) {
-            Action::Continue(_) => {}
-            Action::ShortCircuit(resp) => panic!("expected continue, got {}", resp.status),
+        if let Action::ShortCircuit(resp) = config.on_request(create_request()) {
+            panic!("expected continue, got {}", resp.status);
         }
     }
 
@@ -1116,10 +1100,10 @@ mod tests {
             })
             .expect("compiles");
             match config.on_request(create_request()) {
-                Action::Continue(_) => panic!("expected deny short-circuit for code {:?}", ok),
                 Action::ShortCircuit(resp) => {
                     assert_eq!(resp.status, 403, "code {:?} should be accepted", ok);
                 }
+                _ => panic!("expected deny short-circuit for code {:?}", ok),
             }
         }
     }
@@ -1154,9 +1138,8 @@ mod tests {
             "application/vnd.api+json".to_string(),
         );
         req.body = Some(br#"{"kind":"event"}"#.to_vec());
-        match config.on_request(req) {
-            Action::Continue(_) => {}
-            Action::ShortCircuit(resp) => panic!("expected continue, got status {}", resp.status),
+        if let Action::ShortCircuit(resp) = config.on_request(req) {
+            panic!("expected continue, got status {}", resp.status);
         }
     }
 
@@ -1169,9 +1152,8 @@ mod tests {
             "application/json; charset=utf-8".to_string(),
         );
         req.body = Some(br#"{"foo":"bar"}"#.to_vec());
-        match config.on_request(req) {
-            Action::Continue(_) => {}
-            Action::ShortCircuit(resp) => panic!("expected continue, got status {}", resp.status),
+        if let Action::ShortCircuit(resp) = config.on_request(req) {
+            panic!("expected continue, got status {}", resp.status);
         }
     }
 
@@ -1183,9 +1165,8 @@ mod tests {
         req.headers
             .insert("content-type".to_string(), "text/plain".to_string());
         req.body = Some(b"this is not json".to_vec());
-        match config.on_request(req) {
-            Action::Continue(_) => {}
-            Action::ShortCircuit(resp) => panic!("expected continue, got status {}", resp.status),
+        if let Action::ShortCircuit(resp) = config.on_request(req) {
+            panic!("expected continue, got status {}", resp.status);
         }
     }
 
@@ -1199,9 +1180,8 @@ mod tests {
         let mut config = create_config("!has(request.body_json.foo)");
         let mut req = create_request();
         req.body = Some(b"not-actually-json{".to_vec());
-        match config.on_request(req) {
-            Action::Continue(_) => {}
-            Action::ShortCircuit(resp) => panic!("expected continue, got status {}", resp.status),
+        if let Action::ShortCircuit(resp) = config.on_request(req) {
+            panic!("expected continue, got status {}", resp.status);
         }
 
         let warnings = host::take_warnings();
@@ -1218,9 +1198,8 @@ mod tests {
     fn eval_body_json_empty_body_yields_empty_map() {
         let mut config = create_config("!has(request.body_json.foo)");
         let req = create_request(); // body is None
-        match config.on_request(req) {
-            Action::Continue(_) => {}
-            Action::ShortCircuit(resp) => panic!("expected continue, got status {}", resp.status),
+        if let Action::ShortCircuit(resp) = config.on_request(req) {
+            panic!("expected continue, got status {}", resp.status);
         }
     }
 
@@ -1231,13 +1210,13 @@ mod tests {
         let mut config = create_config("request.method");
         let req = create_request();
         match config.on_request(req) {
-            Action::Continue(_) => panic!("expected error"),
             Action::ShortCircuit(resp) => {
                 assert_eq!(resp.status, 500);
                 let body: serde_json::Value =
                     serde_json::from_slice(resp.body.as_ref().expect("body")).expect("json");
                 assert_eq!(body["type"], "urn:barbacane:error:cel-evaluation");
             }
+            _ => panic!("expected error"),
         }
     }
 
@@ -1348,9 +1327,8 @@ mod tests {
         let mut config = create_config_with_on_match("request.consumer == 'alice'", ctx_map);
         let req = create_request();
 
-        match config.on_request(req) {
-            Action::Continue(_) => {}
-            Action::ShortCircuit(resp) => panic!("expected continue, got status {}", resp.status),
+        if let Action::ShortCircuit(resp) = config.on_request(req) {
+            panic!("expected continue, got status {}", resp.status);
         }
 
         assert_eq!(
@@ -1367,11 +1345,8 @@ mod tests {
         let mut config = create_config_with_on_match("request.consumer == 'bob'", ctx_map);
         let req = create_request(); // consumer = alice, not bob
 
-        match config.on_request(req) {
-            Action::Continue(_) => {} // no 403 — routing mode
-            Action::ShortCircuit(resp) => {
-                panic!("expected continue in routing mode, got {}", resp.status)
-            }
+        if let Action::ShortCircuit(resp) = config.on_request(req) {
+            panic!("expected continue in routing mode, got {}", resp.status);
         }
 
         // Context was NOT set (expression was false)
@@ -1423,8 +1398,8 @@ mod tests {
         let mut config = create_config("false");
         let req = create_request();
         match config.on_request(req) {
-            Action::Continue(_) => panic!("expected 403"),
             Action::ShortCircuit(resp) => assert_eq!(resp.status, 403),
+            _ => panic!("expected 403"),
         }
     }
 }

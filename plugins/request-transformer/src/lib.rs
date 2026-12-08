@@ -1676,7 +1676,7 @@ mod tests {
         let req = Request::new("GET", "/api/v2/users").with_client_ip("127.0.0.1");
         match plugin.on_request(req) {
             Action::Continue(modified) => assert_eq!(modified.path, "/api/users"),
-            Action::ShortCircuit(_) => panic!("Expected Action::Continue"),
+            _ => panic!("Expected Action::Continue"),
         }
     }
 
@@ -1694,7 +1694,7 @@ mod tests {
                 .with_body(br#"{"a":1}"#.to_vec());
             match plugin.on_request(req) {
                 Action::Continue(modified) => modified.body_string().unwrap_or_default(),
-                Action::ShortCircuit(_) => panic!("Expected Action::Continue"),
+                _ => panic!("Expected Action::Continue"),
             }
         };
         assert!(send(&mut plugin, "application/json; charset=utf-8").contains("added"));

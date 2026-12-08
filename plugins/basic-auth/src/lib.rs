@@ -195,7 +195,7 @@ impl BasicAuth {
         let mut headers = BTreeMap::new();
         headers.insert(
             "content-type".to_string(),
-            vec!["application/json".to_string()],
+            vec!["application/problem+json".to_string()],
         );
 
         // RFC 7617: WWW-Authenticate: Basic realm="..."
@@ -459,7 +459,7 @@ mod tests {
                     Some("admin,editor")
                 );
             }
-            Action::ShortCircuit(_) => panic!("expected Continue"),
+            _ => panic!("expected Continue"),
         }
     }
 
@@ -480,7 +480,7 @@ mod tests {
                 assert_eq!(modified.headers.get("x-auth-consumer").unwrap(), "reader");
                 assert!(!modified.headers.contains_key("x-auth-consumer-groups"));
             }
-            Action::ShortCircuit(_) => panic!("expected Continue"),
+            _ => panic!("expected Continue"),
         }
     }
 
@@ -499,7 +499,7 @@ mod tests {
             Action::Continue(modified) => {
                 assert!(modified.headers.contains_key("authorization"));
             }
-            Action::ShortCircuit(_) => panic!("expected Continue"),
+            _ => panic!("expected Continue"),
         }
     }
 
@@ -516,7 +516,7 @@ mod tests {
                     .unwrap()
                     .contains("test-api"));
             }
-            Action::Continue(_) => panic!("expected ShortCircuit"),
+            _ => panic!("expected ShortCircuit"),
         }
     }
 
@@ -528,7 +528,10 @@ mod tests {
         let resp = plugin.unauthorized_response(&BasicAuthError::InvalidCredentials);
 
         assert_eq!(resp.status, 401);
-        assert_eq!(resp.header("content-type").unwrap(), "application/json");
+        assert_eq!(
+            resp.header("content-type").unwrap(),
+            "application/problem+json"
+        );
 
         let www_auth = resp.header("www-authenticate").unwrap();
         assert!(www_auth.contains("Basic realm=\"test-api\""));

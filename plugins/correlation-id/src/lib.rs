@@ -192,7 +192,7 @@ mod tests {
             Action::Continue(forwarded) => {
                 assert!(!forwarded.headers.contains_key("x-correlation-id"))
             }
-            Action::ShortCircuit(_) => panic!("expected Continue"),
+            _ => panic!("expected Continue"),
         }
     }
 

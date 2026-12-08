@@ -8,9 +8,10 @@
 //! log::log(log::Level::Debug, "verbose detail");
 //! ```
 
-/// A log level, as `host_log` takes it.
+/// A log level, as `host_log` takes it. A minor release may add levels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(i32)]
+#[non_exhaustive]
 pub enum Level {
     Error = 0,
     Warn = 1,

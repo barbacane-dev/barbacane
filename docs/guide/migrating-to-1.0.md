@@ -131,7 +131,7 @@ The full list of twenty-eight classes is in `barbacane_compiler::yaml::different
 Rebuild every plugin against `barbacane-plugin-sdk` 1.0 and check these.
 
 - **Imports.** A plugin may import the `barbacane` host functions and seven WASI functions (`random_get`, `clock_time_get`, `fd_write`, `sched_yield`, `environ_get`, `environ_sizes_get`, `proc_exit`). Anything else fails compilation with `E1043`, which names the import. A plugin built with `wasm32-wasip1` and a standard library that imports more needs the `wasm32-unknown-unknown` target.
-- **SDK types are `#[non_exhaustive]`**: `Request`, `Response`, `HttpRequest`, `HttpResponse`, `Endpoint`, `TlsSettings`, `ldap::Connection`, `ldap::SearchRequest` and `ldap::Entry`, and the error enums `HttpError`, `LdapError` and `JwtDecodeError`. Build them with their constructors (`Request::new(method, path)`, `Response::new(status)`, `Endpoint::new(url)`) and the `with_*` methods, not as struct literals, and give a `match` on an error enum a `_` arm.
+- **SDK types are `#[non_exhaustive]`**: `Request`, `Response`, `HttpRequest`, `HttpResponse`, `Endpoint`, `TlsSettings`, `ldap::Connection`, `ldap::SearchRequest` and `ldap::Entry`, and the enums `Action`, `log::Level`, `ldap::Scope`, `jwt::Audience`, `HttpError`, `LdapError` and `JwtDecodeError`. Build them with their constructors (`Request::new(method, path)`, `Response::new(status)`, `Endpoint::new(url)`) and the `with_*` methods, not as struct literals, and give a `match` on an enum a `_` arm, as a test that matches the `Action` `on_request` returns does.
 - **`log::log`** takes a `log::Level` (`log::log(log::Level::Warn, "...")`), not a number; `log::warn`, `log::info` and the others are unchanged.
 - **`alloc`** must be exported: the gateway writes the configuration and each request through it and no longer grows a plugin's memory on its own. The SDK macros export it; a plugin written without them exports `alloc(len) -> ptr`.
 - **`HttpRequest`** has `tls`, `endpoints` and `retries` fields and implements `Default`: a struct literal adds `..Default::default()`.
@@ -159,6 +159,8 @@ Rebuild every plugin against `barbacane-plugin-sdk` 1.0 and check these.
 - `jwt-auth` refuses `public_key_pem` and `jwks_url`, which it never used. Supply `public_key_jwk`, or use `oidc-auth` for JWKS. ES512 is not accepted (the host verifies ES256 and ES384).
 - `cache`, `opa-authz`, `http-log` and `observability` now receive bodies, so a cache hit carries the body, `include_body` works, and body sizes are reported.
 - `ldap-auth` refuses a user in none of the `required_groups` with `urn:barbacane:error:authorization-failed` (see [Observability](#observability)).
+- `ldap-auth` sends the entry's DN as `x-auth-consumer` when the entry has no `user_attr` attribute (as `uid` is often missing on Active Directory), where it sent the username as typed, so that `Alice` and `alice` are one consumer. An `acl`, `rate-limit` or `cel` rule on such consumers names the DN, or sets `user_attr` to an attribute every entry has (`sAMAccountName`).
+- `apikey-auth`, `basic-auth`, `jwt-auth`, `oauth2-auth` and `oidc-auth` answer a refused request with `Content-Type: application/problem+json`, as the gateway and the other plugins do, where they sent `application/json`. The body is unchanged.
 - `kafka` refuses a broker named by an IPv6 address while the plugin egress guard is on (`BARBACANE_ALLOW_INTERNAL_EGRESS` unset): name the broker by a host name.
 - `ip-restriction` and `rate-limit` no longer take `trusted_proxies`; a configuration that sets it fails compilation with `E1023`. Remove the key and list the proxies on the data plane with `--trusted-proxies` (`BARBACANE_TRUSTED_PROXIES`), which accepts CIDR ranges and applies to every plugin, the WAF and the audit records ([client address](../reference/cli.md#client-address)).
 - `redirect`'s `prefix` matches whole path segments: a rule whose prefix ends inside a segment (`/api/v` meant to match `/api/v1` and `/api/v2`) matches neither; write one rule per segment. `request-transformer`'s `strip_prefix` likewise removes whole segments only: `/api/v1` strips `/api/v1/users`, not `/api/v10/users`.
@@ -212,8 +214,9 @@ One type per meaning. Update dashboards and alerts that match the old types:
 | `urn:barbacane:error:internal` (dispatchers, one data-plane path) | `urn:barbacane:error:internal-error` |
 | `urn:barbacane:error:forbidden` from `ldap-auth` | `urn:barbacane:error:authorization-failed` |
 | `urn:barbacane:error:circuit-open` from `http-upstream` | `urn:barbacane:error:upstream-unavailable` |
+| `urn:barbacane:error:<code>` from `cel`'s `on_match.deny` | `urn:barbacane:policy:<code>`: the types an operator names are outside the gateway's |
 
-A request whose body did not arrive in time answers `urn:barbacane:error:request-timeout` (408), and one with too many or too large headers `urn:barbacane:error:header-fields-too-large` (431): new types.
+A request whose body did not arrive in time answers `urn:barbacane:error:request-timeout` (408), and one with too many or too large headers `urn:barbacane:error:header-fields-too-large` (431): new types. The [problem types reference](../reference/problem-types.md) lists every type.
 
 ### Metrics
 

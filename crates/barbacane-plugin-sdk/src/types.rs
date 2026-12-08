@@ -284,8 +284,10 @@ impl Default for Response {
     }
 }
 
-/// The action a middleware returns from `on_request`.
+/// The action a middleware returns from `on_request`. A minor release may add
+/// variants.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum Action<T> {
     /// Pass the (possibly modified) request to the next middleware.
     Continue(T),

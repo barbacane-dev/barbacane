@@ -235,7 +235,7 @@ x-barbacane-middlewares:
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
 | `status` | integer | `403` | HTTP status code. Must be 4xx — a `cel` denial returning 5xx would mask a policy decision as a server fault. Out-of-range values fall back to `403` |
-| `code` | string | *(required)* | Machine-readable error code, `snake_case`. Becomes the URN suffix on the `type` field and the `code` field on the response body |
+| `code` | string | *(required)* | Machine-readable error code, `snake_case`. The response's `type` is `urn:barbacane:policy:<code>`, and `code` is also a field of its body |
 | `message` | string | falls back to `code` | Human-readable `detail` message returned in the problem+json body |
 
 ### Request context
@@ -317,7 +317,7 @@ Expressions follow the CEL specification. `in` takes a list or a map: a claim th
 
 ```json
 {
-  "type": "urn:barbacane:error:format_not_permitted_for_tier",
+  "type": "urn:barbacane:policy:format_not_permitted_for_tier",
   "title": "Forbidden",
   "status": 403,
   "code": "format_not_permitted_for_tier",
@@ -325,7 +325,7 @@ Expressions follow the CEL specification. `in` takes a list or a map: a claim th
 }
 ```
 
-The URN type, response `code`, and (optionally) `title` are derived from `on_match.deny.code` + `status`; `detail` is the configured `message` or, if absent, the `code` itself.
+The `type` (`urn:barbacane:policy:<code>`), the `code` field and the `title` come from `on_match.deny.code` and `status`; `detail` is the configured `message` or, if absent, the `code` itself. The `urn:barbacane:policy:` namespace holds the types an operator names, apart from the gateway's own [problem types](../../reference/problem-types.md).
 
 ### Match-and-deny: per-tier gating
 

@@ -283,7 +283,7 @@ mod tests {
                 Action::ShortCircuit(resp) => {
                     assert_eq!(resp.header("location").unwrap(), expected, "{path}")
                 }
-                Action::Continue(_) => panic!("{path} was not redirected"),
+                _ => panic!("{path} was not redirected"),
             }
         }
     }

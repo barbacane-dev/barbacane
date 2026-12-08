@@ -533,7 +533,7 @@ mod tests {
             );
             match cors.on_request(req) {
                 Action::ShortCircuit(response) => response,
-                Action::Continue(_) => panic!("Expected ShortCircuit, got Continue"),
+                _ => panic!("Expected ShortCircuit, got Continue"),
             }
         };
 
@@ -570,7 +570,7 @@ mod tests {
                     Some("authorization, content-type")
                 );
             }
-            Action::Continue(_) => panic!("Expected ShortCircuit, got Continue"),
+            _ => panic!("Expected ShortCircuit, got Continue"),
         }
     }
 
@@ -641,7 +641,7 @@ mod tests {
                 assert_eq!(returned_req.method, "GET");
                 assert_eq!(returned_req.path, "/test");
             }
-            Action::ShortCircuit(_) => panic!("Expected Continue, got ShortCircuit"),
+            _ => panic!("Expected Continue, got ShortCircuit"),
         }
     }
 
@@ -660,7 +660,7 @@ mod tests {
                     Some("https://example.com".to_string())
                 );
             }
-            Action::ShortCircuit(_) => panic!("Expected Continue, got ShortCircuit"),
+            _ => panic!("Expected Continue, got ShortCircuit"),
         }
     }
 
@@ -675,7 +675,7 @@ mod tests {
         assert!(!cors.is_origin_allowed("https://evil.com"));
         match cors.on_request(create_request("GET", Some("https://evil.com"))) {
             Action::Continue(_) => assert_eq!(context::get("cors.origin"), None),
-            Action::ShortCircuit(_) => panic!("a request from an unlisted origin passes through"),
+            _ => panic!("a request from an unlisted origin passes through"),
         }
         let resp = cors.on_response(Response::text(200, BTreeMap::new(), ""));
         assert!(!resp.headers.contains_key("access-control-allow-origin"));
@@ -710,7 +710,7 @@ mod tests {
 
         match cors.on_request(req) {
             Action::Continue(_) => assert_eq!(context::get("cors.origin"), None),
-            Action::ShortCircuit(_) => panic!("Expected Continue, got ShortCircuit"),
+            _ => panic!("Expected Continue, got ShortCircuit"),
         }
         let resp = cors.on_response(Response::text(200, BTreeMap::new(), ""));
         assert!(!resp.headers.contains_key("access-control-allow-origin"));
@@ -734,7 +734,7 @@ mod tests {
                     String::from_utf8(response.body.expect("Response should have a body")).unwrap();
                 assert!(body.contains("https://evil.com"));
             }
-            Action::Continue(_) => panic!("Expected ShortCircuit, got Continue"),
+            _ => panic!("Expected ShortCircuit, got Continue"),
         }
     }
 
@@ -758,7 +758,7 @@ mod tests {
                     .headers
                     .contains_key("access-control-allow-methods"));
             }
-            Action::Continue(_) => panic!("Expected ShortCircuit, got Continue"),
+            _ => panic!("Expected ShortCircuit, got Continue"),
         }
     }
 
@@ -775,7 +775,7 @@ mod tests {
             Action::ShortCircuit(response) => {
                 assert_eq!(response.status, 403);
             }
-            Action::Continue(_) => panic!("Expected ShortCircuit, got Continue"),
+            _ => panic!("Expected ShortCircuit, got Continue"),
         }
     }
 
@@ -801,7 +801,7 @@ mod tests {
                     Some("authorization")
                 );
             }
-            Action::Continue(_) => panic!("Expected ShortCircuit, got Continue"),
+            _ => panic!("Expected ShortCircuit, got Continue"),
         }
     }
 

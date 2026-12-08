@@ -56,7 +56,8 @@ pub struct LdapAuth {
     #[serde(default = "default_user_filter")]
     user_filter: String,
 
-    /// Attribute of the user entry used as `x-auth-consumer`.
+    /// Attribute of the user entry used as `x-auth-consumer`; the entry's DN
+    /// when the entry lacks it.
     #[serde(default = "default_user_attr")]
     user_attr: String,
 
@@ -304,8 +305,7 @@ impl LdapAuth {
 
         let consumer = entry
             .first(&self.user_attr)
-            .map(str::to_string)
-            .unwrap_or_else(|| username.to_string());
+            .map_or_else(|| entry.dn.clone(), str::to_string);
         let groups = self.resolve_groups(&service, entry, username)?;
         Ok(Identity {
             consumer,
@@ -826,7 +826,8 @@ mod directory {
                 .filter(|e| e.dn.to_ascii_lowercase().ends_with(&base))
                 .filter(|e| {
                     e.attrs.iter().any(|(k, vs)| {
-                        k.eq_ignore_ascii_case(&attr) && vs.iter().any(|v| v == &value)
+                        k.eq_ignore_ascii_case(&attr)
+                            && vs.iter().any(|v| v.eq_ignore_ascii_case(&value))
                     })
                 })
                 .take(limit)
@@ -982,13 +983,14 @@ mod tests {
         match action {
             Action::Continue(r) => r,
             Action::ShortCircuit(resp) => panic!("expected Continue, got {}", resp.status),
+            _ => panic!("expected Continue"),
         }
     }
 
     fn expect_short_circuit(action: Action<Request>) -> Response {
         match action {
             Action::ShortCircuit(r) => r,
-            Action::Continue(_) => panic!("expected ShortCircuit"),
+            _ => panic!("expected ShortCircuit"),
         }
     }
 
@@ -1142,13 +1144,19 @@ mod tests {
         assert!(req.headers.contains_key("authorization"));
     }
 
+    /// Without `user_attr` on the entry the consumer is the entry's DN, which
+    /// the directory gives, not the username as typed: `Alice` and `alice`
+    /// are one consumer.
     #[test]
-    fn consumer_falls_back_to_username_when_attribute_missing() {
+    fn consumer_falls_back_to_the_entry_dn_when_attribute_missing() {
         seed_directory();
         let mut p = plugin();
         p.user_attr = "employeeNumber".into();
+        let dn = format!("uid=alice,ou=people,{BASE}");
         let req = expect_continue(p.on_request(request(Some(&basic("alice", "wonderland")))));
-        assert_eq!(req.headers.get("x-auth-consumer").unwrap(), "alice");
+        assert_eq!(req.headers.get("x-auth-consumer").unwrap(), &dn);
+        let req = expect_continue(p.on_request(request(Some(&basic("Alice", "wonderland")))));
+        assert_eq!(req.headers.get("x-auth-consumer").unwrap(), &dn);
     }
 
     #[test]
