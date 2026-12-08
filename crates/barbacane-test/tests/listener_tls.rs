@@ -476,11 +476,8 @@ fn a_client_ca_needs_tls_and_certificates() {
     let run = |args: &[&str]| run_to_exit(&artifact, args);
     let ca = files.ca.to_string_lossy().into_owned();
     let (code, stderr) = run(&["--tls-client-ca", &ca]);
-    assert_eq!(code, Some(1), "{stderr}");
-    assert!(
-        stderr.contains("--tls-client-ca requires --tls-cert"),
-        "{stderr}"
-    );
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("--tls-cert"), "{stderr}");
 
     let (cert, key) = (
         files.cert.to_string_lossy().into_owned(),

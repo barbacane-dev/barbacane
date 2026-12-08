@@ -89,12 +89,11 @@ Metadata about the artifact.
 `artifact_hash` binds not just the spec/route/plugin-WASM checksums but also the
 **capability-enforcement surface** — `capabilities_enforced`, each plugin's
 declared `host_functions` / `body_access` / `limits` / type / version, so a tampered artifact cannot flip the sandbox off while still passing signature
-verification. From format 9 it also binds the manifest's labels:
+verification. It also binds the manifest's labels:
 `barbacane_artifact_version`, `compiler_version`, `routes_count` and
 `provenance`, so a signed artifact cannot be relabelled to another build.
 `compiled_at` is not bound, so compiling the same inputs with the same compiler
 gives the same hash; it is the build machine's clock and nothing vouches for it.
-A format 8 artifact is verified by the format 8 rule, which binds no label.
 The data plane recomputes and verifies `artifact_hash` on **every**
 load, independent of signing.
 
@@ -180,10 +179,10 @@ Files retain their original names.
 | Version | Written by | Changes |
 |---------|------------|---------|
 | 9 | 1.0.0-rc.3 and later | `artifact_hash` also binds `barbacane_artifact_version`, `compiler_version`, `routes_count` and `provenance` |
-| 8 | 1.0.0-rc.1, rc.2 | The MCP configuration is out of `artifact_hash` |
+| 8 | 1.0.0-rc.1, rc.2 | The MCP configuration is out of `artifact_hash`; a 1.0 data plane refuses it |
 | 1 to 7 | 0.x | Earlier formats; a 1.0 data plane refuses them |
 
-A 1.0 data plane loads formats 8 and 9. An artifact's plugins must also be built for the gateway's plugin ABI, which the release candidates' plugins are not: recompile an artifact a release candidate wrote.
+A 1.x data plane loads every format from 9 up to the one its own compiler writes. An artifact's plugins must also be built for the gateway's plugin ABI, which the release candidates' plugins are not: recompile an artifact a release candidate wrote.
 
 ## Inspecting Artifacts
 

@@ -1045,10 +1045,38 @@ fn extract_middlewares(
         .map(Some)
 }
 
-/// Extract x-barbacane-dispatch from an operation object.
-fn extract_dispatch(obj: &serde_json::Map<String, Value>) -> Option<DispatchConfig> {
-    obj.get("x-barbacane-dispatch")
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
+/// The keys a dispatcher entry may set.
+const DISPATCH_ENTRY_KEYS: &[&str] = &["name", "config"];
+
+/// The `x-barbacane-dispatch` of an operation, `None` when it has none.
+/// `location` names the operation in errors. A value that is not an object of
+/// the keys above with their types is E1019.
+fn extract_dispatch(
+    obj: &serde_json::Map<String, Value>,
+    location: &str,
+) -> Result<Option<DispatchConfig>, ParseError> {
+    let Some(value) = obj.get("x-barbacane-dispatch") else {
+        return Ok(None);
+    };
+    let at = || format!("x-barbacane-dispatch in {location}");
+    let Value::Object(fields) = value else {
+        return Err(ParseError::InvalidDispatch(format!(
+            "{} must be an object",
+            at()
+        )));
+    };
+    if let Some(key) = fields
+        .keys()
+        .find(|k| !DISPATCH_ENTRY_KEYS.contains(&k.as_str()))
+    {
+        return Err(ParseError::InvalidDispatch(format!(
+            "{} sets unknown key '{key}' (expected name, config)",
+            at()
+        )));
+    }
+    serde_json::from_value(value.clone())
+        .map(Some)
+        .map_err(|e| ParseError::InvalidDispatch(format!("{}: {e}", at())))
 }
 
 /// Parse OpenAPI 3.x paths into operations.
@@ -1129,10 +1157,9 @@ fn parse_openapi_paths(
                 let request_body = parse_request_body(op_obj, spec_root, defs)?;
                 let responses = parse_responses(op_obj, spec_root, defs)?;
 
-                let dispatch = extract_dispatch(op_obj);
-
-                let middlewares =
-                    extract_middlewares(op_obj, &format!("{} {}", method.to_uppercase(), path))?;
+                let location = format!("{} {}", method.to_uppercase(), path);
+                let dispatch = extract_dispatch(op_obj, &location)?;
+                let middlewares = extract_middlewares(op_obj, &location)?;
 
                 // Extract deprecated flag (standard OpenAPI field)
                 let deprecated = op_obj
@@ -1214,12 +1241,9 @@ fn parse_openapi_paths(
 
                 let request_body = parse_request_body(op_obj, spec_root, defs)?;
                 let responses = parse_responses(op_obj, spec_root, defs)?;
-                let dispatch = extract_dispatch(op_obj);
-
-                let middlewares = extract_middlewares(
-                    op_obj,
-                    &format!("{} {}", method_name.to_uppercase(), path),
-                )?;
+                let location = format!("{} {}", method_name.to_uppercase(), path);
+                let dispatch = extract_dispatch(op_obj, &location)?;
+                let middlewares = extract_middlewares(op_obj, &location)?;
 
                 let deprecated = op_obj
                     .get("deprecated")
@@ -1653,11 +1677,9 @@ fn parse_asyncapi_channels(
             }
         }
 
-        // Extract dispatch config
-        let dispatch = extract_dispatch(op_obj);
-
-        // Extract middlewares
-        let middlewares = extract_middlewares(op_obj, &format!("operation '{op_id}'"))?;
+        let location = format!("operation '{op_id}'");
+        let dispatch = extract_dispatch(op_obj, &location)?;
+        let middlewares = extract_middlewares(op_obj, &location)?;
 
         // Extract deprecated and sunset
         let deprecated = op_obj
@@ -2385,6 +2407,74 @@ paths:
             assert!(err.starts_with("E1011: "), "{value}: {err}");
             assert!(err.contains(expected), "{value}: {err}");
         }
+    }
+
+    #[test]
+    fn a_malformed_dispatcher_entry_is_refused() {
+        let openapi = |value: &str| {
+            format!(
+                r#"
+openapi: "3.1.0"
+info:
+  title: Test API
+  version: "1.0.0"
+paths:
+  /admin:
+    get:
+      x-barbacane-dispatch: {value}
+"#
+            )
+        };
+        let asyncapi = |value: &str| {
+            format!(
+                r#"
+asyncapi: "3.0.0"
+info:
+  title: Test API
+  version: "1.0.0"
+channels:
+  orders:
+    address: orders
+operations:
+  publishOrder:
+    action: send
+    channel: {{ $ref: '#/channels/orders' }}
+    x-barbacane-dispatch: {value}
+"#
+            )
+        };
+        for (value, expected) in [
+            (
+                "mock",
+                "x-barbacane-dispatch in GET /admin must be an object",
+            ),
+            ("[ { name: mock } ]", "must be an object"),
+            (
+                "{ name: mock, confg: { status: 200 } }",
+                "unknown key 'confg' (expected name, config)",
+            ),
+            ("{ config: { status: 200 } }", "missing field `name`"),
+            ("{ name: 7 }", "invalid type"),
+        ] {
+            let err = parse_spec(&openapi(value)).expect_err(value).to_string();
+            assert!(err.starts_with("E1019: "), "{value}: {err}");
+            assert!(err.contains(expected), "{value}: {err}");
+        }
+        let err = parse_spec(&asyncapi("{ name: nats, confg: {} }"))
+            .expect_err("asyncapi")
+            .to_string();
+        assert!(
+            err.starts_with(
+                "E1019: invalid dispatcher entry: x-barbacane-dispatch in operation 'publishOrder'"
+            ),
+            "{err}"
+        );
+
+        let spec = parse_spec(&openapi("{ name: mock, config: { status: 200 } }"))
+            .expect("a well-formed entry");
+        let dispatch = spec.operations[0].dispatch.as_ref().expect("dispatch");
+        assert_eq!(dispatch.name, "mock");
+        assert_eq!(dispatch.config["status"], 200);
     }
 
     #[test]

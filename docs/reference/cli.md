@@ -257,6 +257,7 @@ plugins and builds an artifact.
 | E1016 | Plugin | A plugin imports a deprecated host function; it still loads until the release named in the [plugin guide](../contributing/plugins.md#deprecated-host-functions) (warning) |
 | E1017 | Extension | A known extension is set where it has no effect: `x-barbacane-dispatch` outside an operation, `x-barbacane-middlewares` outside the document root and the operations, `x-barbacane-waf` outside the document root. Servers, webhooks (which are not served), and AsyncAPI channels and messages take none |
 | E1018 | Extension | An operation's `x-sunset` or `x-deprecation` is not an HTTP-date, an RFC 3339 date-time or a date, or its sunset is earlier than its deprecation |
+| E1019 | Extension | `x-barbacane-dispatch` is not an object of `name` (string, required) and `config` |
 | E1020 | Extension | Operation missing `x-barbacane-dispatch` |
 | E1023 | Plugin | A plugin's configuration does not satisfy the JSON Schema the plugin publishes for it |
 | E1031 | Extension | Plaintext `http://` or `ws://` URL a dispatcher or middleware calls (`url`, `endpoints[].url`, `endpoint`, `opa_url`, `issuer_url`, `introspection_endpoint`) not allowed (use `--allow-plaintext` to override) |
@@ -268,6 +269,7 @@ plugins and builds an artifact.
 | E1045 | Plugin | A plugin is not built for this gateway's plugin ABI: it carries no ABI version, names another one, or lacks an export the gateway calls (see the [plugin guide](../contributing/plugins.md#abi-version)), or it has more than one linear memory or table; rebuild it with `barbacane-plugin-sdk` 1.x |
 | E1046 | Plugin | A plugin reference pins a version (`name@1.2.0`) other than the version of the plugin bundled under that name |
 | E1047 | Plugin | A plugin is used in a role its type does not have: a middleware in `x-barbacane-dispatch`, or a dispatcher in `x-barbacane-middlewares` |
+| E1048 | Plugin | A plugin's `plugin.toml` sets a `type` other than `middleware` or `dispatcher` |
 | E1050 | Routing | Two paths match the same requests and differ only in their parameter names (`/users/{id}` and `/users/{userId}`) |
 | E1051 | Schema | A request schema nests more than 32 levels deep, within it or within a definition it references |
 | E1052 | Schema | A request schema holds more than 1024 properties, counting the definitions it references |
@@ -308,7 +310,7 @@ barbacane validate --spec <FILES>... [OPTIONS]
 | Option | Required | Default | Description |
 |--------|----------|---------|-------------|
 | `--spec`, `-s` | Yes | - | One or more spec files to validate |
-| `--format` | No | `text` | Output format: `text` or `json` |
+| `--format` | No | `text` | Output format: `text` or `json`; another value is a usage error |
 
 ### Error Codes
 
@@ -328,6 +330,7 @@ no artifact, so it reports only the codes that need neither.
 | E1014 | Extension | Global middleware entry sets `enabled: false` |
 | E1017 | Extension | A known extension is set where it has no effect: `x-barbacane-dispatch` outside an operation, `x-barbacane-middlewares` outside the document root and the operations, `x-barbacane-waf` outside the document root. Servers, webhooks (which are not served), and AsyncAPI channels and messages take none |
 | E1018 | Extension | An operation's `x-sunset` or `x-deprecation` is not an HTTP-date, an RFC 3339 date-time or a date, or its sunset is earlier than its deprecation |
+| E1019 | Extension | `x-barbacane-dispatch` is not an object of `name` (string, required) and `config` |
 | E1010 | Extension | Routing conflict: two operations the router files as one route |
 | E1020 | Extension | Operation missing `x-barbacane-dispatch` (a warning here; `compile` refuses it) |
 
@@ -388,6 +391,7 @@ validated 1 spec(s): 0 valid, 1 invalid
 |------|---------|
 | 0 | All specs valid |
 | 1 | One or more specs have errors |
+| 2 | Invalid command-line arguments |
 
 ---
 
@@ -650,10 +654,10 @@ The examples below assume the key is set.
 | `--allow-unsigned` | No | `false` | Load artifacts no trusted key has signed, when `BARBACANE_TRUSTED_PUBKEY` is unset (development and testing only; every load logs a warning) |
 | `--tls-cert` | No | - | Path to TLS certificate file (PEM format) |
 | `--tls-key` | No | - | Path to TLS private key file (PEM format) |
-| `--tls-min-version` | No | `1.3` | Minimum TLS version (`1.2` or `1.3`). Post-quantum key exchange needs TLS 1.3 |
-| `--tls-policy` | No | `prefer-post-quantum` | Key exchange and cipher suites the listener accepts: `prefer-post-quantum`, `post-quantum` or `cnsa2`. See [TLS policy](#tls-policy) |
+| `--tls-min-version` | No | `1.3` | Minimum TLS version (`1.2` or `1.3`). Post-quantum key exchange needs TLS 1.3. Requires `--tls-cert` |
+| `--tls-policy` | No | `prefer-post-quantum` | Key exchange and cipher suites the listener accepts: `prefer-post-quantum`, `post-quantum` or `cnsa2`. Requires `--tls-cert`. See [TLS policy](#tls-policy) |
 | `--tls-client-ca` | No | - | CA certificates (PEM) that client certificates must chain to; every client then presents one (mutual TLS). Requires `--tls-cert`. See [Client certificates](#client-certificates) |
-| `--tls-reload-interval` | No | `60` | Seconds between checks of the certificate, key and client CA files; changed files are loaded without a restart. `0` turns the check off; `SIGHUP` reloads at any time. See [Reloading certificates](#reloading-certificates) |
+| `--tls-reload-interval` | No | `60` | Seconds between checks of the certificate, key and client CA files; changed files are loaded without a restart. `0` turns the check off; `SIGHUP` reloads at any time. Requires `--tls-cert`. See [Reloading certificates](#reloading-certificates) |
 | `--keepalive-timeout` | No | `60` | HTTP/1.1 keep-alive idle timeout in seconds; also the deadline for a request's headers (HTTP/1.1) and for its body (both protocols), answered 408 when missed. On HTTP/2 the gateway pings the client every 20 seconds and closes the connection when a ping goes unanswered for this long; an idle HTTP/2 connection whose client answers stays open |
 | `--shutdown-timeout` | No | `30` | Graceful shutdown timeout in seconds |
 | `--max-connections` | No | `10000` | Maximum number of concurrently served connections, from 1; a connection past it is closed at once. Also set by `BARBACANE_MAX_CONNECTIONS`, the flag taking precedence. See [Connection cap](#connection-cap) |
@@ -969,6 +973,7 @@ See [API Lifecycle](../guide/spec-configuration.md#api-lifecycle) for configurat
 |------|---------|
 | 0 | Clean shutdown |
 | 1 | Startup error (artifact not found, bind failed, integrity/signature/capability failure) |
+| 2 | Invalid command-line arguments, such as a TLS option without `--tls-cert` |
 | 13 | Secret resolution failure (missing env var or file) |
 
 Exit code 13 occurs when a secret reference in your spec cannot be resolved:
@@ -1350,6 +1355,7 @@ Errors are RFC 9457 problems (`application/problem+json`), including a body that
 | `DELETE /specs/{id}` | Delete spec |
 | `GET /specs/{id}/history` | Revision history |
 | `GET /specs/{id}/content` | Download spec content |
+| `GET /specs/{id}/compliance` | Check the plugins the spec uses against the registry and its project (W1001 to W1004) |
 | `POST /specs/{id}/compile` | Start async compilation |
 | `GET /specs/{id}/compilations` | List compilations for a spec |
 | `PATCH /specs/{id}/operations` | Update plugin bindings for spec operations |
@@ -1394,6 +1400,18 @@ Errors are RFC 9457 problems (`application/problem+json`), including a body that
 | `POST /projects/{id}/api-keys` | Create API key for data plane auth |
 | `GET /projects/{id}/api-keys` | List API keys |
 | `DELETE /projects/{id}/api-keys/{key_id}` | Revoke API key, ending the data plane sessions registered with it |
+
+### Codes
+
+Uploading a spec (`POST /specs`, `POST /projects/{id}/specs`) and `GET /specs/{id}/compliance` return warnings about the plugins the spec uses. A compilation fails with the codes `barbacane compile` reports, and with E1041.
+
+| Code | Category | Description |
+|------|----------|-------------|
+| E1041 | Plugin | A registered plugin carries no embedded manifest, so its capabilities are unknown; rebuild it with the current `barbacane-plugin-sdk` |
+| W1001 | Plugin | A plugin the spec uses is not registered (warning) |
+| W1002 | Plugin | A plugin is used in a role its type does not have: a middleware in `x-barbacane-dispatch`, or a dispatcher in `x-barbacane-middlewares` (warning) |
+| W1003 | Plugin | A plugin the spec uses is not enabled in the spec's project (warning) |
+| W1004 | Plugin | A plugin's configuration does not satisfy the plugin's config schema (warning) |
 
 ### Interactive API Documentation
 
