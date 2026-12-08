@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-/// Errors produced during spec parsing (E1001–E1004, E1011).
+/// Errors produced during spec parsing (E1001–E1004, E1011, E1017–E1019).
 #[derive(Debug, Error)]
 pub enum ParseError {
     /// E1001: File is not valid OpenAPI 3.x or AsyncAPI 3.x.
@@ -27,6 +27,11 @@ pub enum ParseError {
     /// entries is not an object of `name`, `config` and `enabled`.
     #[error("E1011: invalid middleware entry: {0}")]
     InvalidMiddleware(String),
+
+    /// E1019: An `x-barbacane-dispatch` value is not an object of `name` and
+    /// `config`.
+    #[error("E1019: invalid dispatcher entry: {0}")]
+    InvalidDispatch(String),
 
     /// E1017: A known `x-barbacane-*` extension is set where it has no effect.
     #[error("E1017: {0}")]

@@ -126,6 +126,7 @@ fn check(artifact: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
         .args(args)
         .env_remove("BARBACANE_TRUSTED_PUBKEY")
         .env_remove("BARBACANE_CHECK_TEST_BODY")
+        .env_remove("BARBACANE_MAX_UPSTREAM_RESPONSE_BYTES")
         .envs(envs.iter().copied())
         .output()
         .expect("run barbacane check")
@@ -249,6 +250,37 @@ fn an_unresolved_secret_exits_13_as_serve_does() {
             && stderr.contains("BARBACANE_CHECK_TEST_BODY"),
         "{stderr}"
     );
+}
+
+/// An invalid `BARBACANE_MAX_UPSTREAM_RESPONSE_BYTES` stops the load, as it
+/// stops `serve` at start; a valid or empty one loads.
+#[test]
+fn an_invalid_upstream_response_cap_fails() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let artifact = mock_artifact(dir.path(), None);
+
+    for value in ["16MiB", "-1", "0", " 1"] {
+        let output = check(
+            &artifact,
+            &["--allow-unsigned"],
+            &[SECRET, ("BARBACANE_MAX_UPSTREAM_RESPONSE_BYTES", value)],
+        );
+        let (stdout, stderr) = text(&output);
+        assert_eq!(output.status.code(), Some(1), "{value:?}: {stdout}{stderr}");
+        assert!(
+            stderr.contains("BARBACANE_MAX_UPSTREAM_RESPONSE_BYTES must be a whole number"),
+            "{value:?}: {stderr}"
+        );
+    }
+    for value in ["1048576", ""] {
+        let output = check(
+            &artifact,
+            &["--allow-unsigned"],
+            &[SECRET, ("BARBACANE_MAX_UPSTREAM_RESPONSE_BYTES", value)],
+        );
+        let (stdout, stderr) = text(&output);
+        assert!(output.status.success(), "{value:?}: {stdout}{stderr}");
+    }
 }
 
 /// A configuration the compiler accepts but the plugin cannot read fails at

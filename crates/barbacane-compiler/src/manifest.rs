@@ -289,6 +289,15 @@ fn resolve_plugin(
         );
     }
 
+    if let Some(plugin_type) = metadata.as_ref().map(|m| m.plugin_type.as_str()) {
+        if !matches!(plugin_type, "middleware" | "dispatcher") {
+            return Err(CompileError::UnknownPluginType {
+                plugin: name.to_string(),
+                plugin_type: plugin_type.to_string(),
+            });
+        }
+    }
+
     let limits = match metadata.as_ref().map(|m| m.limits.clone()) {
         Some(Err(reason)) => {
             return Err(CompileError::InvalidLimits {
@@ -1616,6 +1625,39 @@ plugins:
         let resolved = manifest.resolve_plugins(temp.path(), false).unwrap();
         assert_eq!(resolved[0].version, Some("1.2.3".to_string()));
         assert_eq!(resolved[0].plugin_type, Some("dispatcher".to_string()));
+    }
+
+    #[test]
+    fn a_plugin_type_other_than_middleware_or_dispatcher_is_refused() {
+        let temp = TempDir::new().unwrap();
+        let plugin_dir = temp.path().join("plugins");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        write_valid_wasm(&plugin_dir, "mock.wasm");
+        let manifest = ProjectManifest::parse(
+            "plugins:\n  mock:\n    path: ./plugins/mock.wasm\n",
+            Path::new("barbacane.yaml"),
+        )
+        .unwrap();
+
+        for plugin_type in ["middlware", "Dispatcher", "plugin", ""] {
+            std::fs::write(
+                plugin_dir.join("plugin.toml"),
+                format!(
+                    "[plugin]\nname = \"mock\"\nversion = \"1.0.0\"\ntype = \"{plugin_type}\"\n"
+                ),
+            )
+            .unwrap();
+            let err = manifest
+                .resolve_plugins(temp.path(), false)
+                .expect_err(plugin_type)
+                .to_string();
+            assert!(
+                err.starts_with(&format!(
+                    "E1048: plugin 'mock' has type '{plugin_type}' in its plugin.toml"
+                )),
+                "{plugin_type}: {err}"
+            );
+        }
     }
 
     #[test]

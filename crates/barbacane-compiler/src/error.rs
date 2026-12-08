@@ -134,6 +134,14 @@ pub enum CompileError {
         plugin_type: String,
     },
 
+    /// E1048: A plugin's manifest names a `type` other than `middleware` or
+    /// `dispatcher`.
+    #[error(
+        "E1048: plugin '{plugin}' has type '{plugin_type}' in its plugin.toml; \
+         the type is `middleware` or `dispatcher`"
+    )]
+    UnknownPluginType { plugin: String, plugin_type: String },
+
     /// E1043: A plugin imports a function the gateway does not provide.
     #[error(
         "E1043: plugin '{plugin}' imports {module}::{name}, which the gateway does not provide; \

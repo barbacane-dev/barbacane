@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **compiler, data plane**: a 1.x data plane loads artifact format 9 and later. Format 8, which 1.0.0-rc.1 and rc.2 wrote, is refused with a message to recompile, and its hash rule is gone; its artifacts bundle plugins built for plugin ABI 1, which the gateway already refused. The artifact corpus gains format-9 artifacts signed with Ed25519 and with ML-DSA-87, which CI loads with their signatures verified (#541).
 - **compiler, data plane**: JWT signature verification (`jwt-auth`, `oidc-auth`), Ed25519 artifact signing and verification, and the random bytes `random_get` gives plugins run on aws-lc-rs, as TLS and ML-DSA-87 already did, so a FIPS build runs them in the FIPS module; they ran on `ring`, outside it. Keys, signatures and artifacts are unchanged: an Ed25519 key `barbacane key generate` wrote loads and signs as before. `deny.toml` bans `ring` except as a dependency of `async-nats`, `rcgen`, `rustls`, `rustls-webpki` and `tokio-websockets`. The [FIPS guide](docs/guide/fips.md) lists what a FIPS build covers and what stays outside the module (UUIDs, plugin code).
 - **compiler, data plane**: SHA-256 runs on aws-lc-rs, so a FIPS build computes artifact hashes and checksums, plugin download pins and the `hash` capability in the FIPS module; it ran on the `sha2` crate. The hashes are the same: artifacts compiled before verify unchanged.
 
@@ -29,6 +30,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **compiler**: `x-barbacane-dispatch` is checked as a middleware entry is: an object setting only `name` and `config`, or compilation fails with `E1019`. A misspelled key (`confg`) compiled and ran the dispatcher with its defaults, and another shape was reported as a missing dispatcher (`E1020`) (#541).
+  > **Upgrade note (breaking):** fix the entry `E1019` names.
+- **compiler**: a plugin whose `plugin.toml` sets a `type` other than `middleware` or `dispatcher` fails compilation with `E1048`; it compiled, skipping the checks of its exports, version pin and role (`E1045`, `E1046`, `E1047`) (#541).
+- **data plane**: `--tls-min-version`, `--tls-policy`, `--tls-client-ca` and `--tls-reload-interval` need `--tls-cert`, and are a usage error (exit code 2) without it. They were ignored and the listener served plaintext; `--tls-client-ca` alone exited with code 1 (#541).
+  > **Upgrade note (breaking):** remove the TLS options from a gateway that serves plaintext.
+- **data plane**: an invalid `BARBACANE_MAX_UPSTREAM_RESPONSE_BYTES` stops the gateway at start and fails `barbacane check`, as the other numeric variables do; it fell back to 16 MiB. An empty value is the default (#541).
+- **cli**: `barbacane validate --format` takes `text` or `json`; another value is a usage error, where it printed text. The stability policy names `validate --format json` beside `control --output json` (#541).
+- **docs**: the CLI reference lists the control plane's codes, `E1041` and `W1001` to `W1004`, and `GET /specs/{id}/compliance`; the test that holds the reference to the codes produced reads the control plane too (#541).
 - **ci**: Coverage (full) may run for 120 minutes, and a run that times out opens or updates the `Coverage (full) failed` issue as a failed run does. Slower runners took up to 90 minutes, the old limit, and a timed-out run reported nothing.
 - **ci**: a scheduled or `main` run of Deploy Documentation, Scheduled Supply-chain Audit, Fuzz, YAML Fuzz, Spec Corpus, Runtime base or Soak that times out opens or updates the workflow's `ci` issue, as a failed run does; it reported nothing. A run cancelled by hand or by a newer run in its concurrency group reports nothing, in Coverage (full) too.
 - **docs**: the [migration guide](docs/guide/migrating-to-1.0.md#yaml-is-read-by-a-different-parser) lists a line of a flow collection that starts with a tab (`tags: [` then a tab-indented `a,`), which 0.12 read and 1.0 refuses, as YAML 1.2 requires; indent it with spaces. It counts the twenty-eight classes of difference from libyaml; it said twenty-five.

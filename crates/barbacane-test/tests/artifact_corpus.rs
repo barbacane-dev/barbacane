@@ -2,6 +2,8 @@
 //!
 //! The artifacts live under `tests/fixtures/artifacts/v<format>/` and are never
 //! rebuilt; each is loaded with `barbacane check`, the load path `serve` uses.
+//! An artifact with a `.pubkey` file beside it is signed, and loads only with
+//! its signature verified against that key.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -50,10 +52,16 @@ fn every_released_artifact_loads() {
             "{}: format {format} is outside what this major reads",
             artifact.display()
         );
-        let output = Command::new(&binary)
-            .args(["check", "--allow-unsigned", "--artifact"])
+        let mut check = Command::new(&binary);
+        check.arg("check").env_remove("BARBACANE_TRUSTED_PUBKEY");
+        let pubkey = trusted_pubkey(&artifact);
+        match &pubkey {
+            Some(key) => check.env("BARBACANE_TRUSTED_PUBKEY", key),
+            None => check.arg("--allow-unsigned"),
+        };
+        let output = check
+            .arg("--artifact")
             .arg(&artifact)
-            .env_remove("BARBACANE_TRUSTED_PUBKEY")
             .output()
             .expect("run barbacane check");
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -67,6 +75,51 @@ fn every_released_artifact_loads() {
             stdout.contains(&format!("artifact format {format},")),
             "{}: {stdout}",
             artifact.display()
+        );
+        let signature = if pubkey.is_some() {
+            "signature verified ("
+        } else {
+            "signature not checked"
+        };
+        assert!(
+            stdout.contains(signature),
+            "{}: {stdout}",
+            artifact.display()
+        );
+    }
+}
+
+/// The key a signed artifact verifies against: the `.pubkey` file beside it.
+fn trusted_pubkey(artifact: &Path) -> Option<String> {
+    std::fs::read_to_string(artifact.with_extension("pubkey"))
+        .ok()
+        .map(|key| key.trim().to_string())
+}
+
+/// The current format has an artifact signed with each signature algorithm.
+#[test]
+fn the_current_format_has_an_artifact_signed_with_each_algorithm() {
+    let binary = barbacane_test::gateway::find_barbacane_binary()
+        .expect("barbacane binary not found; run `cargo build -p barbacane` first");
+    for algorithm in ["Ed25519", "ML-DSA-87"] {
+        let signed = artifacts().into_iter().any(|(format, artifact)| {
+            format == barbacane_compiler::ARTIFACT_VERSION
+                && trusted_pubkey(&artifact).is_some_and(|key| {
+                    let output = Command::new(&binary)
+                        .args(["check", "--artifact"])
+                        .arg(&artifact)
+                        .env("BARBACANE_TRUSTED_PUBKEY", key)
+                        .output()
+                        .expect("run barbacane check");
+                    String::from_utf8_lossy(&output.stdout)
+                        .contains(&format!("signature verified ({algorithm})"))
+                })
+        });
+        assert!(
+            signed,
+            "no artifact of format {} signed with {algorithm} under {}",
+            barbacane_compiler::ARTIFACT_VERSION,
+            corpus().display()
         );
     }
 }
