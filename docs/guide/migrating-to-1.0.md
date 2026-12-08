@@ -55,6 +55,8 @@ An artifact compiled without a manifest, with `barbacane_compiler::compile` from
 
 - A TLS listener accepts TLS 1.3 only, where it also accepted TLS 1.2. A client that speaks only TLS 1.2 fails the handshake; `--tls-min-version 1.2` admits it again, with classical key exchange, since post-quantum key exchange needs TLS 1.3. After the upgrade, `barbacane_tls_handshake_failures_total{reason="incompatible"}` counts the clients refused.
 - Key exchange prefers hybrid post-quantum X25519MLKEM768, as 0.12 did; `--tls-policy` can now require post-quantum key exchange (see [TLS policy](../reference/cli.md#tls-policy)).
+- `--tls-min-version`, `--tls-policy`, `--tls-client-ca` and `--tls-reload-interval` need `--tls-cert`: without it, the gateway exits with code 2 instead of ignoring them and serving plaintext.
+- An invalid `BARBACANE_MAX_UPSTREAM_RESPONSE_BYTES` stops the gateway at start, as the other numeric variables do; it fell back to 16 MiB.
 
 ### Shutdown and reload
 
@@ -82,6 +84,10 @@ An operation's middleware entry matches the global one by plugin name, without t
 `enabled: false` on an operation's entry drops that one global middleware and keeps the rest; `x-barbacane-middlewares: []` keeps dropping them all.
 
 `x-barbacane-middlewares` must be a list, and each entry an object setting only `name`, `config` and `enabled`. A `null` value, a misspelled key (`confg`) or a wrong type fails compilation with `E1011`; such entries were ignored.
+
+`x-barbacane-dispatch` must be an object setting only `name` and `config`. A misspelled key (`confg`) fails compilation with `E1019`, where the dispatcher ran with its defaults; another shape or a wrong type fails with `E1019` too, where it was reported as a missing dispatcher (`E1020`).
+
+`barbacane validate --format` takes `text` or `json`; another value exits with code 2, where it printed text.
 
 ### Schemas the gateway cannot build are errors
 
@@ -131,6 +137,7 @@ Rebuild every plugin against `barbacane-plugin-sdk` 1.0 and check these.
 - **`HttpRequest`** has `tls`, `endpoints` and `retries` fields and implements `Default`: a struct literal adds `..Default::default()`.
 - **`init` runs once** per plugin and configuration, and each request runs in a fresh instance started from the memory `init` left. Nothing one request writes is seen by the next. State that must carry across requests goes through the host (`context`, `cache`, `rate_limit`). The [plugin guide](../contributing/plugins.md#instances-and-state) states the contract.
 - **`body_access`** must be declared by a middleware that reads the request or response body; without it the host hands it no body.
+- **`type`** in `plugin.toml` is `middleware` or `dispatcher`; another value fails compilation with `E1048`.
 - **A failure in `on_response`** stops the chain and answers 500, as a failure in `on_request` does. A plugin that let `on_response` fail silently now fails the request.
 - **`host_http_stream`** forwards the upstream body to the client and no longer retains it: `host_http_read_result` returns the status and headers only. A plugin that read the streamed body afterwards (for token counting, say) uses `host_http_call` instead, within `max_response_bytes`.
 - **Timeouts.** `timeout_ms` on an outbound call is cut to 60 seconds and a WebSocket `connect_timeout_ms` to 30.

@@ -21,43 +21,16 @@ use crate::error::{CompileError, CompileWarning};
 use crate::limits::DeclaredLimits;
 use crate::manifest::ProjectManifest;
 
-/// Current artifact format version.
-///
-/// v9 binds the manifest's labels into `artifact_hash`: the format version,
-/// `compiler_version`, `routes_count` and `provenance`. A v8 artifact is still
-/// verified by the v8 rule, which leaves them out.
-///
-/// v8 has no MCP configuration: the manifest, `artifact_hash` and operations
-/// carry no `mcp` fields. A v7 artifact's hash covers that configuration, so
-/// it is refused by version rather than failing the integrity check.
-///
-/// v7 moves schema definitions out of the individual schemas and into one
-/// `schema_defs` pool on `routes.json`, which every schema points into. A
-/// definition many operations reach is held once instead of once per operation.
-/// A v6 artifact carries its definitions inside each schema and still validates,
-/// so the data plane attaches the pool only to a schema that has none, but a v7
-/// artifact cannot be read by a data plane that does not know about the pool.
-///
-/// v6 records each operation's `allowed_request_headers`, the request headers
-/// it accepts on top of the data plane's baseline. The data plane compares this
-/// constant on load, so an artifact built before it is refused by version
-/// rather than by the integrity check that would otherwise name the wrong
-/// cause.
-///
-/// v5 binds two WAF policy fields into the manifest and `artifact_hash`:
-/// `max_response_body` (the phase-4 body inspection cap) and `audit` (the audit
-/// engine policy). Because the data plane recomputes and verifies `artifact_hash`
-/// on load, a pre-v5 artifact fails the integrity check and must be recompiled.
-///
-/// v4 added Ed25519 signing fields and recorded each plugin's declared
-/// capability `host_functions` in the manifest.
+/// Current artifact format version. `artifact_hash` covers the manifest's
+/// labels: the format version, `compiler_version`, `routes_count` and
+/// `provenance`.
 pub const ARTIFACT_VERSION: u32 = 9;
 
 /// The oldest artifact format a data plane of this major version loads: the
 /// one 1.0.0 ships with. A 1.x data plane loads every format from it up to
 /// [`ARTIFACT_VERSION`] (docs/reference/stability.md), so raising this
 /// constant is a change for the next major version.
-pub const OLDEST_ARTIFACT_VERSION: u32 = 8;
+pub const OLDEST_ARTIFACT_VERSION: u32 = 9;
 
 /// The most an artifact may expand to when decompressed, archive headers
 /// included. Reading stops with an error past it, before anything is verified.
@@ -1961,14 +1934,9 @@ fn decode_hex(s: &str) -> Result<Vec<u8>, String> {
         .collect()
 }
 
-/// The first artifact format whose `artifact_hash` also covers the manifest's
-/// labels: the format version, `compiler_version`, `routes_count` and
-/// `provenance`. `compiled_at` stays out, so that compiling the same inputs
-/// gives the same hash.
-const LABELS_HASHED_SINCE: u32 = 9;
-
-/// Recompute the combined artifact hash from the manifest's recorded inputs,
-/// by the rule of the manifest's format.
+/// Recompute the combined artifact hash from the manifest's recorded inputs and
+/// labels. `compiled_at` stays out, so that compiling the same inputs gives the
+/// same hash.
 pub fn recompute_artifact_hash(manifest: &Manifest) -> String {
     let content = compute_artifact_hash(
         &manifest.source_specs,
@@ -1977,9 +1945,6 @@ pub fn recompute_artifact_hash(manifest: &Manifest) -> String {
         manifest.capabilities_enforced,
         &manifest.waf,
     );
-    if manifest.barbacane_artifact_version < LABELS_HASHED_SINCE {
-        return content;
-    }
     // Strings are written with `{:?}`, which quotes and escapes them, so no
     // value can pass for another field.
     let mut hasher = Context::new(&SHA256);
@@ -7194,15 +7159,6 @@ paths:
     }
 
     #[test]
-    fn a_format_8_hash_leaves_the_labels_out() {
-        let mut manifest = integrity_test_manifest();
-        manifest.barbacane_artifact_version = 8;
-        manifest.artifact_hash = recompute_artifact_hash(&manifest);
-        manifest.provenance.commit = Some("2222222".to_string());
-        assert!(verify_artifact_hash(&manifest).is_ok());
-    }
-
-    #[test]
     fn a_signature_that_is_not_hex_is_refused() {
         let mut manifest = integrity_test_manifest();
         let pubkey = sign_for_test(&mut manifest);
@@ -8270,7 +8226,7 @@ mod format_range_tests {
     fn the_oldest_format_read_is_the_one_1_0_ships_with() {
         let oldest = std::hint::black_box(OLDEST_ARTIFACT_VERSION);
         let newest = std::hint::black_box(ARTIFACT_VERSION);
-        assert_eq!(oldest, 8);
+        assert_eq!(oldest, 9);
         assert!(newest >= oldest);
     }
 }

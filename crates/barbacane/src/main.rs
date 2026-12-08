@@ -580,7 +580,7 @@ enum Commands {
         spec: Vec<String>,
 
         /// Output format (text or json).
-        #[arg(long, default_value = "text")]
+        #[arg(long, default_value = "text", value_parser = ["text", "json"])]
         format: String,
     },
 
@@ -758,26 +758,31 @@ enum Commands {
         tls_key: Option<String>,
 
         /// Minimum TLS version (1.2 or 1.3). Post-quantum key exchange needs
-        /// TLS 1.3; 1.2 also admits clients that cannot use it.
-        #[arg(long, default_value = "1.3")]
+        /// TLS 1.3; 1.2 also admits clients that cannot use it. Requires --tls-cert.
+        #[arg(long, default_value = "1.3", requires = "tls_cert")]
         tls_min_version: String,
 
         /// Key exchange and cipher suites the listener accepts:
         /// prefer-post-quantum (hybrid ML-KEM first, classical groups for
         /// clients without it), post-quantum (ML-KEM groups only) or cnsa2
-        /// (ML-KEM-1024 and AES-256-GCM only).
-        #[arg(long, value_enum, default_value = "prefer-post-quantum")]
+        /// (ML-KEM-1024 and AES-256-GCM only). Requires --tls-cert.
+        #[arg(
+            long,
+            value_enum,
+            default_value = "prefer-post-quantum",
+            requires = "tls_cert"
+        )]
         tls_policy: tls::TlsPolicy,
 
         /// CA certificates (PEM) that client certificates must chain to.
         /// Every client then presents one (mutual TLS). Requires --tls-cert.
-        #[arg(long)]
+        #[arg(long, requires = "tls_cert")]
         tls_client_ca: Option<String>,
 
         /// Seconds between checks of the certificate, key and client CA files;
         /// changed files are loaded without a restart. 0 turns the check off.
-        /// SIGHUP reloads them at any time.
-        #[arg(long, default_value = "60")]
+        /// SIGHUP reloads them at any time. Requires --tls-cert.
+        #[arg(long, default_value = "60", requires = "tls_cert")]
         tls_reload_interval: u64,
 
         /// HTTP keep-alive idle timeout in seconds (default: 60).
@@ -1009,12 +1014,11 @@ impl Gateway {
                 .as_deref(),
             Some("1" | "true" | "TRUE" | "yes")
         );
-        // Cap the body the buffered plugin-egress path will read into host
-        // memory. Operators can raise/lower it; default is 16 MiB.
-        let max_response_bytes = std::env::var("BARBACANE_MAX_UPSTREAM_RESPONSE_BYTES")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or_else(|| HttpClientConfig::default().max_response_bytes);
+        let max_response_bytes = max_upstream_response_bytes(
+            std::env::var("BARBACANE_MAX_UPSTREAM_RESPONSE_BYTES")
+                .ok()
+                .as_deref(),
+        )?;
         let http_client_config = HttpClientConfig {
             allow_plaintext: allow_plaintext_upstream,
             allow_internal_egress,
@@ -3912,6 +3916,9 @@ fn run_validate(specs: &[String], output_format: &str) -> ExitCode {
                     barbacane_compiler::ParseError::MisplacedExtension(_) => {
                         ("E1017".to_string(), e.to_string())
                     }
+                    barbacane_compiler::ParseError::InvalidDispatch(_) => {
+                        ("E1019".to_string(), e.to_string())
+                    }
                     barbacane_compiler::ParseError::InvalidLifecycleDate(_) => {
                         ("E1018".to_string(), e.to_string())
                     }
@@ -6283,10 +6290,6 @@ async fn main() -> ExitCode {
                     policy: tls_policy,
                     client_ca_path: tls_client_ca.map(Into::into),
                 }),
-                (None, None) if tls_client_ca.is_some() => {
-                    eprintln!("error: --tls-client-ca requires --tls-cert and --tls-key");
-                    return ExitCode::from(1);
-                }
                 (None, None) => None,
                 (Some(_), None) => {
                     eprintln!("error: --tls-cert requires --tls-key");
@@ -6611,6 +6614,22 @@ fn trace_id_from_traceparent(value: &str) -> Option<String> {
         && lower_hex(parent_id, 16)
         && lower_hex(flags, 2);
     well_formed.then(|| trace_id.to_string())
+}
+
+/// The most bytes of an upstream response body the buffered plugin HTTP path
+/// reads into host memory: `BARBACANE_MAX_UPSTREAM_RESPONSE_BYTES`, 16 MiB when
+/// unset or empty. Another value than a whole number from 1 stops the load.
+fn max_upstream_response_bytes(value: Option<&str>) -> Result<usize, String> {
+    let Some(value) = value.filter(|value| !value.is_empty()) else {
+        return Ok(HttpClientConfig::default().max_response_bytes);
+    };
+    match value.parse::<usize>() {
+        Ok(bytes) if bytes >= 1 => Ok(bytes),
+        _ => Err(format!(
+            "BARBACANE_MAX_UPSTREAM_RESPONSE_BYTES must be a whole number of bytes from 1, \
+             got {value:?}"
+        )),
+    }
 }
 
 /// Refuse an artifact format this binary does not read: one older than
@@ -7662,7 +7681,7 @@ mod help_tests {
 }
 
 #[cfg(test)]
-mod log_flag_tests {
+mod cli_flag_tests {
     use clap::Parser;
 
     /// `--log-format` and `--log-level` take the values the CLI reference
@@ -7681,5 +7700,55 @@ mod log_flag_tests {
         }
         assert!(parse("--log-format", "xml").is_err());
         assert!(parse("--log-level", "verbose").is_err());
+    }
+
+    /// A TLS flag without `--tls-cert` is a usage error: it would set up a
+    /// listener that serves plaintext. Their defaults alone are not.
+    #[test]
+    fn the_tls_flags_require_a_certificate() {
+        let parse = |args: &[&str]| {
+            let mut argv = vec!["barbacane", "serve", "--artifact", "a.bca"];
+            argv.extend_from_slice(args);
+            super::Cli::try_parse_from(argv)
+        };
+        assert!(parse(&[]).is_ok());
+        for (flag, value) in [
+            ("--tls-min-version", "1.2"),
+            ("--tls-policy", "cnsa2"),
+            ("--tls-client-ca", "ca.pem"),
+            ("--tls-reload-interval", "0"),
+        ] {
+            let err = parse(&[flag, value]).expect_err(flag);
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::MissingRequiredArgument,
+                "{flag}"
+            );
+            assert!(err.to_string().contains("--tls-cert"), "{flag}: {err}");
+            assert!(
+                parse(&[flag, value, "--tls-cert", "c.pem", "--tls-key", "k.pem"]).is_ok(),
+                "{flag}"
+            );
+        }
+    }
+
+    /// `validate --format` takes `text` or `json`; another value is a usage
+    /// error, not text output.
+    #[test]
+    fn validate_takes_only_its_listed_formats() {
+        let parse = |format: &str| {
+            super::Cli::try_parse_from([
+                "barbacane",
+                "validate",
+                "-s",
+                "a.yaml",
+                "--format",
+                format,
+            ])
+        };
+        assert!(parse("text").is_ok());
+        assert!(parse("json").is_ok());
+        assert!(parse("yaml").is_err());
+        assert!(parse("JSON").is_err());
     }
 }

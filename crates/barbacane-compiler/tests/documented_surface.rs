@@ -1,9 +1,9 @@
 //! The documented surface against the code. The `BARBACANE_*` variables the
 //! binaries read are the ones the configuration reference lists, and the
-//! error and warning codes the compiler and the CLI produce are the ones the
-//! CLI reference lists, and the problem types the gateway and the official
-//! plugins answer with are the ones the problem types reference lists. Each
-//! test fails on a drift in either direction.
+//! error and warning codes the compiler, the CLI and the control plane produce
+//! are the ones the CLI reference lists, and the problem types the gateway and
+//! the official plugins answer with are the ones the problem types reference
+//! lists. Each test fails on a drift in either direction.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -89,16 +89,17 @@ fn the_variables_read_are_the_variables_documented() {
     assert_eq!(read, documented);
 }
 
-/// The codes a source produces: in a `code: "..."` field, at the start of an
-/// error message (`#[error("E1004: ...")]`), and in the CLI's mapping of
-/// parse errors (`("E1001".to_string(), ...)`).
+/// The codes a source produces: in a `code: "..."` field, and as the first
+/// argument of a call or macro (`#[error("E1004: ...")]`,
+/// `anyhow!("E1041: ...")`, `("E1001".to_string(), ...)`), on its line or the
+/// next.
 fn codes_produced(text: &str) -> BTreeSet<String> {
     let mut codes = BTreeSet::new();
-    for marker in ["code: \"", "#[error(", "(\""] {
+    for marker in ["code: ", "("] {
         for (at, _) in text.match_indices(marker) {
-            let rest = text[at + marker.len()..]
-                .trim_start()
-                .trim_start_matches('"');
+            let Some(rest) = text[at + marker.len()..].trim_start().strip_prefix('"') else {
+                continue;
+            };
             let code: String = rest.chars().take(5).collect();
             let shaped = code.len() == 5
                 && (code.starts_with("E1") || code.starts_with("W1"))
@@ -115,7 +116,12 @@ fn codes_produced(text: &str) -> BTreeSet<String> {
 #[test]
 fn the_codes_produced_are_the_codes_documented() {
     let mut produced = BTreeSet::new();
-    for name in ["barbacane-compiler", "barbacane", "barbacane-wasm"] {
+    for name in [
+        "barbacane-compiler",
+        "barbacane",
+        "barbacane-wasm",
+        "barbacane-control",
+    ] {
         for text in sources(&workspace().join("crates").join(name).join("src")) {
             produced.extend(codes_produced(&text));
         }
