@@ -7,5 +7,5 @@ description = "OPA authorization middleware — policy-based access control via 
 wasm = "opa-authz.wasm"
 
 [capabilities]
-host_functions = ["http_call"]
+host_functions = ["http_call", "log"]
 body_access = true

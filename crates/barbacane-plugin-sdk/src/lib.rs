@@ -43,6 +43,7 @@ pub mod forwarding;
 pub mod groups;
 pub mod hash;
 pub mod http;
+pub mod identity;
 pub mod jwt;
 pub mod ldap;
 pub mod log;

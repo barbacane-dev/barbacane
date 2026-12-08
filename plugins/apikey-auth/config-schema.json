@@ -22,6 +22,11 @@
       "description": "Query parameter name to extract the key from (when key_location is 'query')",
       "default": "api_key"
     },
+    "forward_key": {
+      "type": "boolean",
+      "description": "Forward the API key to the upstream. By default the header or query parameter holding the key is removed.",
+      "default": false
+    },
     "keys": {
       "type": "array",
       "description": "List of valid API keys with their metadata",

@@ -2,6 +2,8 @@
 
 All authentication middlewares set the standard [consumer identity headers](index.md#consumer-identity-headers) — `x-auth-consumer` and `x-auth-consumer-groups` — so downstream authorization plugins (notably [`acl`](authorization.md#acl)) don't need to know which auth plugin produced them.
 
+An authentication middleware that admits a request first removes every `x-auth-*` header and the identity in the request context, so in a chain (a global `apikey-auth` and an operation's `jwt-auth`, for one) the identity downstream is the last one admitted, never a mix of two.
+
 - [`jwt-auth`](#jwt-auth): JWT bearer tokens verified against an inline public key (RSA or EC)
 - [`apikey-auth`](#apikey-auth): API keys from header or query parameter
 - [`oauth2-auth`](#oauth2-auth): Bearer tokens via RFC 7662 token introspection
@@ -41,7 +43,7 @@ x-barbacane-middlewares:
         e: AQAB
 ```
 
-Every token must carry a valid signature under `public_key_jwk`: without the key, tokens are rejected with `401` at the signature step. RSA keys verify `RS256`, `RS384` and `RS512`; EC keys (`crv`, `x`, `y`) verify `ES256` and `ES384`; AKP keys (`pub`) verify `ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87` (RFC 9964), and must name their parameter set in `alg`. `HS256`/`HS384`/`HS512` and `none` are rejected. When the key sets `alg` or `use`, the token must match them. The key's `kid` is accepted and not matched: the one key verifies every token.
+Every token must carry a valid signature under `public_key_jwk`: without the key, tokens are rejected with `401` at the signature step. A token must carry an `exp` claim, and a token whose header lists `crit` extensions is rejected (RFC 7515 section 4.1.11): the plugin supports none. RSA keys verify `RS256`, `RS384` and `RS512`; EC keys (`crv`, `x`, `y`) verify `ES256` and `ES384`; AKP keys (`pub`) verify `ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87` (RFC 9964), and must name their parameter set in `alg`. `HS256`/`HS384`/`HS512` and `none` are rejected. When the key sets `alg` or `use`, the token must match them. The key's `kid` is accepted and not matched: the one key verifies every token.
 
 A post-quantum key, for tokens signed with ML-DSA:
 
@@ -102,6 +104,8 @@ x-barbacane-middlewares:
 
 The `key` field supports secret references (`env://`, `file://`) which are resolved at gateway startup. See [Secrets](../secrets.md) for details.
 
+The header or query parameter holding the key is removed before the request goes upstream. Set `forward_key: true` for an upstream that checks the key too.
+
 ### Configuration
 
 | Property | Type | Default | Description |
@@ -109,6 +113,7 @@ The `key` field supports secret references (`env://`, `file://`) which are resol
 | `key_location` | string | `header` | Where to find key (`header` or `query`) |
 | `header_name` | string | `X-API-Key` | Header name (when `key_location: header`) |
 | `query_param` | string | `api_key` | Query param name (when `key_location: query`) |
+| `forward_key` | boolean | `false` | Forward the key upstream. By default the header or query parameter holding it is removed |
 | `keys` | array | `[]` | List of API key entries with metadata |
 
 ### Context headers
@@ -200,7 +205,7 @@ x-barbacane-middlewares:
 | `clock_skew_seconds` | integer | `60` | Clock skew tolerance for `exp`/`nbf` validation |
 | `jwks_refresh_seconds` | integer | `300` | How long the discovery document and the JWKS are kept, shared by every request, before they are fetched again (seconds) |
 | `timeout` | float | `5.0` | HTTP timeout for discovery and JWKS calls (seconds), at most 60 |
-| `allow_query_token` | boolean | `false` | Allow token extraction from the `access_token` query parameter ([RFC 6750 §2.3](https://datatracker.ietf.org/doc/html/rfc6750#section-2.3)). Use with caution — tokens in URLs risk leaking via logs and referer headers. |
+| `allow_query_token` | boolean | `false` | Allow token extraction from the `access_token` query parameter ([RFC 6750 §2.3](https://datatracker.ietf.org/doc/html/rfc6750#section-2.3)); the parameter is removed from the query sent upstream. Use with caution — tokens in URLs risk leaking via logs and referer headers. |
 | `groups_claim` | string | - | Claim the consumer groups come from, in place of `scope`: a name (`roles`) or a JSON Pointer to a nested claim (`/realm_access/roles`) |
 | `groups_claim_separator` | string | - | Splits a string-valued `groups_claim` into several groups; without it, a string claim is one group (an array claim is always one group per item) |
 
@@ -210,9 +215,9 @@ x-barbacane-middlewares:
 2. Parses the JWT header to determine the signing algorithm and key ID (`kid`)
 3. Fetches `{issuer_url}/.well-known/openid-configuration` (cached)
 4. Fetches the JWKS endpoint from the discovery document (cached with TTL)
-5. Finds the matching public key by `kid` (or `kty`/`use` fallback)
+5. Finds the matching public key by `kid` (or `kty`/`use` fallback); a token whose header lists `crit` extensions is rejected (RFC 7515 section 4.1.11)
 6. Verifies the signature using `host_verify_signature` (RS256/RS384/RS512, ES256/ES384, ML-DSA-44/65/87). A JWKS key of type `AKP` (RFC 9964) verifies only the ML-DSA parameter set its `alg` names; one without `alg` verifies no token
-7. Validates claims: `iss`, `aud`, `exp`, `nbf`
+7. Validates claims: `iss`, `aud`, `exp` (required), `nbf`
 8. Checks required scopes (if configured)
 
 ### Context headers
@@ -226,7 +231,7 @@ Sets headers for downstream:
 
 ### Error responses
 
-- `401 Unauthorized` — Missing token, invalid token, expired token, bad signature, unknown issuer
+- `401 Unauthorized` — Missing token, invalid token, expired token, token without `exp`, bad signature, unknown issuer
 - `403 Forbidden` — Token lacks required scopes
 - `503 Service Unavailable` (`urn:barbacane:error:oidc-unavailable`) — The provider's discovery document or keys cannot be fetched; the token was not judged
 
@@ -332,7 +337,7 @@ Active Directory uses different attribute names:
 | `group_base_dn` | string | `""` | When set, groups come from a search under this base with `group_filter` instead of `group_attr` |
 | `group_filter` | string | `(member={dn})` | Group search filter; `{dn}` and `{username}` are replaced with escaped values |
 | `group_name_attr` | string | `cn` | Attribute naming a group entry in group-search mode |
-| `group_name_from_dn` | boolean | `true` | Emit the first RDN value of each group DN (`admins` for `cn=admins,ou=groups,dc=example,dc=com`) instead of the full DN |
+| `group_name_from_dn` | boolean | `false` | Emit the first RDN value of each group DN (`admins` for `cn=admins,ou=groups,dc=example,dc=com`) instead of the full DN. A group of that name in any OU then matches `required_groups` and `acl`, so turn it on only when the directory holds one group per name |
 | `required_groups` | array | `[]` | Groups the user must belong to (any of); otherwise `403`. Use `acl` for richer policy |
 | `timeout` | number | `5` | Per-operation timeout in seconds |
 | `cache_ttl_seconds` | integer | `60` | Cache lifetime for verified and rejected credentials; `0` disables caching |

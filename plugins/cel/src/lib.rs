@@ -152,7 +152,7 @@ impl CelPolicy {
                 "expression returned {}, expected bool",
                 value_type_name(&other)
             ))),
-            Err(e) => Action::ShortCircuit(self.eval_error_response(&format!("{}", e))),
+            Err(e) => Action::ShortCircuit(self.eval_error_response(&e.to_string())),
         }
     }
 
@@ -240,13 +240,16 @@ impl CelPolicy {
     }
 
     /// 500 Internal Server Error for CEL evaluation errors.
-    fn eval_error_response(&self, detail: &str) -> Response {
+    /// 500 response for an expression that cannot be evaluated. The cause goes
+    /// to the gateway log, not to the client.
+    fn eval_error_response(&self, cause: &str) -> Response {
+        barbacane_plugin_sdk::log::warn(&format!("cel: evaluation failed: {cause}"));
         ProblemDetails::new(
             500,
             "urn:barbacane:error:cel-evaluation",
             "Internal Server Error",
         )
-        .detail(detail)
+        .detail("The policy expression could not be evaluated")
         .into_response()
     }
 }
@@ -1215,6 +1218,10 @@ mod tests {
                 let body: serde_json::Value =
                     serde_json::from_slice(resp.body.as_ref().expect("body")).expect("json");
                 assert_eq!(body["type"], "urn:barbacane:error:cel-evaluation");
+                assert_eq!(
+                    body["detail"],
+                    "The policy expression could not be evaluated"
+                );
             }
             _ => panic!("expected error"),
         }

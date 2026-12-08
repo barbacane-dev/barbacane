@@ -48,7 +48,7 @@
     },
     "allow_query_token": {
       "type": "boolean",
-      "description": "Allow token extraction from the access_token query parameter (RFC 6750 §2.3). Disabled by default — tokens in URLs risk leaking via logs and referer headers.",
+      "description": "Allow token extraction from the access_token query parameter (RFC 6750 §2.3); the parameter is then removed from the forwarded query. Disabled by default — tokens in URLs risk leaking via logs and referer headers.",
       "default": false
     },
     "groups_claim": {

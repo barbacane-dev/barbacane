@@ -57,6 +57,7 @@ x-barbacane-middlewares:
 | `timeout_ms` | integer | `2000` | Timeout for the log HTTP call (100-10000 ms) |
 | `content_type` | string | `application/json` | Content-Type header for the log request |
 | `include_headers` | boolean | `false` | Include request and response headers in log entries |
+| `redact_headers` | array | `["authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key"]` | Headers logged as `[REDACTED]` when `include_headers` is set, matched without case. A list replaces the default one; `[]` logs every header as received |
 | `include_body` | boolean | `false` | Include request and response body sizes in log entries |
 | `custom_fields` | object | `{}` | Static key-value fields included in every log entry |
 

@@ -40,6 +40,11 @@ pub struct HttpLog {
     #[serde(default)]
     include_headers: bool,
 
+    /// Headers logged as `[REDACTED]`, matched without case. Default: the
+    /// credential headers.
+    #[serde(default = "default_redact_headers")]
+    redact_headers: Vec<String>,
+
     /// Include request and response body size in the log entry.
     #[serde(default)]
     include_body: bool,
@@ -56,6 +61,21 @@ fn default_method() -> String {
 fn default_timeout_ms() -> u64 {
     2000
 }
+
+fn default_redact_headers() -> Vec<String> {
+    [
+        "authorization",
+        "proxy-authorization",
+        "cookie",
+        "set-cookie",
+        "x-api-key",
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+/// Value logged in place of a redacted header.
+const REDACTED: &str = "[REDACTED]";
 
 fn default_content_type() -> String {
     "application/json".to_string()
@@ -130,7 +150,12 @@ impl HttpLog {
         }
 
         if self.include_headers {
-            if let Ok(headers_json) = serde_json::to_string(&req.headers) {
+            let headers: BTreeMap<&String, &str> = req
+                .headers
+                .iter()
+                .map(|(name, value)| (name, self.logged_value(name, value)))
+                .collect();
+            if let Ok(headers_json) = serde_json::to_string(&headers) {
                 context::set("http_log_req_headers", &headers_json);
             }
         }
@@ -191,7 +216,10 @@ impl HttpLog {
                     // A repeated field's values, combined as RFC 9110 5.3 allows.
                     resp.headers
                         .iter()
-                        .map(|(name, values)| (name.clone(), values.join(", ")))
+                        .map(|(name, values)| {
+                            let value = values.join(", ");
+                            (name.clone(), self.logged_value(name, &value).to_string())
+                        })
                         .collect()
                 }),
                 body_size: if self.include_body {
@@ -209,6 +237,19 @@ impl HttpLog {
         }
 
         resp
+    }
+
+    /// The value logged for a header: its own, or `[REDACTED]`.
+    fn logged_value<'a>(&self, name: &str, value: &'a str) -> &'a str {
+        if self
+            .redact_headers
+            .iter()
+            .any(|redacted| redacted.eq_ignore_ascii_case(name))
+        {
+            REDACTED
+        } else {
+            value
+        }
     }
 
     /// Send the log entry to the configured endpoint.
@@ -388,6 +429,7 @@ mod tests {
             timeout_ms: default_timeout_ms(),
             content_type: default_content_type(),
             include_headers: false,
+            redact_headers: default_redact_headers(),
             include_body: false,
             custom_fields: BTreeMap::new(),
         }
@@ -614,6 +656,41 @@ mod tests {
             serde_json::from_slice(&host::get_http_bodies()[0]).expect("a JSON entry");
         assert_eq!(entry["timestamp_ms"], 1_764_000_000_123u64);
         assert_eq!(entry["duration_ms"], 50);
+    }
+
+    /// Credential headers are logged as `[REDACTED]` unless `redact_headers`
+    /// leaves them out.
+    #[test]
+    fn credential_headers_are_redacted() {
+        let entry_of = |plugin: &mut HttpLog| {
+            host::reset_mock_state();
+            let mut req = test_request();
+            req.headers
+                .insert("authorization".into(), "Bearer t".into());
+            req.headers.insert("x-api-key".into(), "sk".into());
+            plugin.on_request(req);
+            plugin.on_response(test_response().with_header("Set-Cookie", "sid=1"));
+            let entry: serde_json::Value =
+                serde_json::from_slice(&host::get_http_bodies()[0]).expect("a JSON entry");
+            entry
+        };
+
+        let mut plugin = test_plugin();
+        plugin.include_headers = true;
+        let entry = entry_of(&mut plugin);
+        assert_eq!(entry["request"]["headers"]["authorization"], REDACTED);
+        assert_eq!(entry["request"]["headers"]["x-api-key"], REDACTED);
+        assert_eq!(
+            entry["request"]["headers"]["content-type"],
+            "application/json"
+        );
+        assert_eq!(entry["response"]["headers"]["set-cookie"], REDACTED);
+
+        plugin.redact_headers = vec!["X-Api-Key".to_string()];
+        let entry = entry_of(&mut plugin);
+        assert_eq!(entry["request"]["headers"]["authorization"], "Bearer t");
+        assert_eq!(entry["request"]["headers"]["x-api-key"], REDACTED);
+        assert_eq!(entry["response"]["headers"]["set-cookie"], "sid=1");
     }
 
     /// The host answers a failed call with a status: an entry the endpoint

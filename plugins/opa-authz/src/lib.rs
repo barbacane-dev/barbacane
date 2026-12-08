@@ -97,7 +97,13 @@ impl OpaAuthz {
         match self.evaluate_policy(&req) {
             Ok(true) => Action::Continue(req),
             Ok(false) => Action::ShortCircuit(self.denied_response()),
-            Err(e) => Action::ShortCircuit(self.error_response(&e)),
+            Err(e) => {
+                let OpaError::ServiceError(cause) = &e;
+                barbacane_plugin_sdk::log::warn(&format!(
+                    "opa-authz: policy evaluation failed: {cause}"
+                ));
+                Action::ShortCircuit(self.error_response(&e))
+            }
         }
     }
 
@@ -207,20 +213,15 @@ impl OpaAuthz {
             .into_response()
     }
 
-    /// 503 Service Unavailable response for OPA errors.
+    /// 503 Service Unavailable response for OPA errors. The cause goes to the
+    /// gateway log, not to the client.
     fn error_response(&self, error: &OpaError) -> Response {
-        let status = error.status_code();
-
-        let detail = match error {
-            OpaError::ServiceError(msg) => msg.clone(),
-        };
-
         ProblemDetails::new(
-            status,
+            error.status_code(),
             "urn:barbacane:error:opa-unavailable",
             "Service Unavailable",
         )
-        .detail(detail)
+        .detail("The authorization service is unavailable")
         .into_response()
     }
 }
@@ -472,7 +473,7 @@ mod tests {
         let body: serde_json::Value = serde_json::from_slice(resp.body.as_ref().unwrap()).unwrap();
         assert_eq!(body["type"], "urn:barbacane:error:opa-unavailable");
         assert_eq!(body["title"], "Service Unavailable");
-        assert_eq!(body["detail"], "connection refused");
+        assert_eq!(body["detail"], "The authorization service is unavailable");
     }
 
     // --- on_response passthrough ---
