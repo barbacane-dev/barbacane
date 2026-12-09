@@ -31,8 +31,6 @@ fn default_connect_timeout_ms() -> u64 {
 /// Longest connect timeout a plugin may choose.
 const MAX_CONNECT_TIMEOUT_MS: u64 = 30_000;
 
-/// The connect timeout a request runs with: the one it asks for, never past
-/// [`MAX_CONNECT_TIMEOUT_MS`].
 /// A WebSocket configuration that refuses a message or a frame over
 /// `max_message_size` bytes; tungstenite's defaults admit 64 MiB and 16 MiB.
 pub fn message_limits(max_message_size: usize) -> WebSocketConfig {
@@ -41,6 +39,8 @@ pub fn message_limits(max_message_size: usize) -> WebSocketConfig {
         .max_frame_size(Some(max_message_size))
 }
 
+/// The connect timeout a request runs with: the one it asks for, never past
+/// [`MAX_CONNECT_TIMEOUT_MS`].
 fn connect_timeout(requested_ms: u64) -> Duration {
     Duration::from_millis(requested_ms.min(MAX_CONNECT_TIMEOUT_MS))
 }
