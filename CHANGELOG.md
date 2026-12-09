@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.7] - 2026-12-09
+
+Three security advisories are fixed: [GHSA-6f8p-g4x9-gcg6](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-6f8p-g4x9-gcg6) (high), [GHSA-pg33-vp2j-ph3q](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-pg33-vp2j-ph3q) (medium) and [GHSA-c66g-67w6-rjh3](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-c66g-67w6-rjh3) (low). The release also settles what 1.0 promises to keep ([#541](https://github.com/barbacane-dev/barbacane/issues/541)): artifact format 9 and later, SDK enums that can gain variants, the list of problem types, and dispatcher entries and TLS options checked at start. `jwt-auth` and `oidc-auth` verify ML-DSA (post-quantum) signatures, and a FIPS build verifies JWTs, signs artifacts and hashes in the FIPS module. Several changes are breaking; each has an **Upgrade note (breaking)** below, and the [migration guide](docs/guide/migrating-to-1.0.md) covers them.
+
 ### Added
 
 - **release**: every release publishes `THIRD-PARTY-LICENSES.txt`, the license texts and copyright notices of the third-party crates in the binaries and the plugins, and each image holds the file for its own contents in `/usr/share/doc/barbacane/`, next to Barbacane's `LICENSE`. CI writes it on every pull request, and fails when a crate's license cannot be determined or `about.toml` does not accept it.
@@ -34,7 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **wasm runtime**: Wasmtime 48.0.11, for RUSTSEC-2026-0633 to RUSTSEC-2026-0643 and RUSTSEC-2026-0646 to RUSTSEC-2026-0648: Cranelift code generation (spill slot and jump offsets that wrap, loop-invariant code motion that lets execution outgrow its fuel), bulk memory operations without Spectre guards, the component model, GC references, and host call hooks.
+- **wasm runtime**: Wasmtime 48.0.11, for RUSTSEC-2026-0633 to RUSTSEC-2026-0643 and RUSTSEC-2026-0646 to RUSTSEC-2026-0648, as in 0.12.6. Three reach the gateway through a plugin crafted for them: two Cranelift miscompilations of very large functions (more than 2^24 spill slots, or jumps near 2 GiB of machine code), which can give the plugin the gateway process's memory, and loop-invariant code motion, which let a plugin compute more than its fuel limit counts; the per-call time limit (100 ms by default) still stopped it. The others do not: six are in the component model, which the gateway does not load; two need host call hooks, which it does not build; one needs a host function that re-enters WebAssembly on another stack, and none does; one is in the host API for GC references, which it does not call; and the missing Spectre guards on `memory.copy` and `memory.fill` concern explicit bounds checks, where the gateway uses Wasmtime's default of guard pages on 64-bit hosts.
 - **dependencies**: serde_json 1.0.157, for RUSTSEC-2026-0649 and RUSTSEC-2026-0650. A JSON document that nests documents behind the key `$serde_json::private::RawValue` escapes the nesting limit and can overflow the parser's stack, aborting the process. The key is special only with serde_json's `raw_value` feature: the data plane is built without it, so no request reaches it; the control plane builds it (for axum and sqlx), and accepts JSON only from clients it has authenticated, with the admin token or a data plane's API key. RUSTSEC-2026-0649 concerns deserializing a `RawValue` from a `Map`, which Barbacane does not do.
 - **data plane**: a request path is routed in one canonical form, and plugins and the upstream receive that form (GHSA-6f8p-g4x9-gcg6). A path spelled with escapes (`/orders/%65xport`) or `;` parameters (`/orders/export;x=1`) reached a parameter sibling of a static route (`/orders/{id}`) and ran its middlewares, while the upstream served the static path; doubled or trailing `/` and escapes reached an operation whose `cel` or `opa-authz` path rule saw another string. Empty segments and a trailing `/` are dropped and escaped letters, digits and `-._~!$&'()*+,=:@` decoded before routing; a `;` in a segment answers 400 unless a matrix-style parameter holds it.
   > **Upgrade note (breaking):** `http-upstream` without `path` and `lambda` send the canonical path (`/users` for `/users/`), and `redirect`, `cel`, `opa-authz` and `cache` see it.
@@ -479,6 +483,16 @@ The breaking changes below are gathered, with what to do and in which order, in 
 - **docs**: the control-plane guide's examples match the API. They showed `deployment_id`, `current_artifact_id` and a `connected` status, which it does not have.
 - **wasm runtime**: `host_http_stream` drops the headers a plugin may not set (`Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `Proxy-Connection`, `Upgrade`, `TE`, `Trailer`), as `host_http_call` does. It forwarded every header a plugin set.
 - **CLI**: the example spec `barbacane init` writes answers `GET /users/{id}` with the requested id, where it answered `"{id}"`, and the `.gitignore` it writes ignores `*.pk8` signing keys.
+
+## [0.12.6] - 2026-12-07
+
+Dependency updates for advisories published since 0.12.5. Three Wasmtime advisories reach the gateway through a plugin crafted for them.
+
+### Security
+
+- **wasm runtime**: Wasmtime 48.0.11, for RUSTSEC-2026-0633 to RUSTSEC-2026-0643 and RUSTSEC-2026-0646 to RUSTSEC-2026-0648. Three reach the gateway through a plugin crafted for them: two Cranelift miscompilations of very large functions (more than 2^24 spill slots, or jumps near 2 GiB of machine code), which can give the plugin the gateway process's memory, and loop-invariant code motion, which let a plugin compute more than its fuel limit counts; the per-call time limit (100 ms by default) still stopped it. The others do not: six are in the component model, which the gateway does not load; two need host call hooks, which it does not build; one needs a host function that re-enters WebAssembly on another stack, and none does; one is in the host API for GC references, which it does not call; and the missing Spectre guards on `memory.copy` and `memory.fill` concern explicit bounds checks, where the gateway uses Wasmtime's default of guard pages on 64-bit hosts.
+- **dependencies**: serde_json 1.0.157, for RUSTSEC-2026-0649 and RUSTSEC-2026-0650. A JSON document that nests documents behind the key `$serde_json::private::RawValue` escapes the nesting limit and can overflow the parser's stack, aborting the process. The key is special only with serde_json's `raw_value` feature: the gateway is built without it, so no request reaches it; the control plane builds it (for axum and sqlx), and accepts JSON only from clients it has authenticated, with the admin token or a data plane's API key. RUSTSEC-2026-0649 concerns deserializing a `RawValue` from a `Map`, which Barbacane does not do.
+- **dependencies**: RUSTSEC-2026-0620 (curve25519-dalek 4.1.3, through async-nats) is ignored: only the AVX-512 backend is affected, which 4.x selects when built with nightly, and every build uses stable. The fix needs ed25519-dalek 3, which async-nats's `nkeys` does not take yet.
 
 ## [0.12.5] - 2026-11-23
 
@@ -1344,13 +1358,15 @@ Headline: AI gateway extensions land — caller-owned model, glob-based dynamic 
 - Comprehensive documentation
 - GitHub Actions CI
 
-[Unreleased]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.6...HEAD
+[Unreleased]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.7...HEAD
+[1.0.0-rc.7]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.6...v1.0.0-rc.7
 [1.0.0-rc.6]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.5...v1.0.0-rc.6
 [1.0.0-rc.5]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.4...v1.0.0-rc.5
 [1.0.0-rc.4]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.3...v1.0.0-rc.4
 [1.0.0-rc.3]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.2...v1.0.0-rc.3
 [1.0.0-rc.2]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.1...v1.0.0-rc.2
 [1.0.0-rc.1]: https://github.com/barbacane-dev/barbacane/compare/v0.12.4...v1.0.0-rc.1
+[0.12.6]: https://github.com/barbacane-dev/barbacane/compare/v0.12.5...v0.12.6
 [0.12.5]: https://github.com/barbacane-dev/barbacane/compare/v0.12.4...v0.12.5
 [0.12.4]: https://github.com/barbacane-dev/barbacane/compare/v0.12.3...v0.12.4
 [0.12.3]: https://github.com/barbacane-dev/Barbacane/compare/v0.12.2...v0.12.3
