@@ -68,7 +68,25 @@ A deprecated item may be removed two minor releases later at the earliest: depre
 
 ## Security fixes
 
-Security fixes are released for the latest 1.x minor release only. An advisory names the affected versions and the release that fixes them. 0.12 receives security fixes until 1.0.0 is released, except for the vulnerabilities of ten advisories, fixed in 1.0 only: [GHSA-jcq4-h44p-58m5](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-jcq4-h44p-58m5), [GHSA-5rhc-w38c-cx9p](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-5rhc-w38c-cx9p), [GHSA-j9hp-jw55-g24h](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-j9hp-jw55-g24h), [GHSA-x65g-3f9f-xm3j](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-x65g-3f9f-xm3j), [GHSA-ccf5-36r8-2f73](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-ccf5-36r8-2f73), [GHSA-x3jq-h7x5-rgc2](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-x3jq-h7x5-rgc2), [GHSA-pwjr-3hq2-qx9c](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-pwjr-3hq2-qx9c) [GHSA-f68q-v5h3-xm5r](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-f68q-v5h3-xm5r), [GHSA-gq38-frcm-29jm](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-gq38-frcm-29jm) and [GHSA-jf28-2pp6-4v74](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-jf28-2pp6-4v74). Every 0.12 release is affected by them; the fix is to upgrade to 1.0.
+Security fixes are released for the latest 1.x minor release only. An advisory names the affected versions and the release that fixes them. 0.12 receives security fixes until 1.0.0 is released, except for the vulnerabilities of these advisories, fixed in 1.0 only. Every 0.12 release is affected by them; the fix is to upgrade to 1.0.
+
+- [GHSA-qjxf-8649-g945](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-qjxf-8649-g945)
+- [GHSA-3gg7-v963-722q](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-3gg7-v963-722q)
+- [GHSA-mh62-mxvg-2jqc](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-mh62-mxvg-2jqc)
+- [GHSA-q2f3-73vf-rjp4](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-q2f3-73vf-rjp4)
+- [GHSA-jcq4-h44p-58m5](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-jcq4-h44p-58m5)
+- [GHSA-5rhc-w38c-cx9p](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-5rhc-w38c-cx9p)
+- [GHSA-j9hp-jw55-g24h](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-j9hp-jw55-g24h)
+- [GHSA-x65g-3f9f-xm3j](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-x65g-3f9f-xm3j)
+- [GHSA-ccf5-36r8-2f73](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-ccf5-36r8-2f73)
+- [GHSA-x3jq-h7x5-rgc2](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-x3jq-h7x5-rgc2)
+- [GHSA-pwjr-3hq2-qx9c](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-pwjr-3hq2-qx9c)
+- [GHSA-f68q-v5h3-xm5r](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-f68q-v5h3-xm5r)
+- [GHSA-gq38-frcm-29jm](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-gq38-frcm-29jm)
+- [GHSA-jf28-2pp6-4v74](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-jf28-2pp6-4v74)
+- [GHSA-6f8p-g4x9-gcg6](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-6f8p-g4x9-gcg6)
+- [GHSA-pg33-vp2j-ph3q](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-pg33-vp2j-ph3q)
+- [GHSA-c66g-67w6-rjh3](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-c66g-67w6-rjh3)
 
 ## Exceptions
 

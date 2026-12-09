@@ -32,7 +32,7 @@ When reporting a vulnerability, please include:
 | ------- | --------- |
 | 1.x, latest minor release | yes |
 | 1.x, earlier minor releases | no: upgrade to the latest minor |
-| 0.12 | until 1.0.0 is released |
+| 0.12 | until 1.0.0 is released, except for the advisories the stability policy lists |
 
 Security fixes are released for the latest 1.x minor release only, as the
 [stability policy](https://github.com/barbacane-dev/barbacane/blob/main/docs/reference/stability.md)

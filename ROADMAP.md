@@ -55,9 +55,17 @@ Released on 2026-12-02.
 
 Released on 2026-12-04.
 
+### 1.0.0-rc.7
+
+- [x] **What 1.0 keeps** ([#541](https://github.com/barbacane-dev/barbacane/issues/541)): artifact format 9 and later, SDK enums that can gain variants, the [problem types](docs/reference/problem-types.md) list, dispatcher entries checked as middleware entries are, TLS options that need a certificate, and `validate --format`.
+- [x] **The pre-rc.7 review's security findings**: three security advisories.
+- [x] **Post-quantum JWT signatures**: `jwt-auth` and `oidc-auth` verify ML-DSA-44, ML-DSA-65 and ML-DSA-87 tokens ([#530](https://github.com/barbacane-dev/barbacane/pull/530)).
+
+Released on 2026-12-09.
+
 ### 1.0.0
 
-- [ ] 1.0.0 once 1.0.0-rc.6 has run without new findings: `latest` moves to 1.0, and the [stability policy](docs/reference/stability.md) applies.
+- [ ] 1.0.0 once 1.0.0-rc.7 has run without new findings: `latest` moves to 1.0, and the [stability policy](docs/reference/stability.md) applies.
 
 ---
 
