@@ -540,7 +540,8 @@ enum Scan {
 /// whitespace, with the indicator. A `:` right after such a `?`, or on the line
 /// after a comment that ends a plain scalar, starts a node too. Inside a plain
 /// or quoted scalar, `?` and `:` are content; outside flow collections, both
-/// parsers read them alike, and a plain scalar holds `,`, `[`, `]`, `{` and `}`.
+/// parsers read them alike, and a plain scalar holds `,`, `[`, `]`, `{` and `}`,
+/// and a `:` directly before one of them.
 fn unspaced_indicators(input: &str) -> Vec<(usize, char)> {
     let chars: Vec<(usize, char)> = input.char_indices().collect();
     let mut found = Vec::new();
@@ -604,7 +605,10 @@ fn unspaced_indicators(input: &str) -> Vec<(usize, char)> {
             Scan::Plain => match c {
                 ',' | '[' | '{' if in_flow => Scan::NodeStart,
                 ']' | '}' if in_flow => Scan::AfterNode,
-                ':' if spaced || next.is_some_and(|n| matches!(n, ',' | '[' | ']' | '{' | '}')) => {
+                ':' if spaced
+                    || (in_flow
+                        && next.is_some_and(|n| matches!(n, ',' | '[' | ']' | '{' | '}'))) =>
+                {
                     Scan::NodeStart
                 }
                 _ => Scan::Plain,
@@ -1013,8 +1017,11 @@ mod tests {
         assert_eq!(found("{ #\n?\",<\"}"), ['?']);
         assert_eq!(found("{?m #\n:e}"), ['?', ':']);
         assert_eq!(found("{l,?e\n#\n:b}"), ['?', ':']);
-        // A block-level plain scalar holds flow indicators and quotes.
+        // A block-level plain scalar holds flow indicators and quotes, and a
+        // `:` before a flow indicator.
         assert_eq!(found("L[': {\"\",! :0}"), [':']);
+        assert_eq!(found("L:}[': {\"\",! :0}"), [':']);
+        assert_eq!(found("L :[[': {\"\",! :0}"), [':']);
         // Inside scalars, after a JSON-like key, and with whitespace after.
         for input in [
             "{\"a\":\"b\"}",
