@@ -44,6 +44,7 @@ paths:
 
   /users:
     get:
+      x-barbacane-allow-encoded-slashes: true
       operationId: listUsers
       summary: List users
       description: Returns a list of users.

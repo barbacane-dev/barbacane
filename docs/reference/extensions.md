@@ -9,6 +9,7 @@ Complete reference for all `x-barbacane-*` OpenAPI extensions.
 | [`x-barbacane-dispatch`](#x-barbacane-dispatch) | Operation | Yes | Route to dispatcher |
 | [`x-barbacane-middlewares`](#x-barbacane-middlewares) | Root / Operation | No | Apply middleware chain |
 | [`x-barbacane-waf`](#x-barbacane-waf) | Root | No | Web application firewall rule set and policy |
+| [`x-barbacane-allow-encoded-slashes`](#x-barbacane-allow-encoded-slashes) | Root / Operation | No | Let a path parameter hold an encoded `/` or `\` |
 
 Any other `x-barbacane-*` key compiles with the `E1015` unknown-extension warning and has no effect.
 
@@ -348,6 +349,28 @@ x-barbacane-waf:
 ```
 
 Every key is checked: an unknown key, or a value of the wrong type or out of range, fails compilation with `E1080`. On a path item or an operation the block has no effect, and compilation fails with `E1017`. See the [WAF guide](../guide/waf.md) for the full reference.
+
+---
+
+## x-barbacane-allow-encoded-slashes
+
+Lets a path parameter hold an encoded slash (`%2F`) or backslash (`%5C`), in either case. Without it, a request whose path parameter holds one answers `400` (`urn:barbacane:error:bad-request`).
+
+The router splits a path on `/` only, so `/orders/export%2Fq4.csv` matches `/orders/{id}` with `id` = `export/q4.csv`. An upstream that decodes `%2F` before it routes (nginx, WSGI servers such as Flask and Django) reads `/orders/export/q4.csv` and can serve another operation's path, past that operation's middlewares. Set this only for an operation whose upstream reads `%2F` as data, such as an npm registry (`/@scope%2Fname`).
+
+```yaml
+paths:
+  /packages/{name}:
+    get:
+      x-barbacane-allow-encoded-slashes: true
+```
+
+### Location
+
+- **Root level**: applies to every operation that does not set it
+- **Operation level**: applies to the operation, over the root's value
+
+The value is `true` or `false`; anything else fails `compile` and `validate` with `E1021`. On a path item it has no effect, and compilation fails with `E1017`. Where it is `true`, `http-upstream` and `ws-upstream` keep the slash encoded in a `path` template's single-segment parameter, and send the path as received without `path`.
 
 ---
 

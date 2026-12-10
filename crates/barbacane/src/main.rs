@@ -1785,10 +1785,41 @@ impl Gateway {
                         &trace_id,
                     )));
                 }
+                // An encoded `/` or `\` keeps a parameter in one segment here,
+                // while an upstream that decodes it before routing (nginx, WSGI)
+                // reads more segments and can serve another operation's path.
+                // Canonical form writes both escapes in upper case.
+                if !operation.allow_encoded_slashes
+                    && params
+                        .iter()
+                        .any(|(_, value)| value.contains("%2F") || value.contains("%5C"))
+                {
+                    self.metrics.record_validation_failure(
+                        &method_str,
+                        &operation.path,
+                        "path_parameter",
+                    );
+                    let response =
+                        self.bad_request_response("a path parameter holds an encoded `/` or `\\`");
+                    self.record_request_metrics(
+                        &method_str,
+                        &operation.path,
+                        &operation.api,
+                        response.status().as_u16(),
+                        0,
+                        0,
+                        start_time,
+                    );
+                    return Ok(box_full(Self::add_standard_headers(
+                        response,
+                        &request_id,
+                        &trace_id,
+                    )));
+                }
                 // Path-parameter values are percent-decoded once, so validation
                 // and the dispatcher see the same value (segments were matched
-                // in canonical form; `%2F` stays a literal slash within its
-                // segment, and `+` stays `+`).
+                // in canonical form; where the operation allows it, `%2F` stays
+                // a literal slash within its segment, and `+` stays `+`).
                 for (_, value) in params.iter_mut() {
                     *value = barbacane_lib::validator::percent_decode_path(value);
                 }
@@ -3966,6 +3997,9 @@ fn run_validate(specs: &[String], output_format: &str) -> ExitCode {
                     }
                     barbacane_compiler::ParseError::InvalidLifecycleDate(_) => {
                         ("E1018".to_string(), e.to_string())
+                    }
+                    barbacane_compiler::ParseError::InvalidEncodedSlashes(_) => {
+                        ("E1021".to_string(), e.to_string())
                     }
                     barbacane_compiler::ParseError::Io(io_err) => {
                         ("E1000".to_string(), format!("I/O error: {}", io_err))

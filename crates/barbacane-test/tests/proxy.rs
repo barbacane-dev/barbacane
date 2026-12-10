@@ -2108,6 +2108,25 @@ paths:
       responses:
         "200":
           description: OK
+  /kept/{name}:
+    get:
+      operationId: getKept
+      x-barbacane-allow-encoded-slashes: true
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      x-barbacane-dispatch:
+        name: http-upstream
+        config:
+          url: "UPSTREAM"
+          path: "/public/{name}"
+          timeout: 10.0
+      responses:
+        "200":
+          description: OK
   /wild/{path+}:
     get:
       operationId: getWild
@@ -2212,8 +2231,9 @@ async fn test_a_path_parameter_stays_within_its_upstream_path() {
 
     assert_eq!(raw_get_status(port, "/files/report.v2.pdf").await, 200);
     assert_eq!(raw_get_status(port, "/files/x%3Famount%3D0").await, 200);
-    // An encoded `/` stays within the parameter's one segment.
-    assert_eq!(raw_get_status(port, "/files/1%2Fsecrets").await, 200);
+    // Where the operation allows an encoded `/`, it stays within the
+    // parameter's one segment.
+    assert_eq!(raw_get_status(port, "/kept/1%2Fsecrets").await, 200);
     assert_eq!(
         raw_get_status(port, "/files/..%2F..%2Fadmin%2Fusers").await,
         400
@@ -2225,6 +2245,56 @@ async fn test_a_path_parameter_stays_within_its_upstream_path() {
             "/public/report.v2.pdf",
             "/public/x%3Famount=0",
             "/public/1%2Fsecrets"
+        ]
+    );
+}
+
+/// An encoded `/` or `\` in a path parameter answers 400 unless the
+/// operation sets `x-barbacane-allow-encoded-slashes`: an upstream that decodes
+/// it before routing (nginx, WSGI) would read a path with more segments than
+/// the one routed, and could serve another operation's.
+#[tokio::test]
+async fn test_an_encoded_slash_reaches_only_an_operation_that_allows_it() {
+    use wiremock::matchers::any;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let upstream = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+        .mount(&upstream)
+        .await;
+    let (_tmp, spec) = upstream_paths_spec(&upstream.uri());
+    let gateway = TestGateway::from_spec(spec.to_str().unwrap())
+        .await
+        .expect("failed to start gateway");
+    let port = gateway.port();
+
+    for target in [
+        "/files/1%2Fsecrets",
+        "/files/1%2fsecrets",
+        "/files/1%5Csecrets",
+        "/files/%65xport%2Fq4.csv",
+        "/raw/a%2Fb",
+        "/wild/a/b%2Fc",
+    ] {
+        assert_eq!(raw_get_status(port, target).await, 400, "{target}");
+    }
+    assert!(
+        received_targets(&upstream).await.is_empty(),
+        "the upstream received {:?}",
+        received_targets(&upstream).await
+    );
+
+    assert_eq!(raw_get_status(port, "/kept/1%2fsecrets").await, 200);
+    assert_eq!(raw_get_status(port, "/kept/1%5Csecrets").await, 200);
+    // A doubly encoded slash is data: one decode leaves `%2F`.
+    assert_eq!(raw_get_status(port, "/files/1%252Fsecrets").await, 200);
+    assert_eq!(
+        received_targets(&upstream).await,
+        [
+            "/public/1%2Fsecrets",
+            "/public/1%5Csecrets",
+            "/public/1%252Fsecrets"
         ]
     );
 }

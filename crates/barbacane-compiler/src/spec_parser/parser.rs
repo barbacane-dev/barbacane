@@ -783,10 +783,14 @@ fn detect_format(
 
 /// The `x-barbacane-*` extensions the compiler reads.
 pub(crate) const KNOWN_EXTENSIONS: &[&str] = &[
+    "x-barbacane-allow-encoded-slashes",
     "x-barbacane-dispatch",
     "x-barbacane-middlewares",
     "x-barbacane-waf",
 ];
+
+/// The extension that lets a path parameter hold an encoded `/` or `\`.
+pub const ALLOW_ENCODED_SLASHES: &str = "x-barbacane-allow-encoded-slashes";
 
 /// The objects a known `x-barbacane-*` extension can be set on, and the
 /// others (`Other`: servers, webhooks, AsyncAPI channels and messages).
@@ -814,6 +818,10 @@ fn check_extension_placement(
                 "set it on each operation, or at the document root for every operation",
             ),
             "x-barbacane-waf" => (place == Place::Root, "set it at the document root"),
+            ALLOW_ENCODED_SLASHES => (
+                matches!(place, Place::Root | Place::Operation),
+                "set it on each operation, or at the document root for every operation",
+            ),
             _ => continue,
         };
         if !allowed {
@@ -821,6 +829,14 @@ fn check_extension_placement(
                 "{key} on {location} has no effect; {remedy}"
             )));
         }
+    }
+    if extensions
+        .get(ALLOW_ENCODED_SLASHES)
+        .is_some_and(|value| !value.is_boolean())
+    {
+        return Err(ParseError::InvalidEncodedSlashes(format!(
+            "{ALLOW_ENCODED_SLASHES} on {location} must be true or false"
+        )));
     }
     Ok(())
 }
@@ -3509,6 +3525,34 @@ paths:
             "openapi: \"3.1.0\"\ninfo: {{ title: T, version: \"1\" }}\nx-barbacane-waf: {{ ruleset: r }}\nx-barbacane-middlewares: []\nx-barbacane-unknown: 1\npaths:\n  /x:\n    x-barbacane-other: 1\n    get:\n{op}\n      x-barbacane-middlewares: []\n"
         );
         assert!(parse_spec(&allowed).is_ok());
+    }
+
+    /// `x-barbacane-allow-encoded-slashes` is a boolean on the document root or
+    /// an operation: elsewhere it fails with E1017, another value with E1021.
+    #[test]
+    fn allow_encoded_slashes_is_a_boolean_on_the_root_or_an_operation() {
+        let op = "      x-barbacane-dispatch: { name: mock }";
+        let spec = |body: String| {
+            format!("openapi: \"3.1.0\"\ninfo: {{ title: T, version: \"1\" }}\n{body}")
+        };
+        let cases = [
+            (spec(format!("paths:\n  /x:\n    x-barbacane-allow-encoded-slashes: true\n    get:\n{op}\n")), "E1017", "x-barbacane-allow-encoded-slashes on path /x"),
+            (spec(format!("paths:\n  /x:\n    get:\n{op}\n      x-barbacane-allow-encoded-slashes: \"yes\"\n")), "E1021", "x-barbacane-allow-encoded-slashes on GET /x must be true or false"),
+            (spec(format!("x-barbacane-allow-encoded-slashes: 1\npaths:\n  /x:\n    get:\n{op}\n")), "E1021", "on the document root must be true or false"),
+        ];
+        for (yaml, code, expected) in cases {
+            let err = parse_spec(&yaml).expect_err(&yaml).to_string();
+            assert!(
+                err.starts_with(code) && err.contains(expected),
+                "{yaml}: {err}"
+            );
+        }
+
+        let allowed = spec(format!(
+            "x-barbacane-allow-encoded-slashes: true\npaths:\n  /x:\n    get:\n{op}\n      x-barbacane-allow-encoded-slashes: false\n"
+        ));
+        let parsed = parse_spec(&allowed).unwrap();
+        assert!(parsed.unknown_extensions.is_empty());
     }
 
     /// Servers, webhooks and AsyncAPI servers, channels and messages take no

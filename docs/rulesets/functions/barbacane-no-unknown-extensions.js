@@ -1,7 +1,12 @@
 // Flags x-barbacane-* keys that are not recognized by Barbacane.
-// Only x-barbacane-dispatch, x-barbacane-middlewares and x-barbacane-waf are valid.
+// Only x-barbacane-allow-encoded-slashes, x-barbacane-dispatch, x-barbacane-middlewares and x-barbacane-waf are valid.
 
-const KNOWN = new Set(["x-barbacane-dispatch", "x-barbacane-middlewares", "x-barbacane-waf"]);
+const KNOWN = new Set([
+  "x-barbacane-allow-encoded-slashes",
+  "x-barbacane-dispatch",
+  "x-barbacane-middlewares",
+  "x-barbacane-waf",
+]);
 
 function getSchema() {
   return {
@@ -24,7 +29,7 @@ function collectUnknown(obj, path, results) {
   for (const [key, value] of Object.entries(obj)) {
     if (key.startsWith("x-barbacane-") && !KNOWN.has(key)) {
       results.push({
-        message: `Unknown Barbacane extension "${key}" at ${path}. Only x-barbacane-dispatch, x-barbacane-middlewares, and x-barbacane-waf are recognized.`,
+        message: `Unknown Barbacane extension "${key}" at ${path}. Only x-barbacane-allow-encoded-slashes, x-barbacane-dispatch, x-barbacane-middlewares, and x-barbacane-waf are recognized.`,
       });
     }
 

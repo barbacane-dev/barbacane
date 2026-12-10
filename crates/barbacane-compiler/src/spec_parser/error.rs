@@ -42,6 +42,10 @@ pub enum ParseError {
     #[error("E1018: {0}")]
     InvalidLifecycleDate(String),
 
+    /// E1021: `x-barbacane-allow-encoded-slashes` is not a boolean.
+    #[error("E1021: {0}")]
+    InvalidEncodedSlashes(String),
+
     /// I/O error reading the spec file.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
