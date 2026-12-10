@@ -424,6 +424,10 @@ async fn test_parameters_are_read_in_their_style() {
         ("/reports/1?fields=title&fields=year", 400),
         ("/reports/1?tag=a&tag=b", 200),
         ("/reports/1?tag=a&tag=toolong", 400),
+        // qs, PHP and Rack read these into `tag` and `fields`.
+        ("/reports/1?tag=a&tag[]=toolong", 400),
+        ("/reports/1?tag=a&tag%5B0%5D=toolong", 400),
+        ("/reports/1?fields=title&fields[x]=body", 400),
         ("/files/a+b", 200),
         ("/files/a%2Bb", 200),
         ("/files/a%20b", 400),
