@@ -162,6 +162,21 @@ impl ParamReader {
         }
     }
 
+    /// Whether `key` is a bracketed spelling (`role[]`, `role[0]`, `role[x]`)
+    /// of a key this reader reads for parameter `name`. qs, PHP and Rack merge
+    /// such a key into that key's value; a `deepObject` parameter reads its
+    /// bracketed keys itself.
+    pub fn is_bracketed_alias(&self, name: &str, key: &str) -> bool {
+        let Some((base, _)) = key.split_once('[') else {
+            return false;
+        };
+        match &self.shape {
+            _ if self.style == Style::DeepObject => false,
+            Shape::Object(fields) if self.explode => fields.contains_key(base),
+            _ => base == name,
+        }
+    }
+
     /// The value of parameter `name` written as `text`: a path segment, a
     /// header, or one query or cookie value.
     pub fn from_text(&self, name: &str, text: &str) -> Result<Value, ReadError> {

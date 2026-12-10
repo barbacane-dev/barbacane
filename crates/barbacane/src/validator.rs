@@ -312,6 +312,52 @@ struct CompiledBodySchema {
     fields: HashMap<String, coercion::Coercion>,
 }
 
+/// Refuse a pair whose key is a bracketed spelling of a declared parameter's
+/// key (`role[]=admin` beside `role`): the raw query or `Cookie` header reaches
+/// the dispatcher as sent, and a parser that merges brackets (qs, PHP, Rack)
+/// would read into the parameter a value this check never saw.
+fn refuse_bracketed_aliases(
+    params: &[CompiledParam],
+    pairs: &[(String, String)],
+    location: &str,
+) -> Vec<ValidationError2> {
+    let mut errors = Vec::new();
+    for (key, _) in pairs {
+        if params.iter().any(|param| &param.name == key) {
+            continue;
+        }
+        if let Some(param) = params
+            .iter()
+            .find(|param| param.reader.is_bracketed_alias(&param.name, key))
+        {
+            errors.push(ValidationError2::InvalidParameter {
+                name: param.name.clone(),
+                location: location.into(),
+                reason: format!(
+                    "`{key}` is not allowed: query parsers such as qs, PHP and Rack read it \
+                     into this parameter"
+                ),
+            });
+        }
+    }
+    errors
+}
+
+/// `errors` followed by those of `result`.
+fn joined(
+    mut errors: Vec<ValidationError2>,
+    result: Result<(), Vec<ValidationError2>>,
+) -> Result<(), Vec<ValidationError2>> {
+    if let Err(more) = result {
+        errors.extend(more);
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
 /// Validate a set of compiled parameters, each read from the request by
 /// `read` (`None` when the request does not give it).
 fn validate_params(
@@ -484,10 +530,14 @@ impl OperationValidator {
             })
             .collect();
 
-        validate_params(
-            &self.query_params,
-            |p| p.reader.from_pairs(&p.name, &pairs),
-            "query",
+        let aliases = refuse_bracketed_aliases(&self.query_params, &pairs, "query");
+        joined(
+            aliases,
+            validate_params(
+                &self.query_params,
+                |p| p.reader.from_pairs(&p.name, &pairs),
+                "query",
+            ),
         )
     }
 
@@ -574,10 +624,14 @@ impl OperationValidator {
             .flat_map(|(_, value)| coercion::cookie_pairs(value))
             .collect();
 
-        validate_params(
-            &self.cookie_params,
-            |p| p.reader.from_pairs(&p.name, &pairs),
-            "cookie",
+        let aliases = refuse_bracketed_aliases(&self.cookie_params, &pairs, "cookie");
+        joined(
+            aliases,
+            validate_params(
+                &self.cookie_params,
+                |p| p.reader.from_pairs(&p.name, &pairs),
+                "cookie",
+            ),
         )
     }
 
@@ -989,6 +1043,95 @@ mod tests {
         assert!(validator
             .validate_query_params(Some("other=1&other=2&role=user"))
             .is_ok());
+    }
+
+    /// qs (Express), PHP and Rack read `role[]`, `role[0]` and `role[x]` into
+    /// `role`, so a bracketed key beside a declared parameter would carry a
+    /// value its schema never checked.
+    #[test]
+    fn a_bracketed_spelling_of_a_declared_query_param_is_rejected() {
+        let schema = serde_json::json!({"type": "string", "enum": ["user"]});
+        let params = vec![make_param("role", "query", false, Some(schema))];
+        let validator = OperationValidator::new(&params, None).unwrap();
+
+        for query in [
+            "role=user&role[]=admin",
+            "role=user&role[0]=admin",
+            "role=user&role[x]=admin",
+            "role[]=admin",
+            "role=user&role%5B%5D=admin",
+        ] {
+            assert!(
+                validator.validate_query_params(Some(query)).is_err(),
+                "{query}"
+            );
+        }
+        assert!(validator
+            .validate_query_params(Some("role=user&other[]=1&roles[]=x"))
+            .is_ok());
+    }
+
+    #[test]
+    fn a_parameter_named_with_brackets_reads_its_own_key() {
+        let schema = serde_json::json!({"type": "array", "items": {"type": "integer"}});
+        let params = vec![make_param("ids[]", "query", false, Some(schema))];
+        let validator = OperationValidator::new(&params, None).unwrap();
+
+        assert!(validator
+            .validate_query_params(Some("ids[]=1&ids[]=2"))
+            .is_ok());
+    }
+
+    #[test]
+    fn a_deep_object_parameter_reads_its_bracketed_keys() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": {"color": {"type": "string", "enum": ["red"]}},
+            "additionalProperties": false
+        });
+        let params = vec![Parameter {
+            style: Some("deepObject".into()),
+            explode: Some(true),
+            ..make_param("filter", "query", false, Some(schema))
+        }];
+        let validator = OperationValidator::new(&params, None).unwrap();
+
+        assert!(validator
+            .validate_query_params(Some("filter[color]=red"))
+            .is_ok());
+        assert!(validator
+            .validate_query_params(Some("filter[color]=blue"))
+            .is_err());
+    }
+
+    /// An exploded form object reads each property as a key of its own, so a
+    /// bracketed spelling of a property is refused as one of the parameter.
+    #[test]
+    fn a_bracketed_spelling_of_an_exploded_object_property_is_rejected() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": {"role": {"type": "string", "enum": ["user"]}}
+        });
+        let params = vec![make_param("who", "query", false, Some(schema))];
+        let validator = OperationValidator::new(&params, None).unwrap();
+
+        assert!(validator.validate_query_params(Some("role=user")).is_ok());
+        assert!(validator
+            .validate_query_params(Some("role=user&role[]=admin"))
+            .is_err());
+    }
+
+    #[test]
+    fn a_bracketed_spelling_of_a_declared_cookie_is_rejected() {
+        let schema = serde_json::json!({"type": "string", "enum": ["user"]});
+        let params = vec![make_param("role", "cookie", false, Some(schema))];
+        let validator = OperationValidator::new(&params, None).unwrap();
+        let cookie = |v: &str| HashMap::from([("cookie".to_string(), v.to_string())]);
+
+        assert!(validator.validate_cookies(&cookie("role=user")).is_ok());
+        assert!(validator
+            .validate_cookies(&cookie("role=user; role[]=admin"))
+            .is_err());
     }
 
     /// A segment whose part before a `;` is `.` or `..` is a dot segment: a

@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **data plane, compiler**: a path parameter that holds an encoded `/` or `\` (`%2F`, `%5C`, in either case) answers 400 unless its operation, or the document root, sets `x-barbacane-allow-encoded-slashes: true` ([GHSA-67wr-365p-2h2h](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-67wr-365p-2h2h)). The router keeps such a slash inside one segment, and `http-upstream` kept it encoded upstream (GHSA-gq38-frcm-29jm), but nginx, WSGI servers and other upstreams that decode `%2F` before routing read `/orders/export%2Fq4.csv`, routed to `/orders/{id}`, as `/orders/export/q4.csv`, another operation's path, past that operation's middlewares. A value of the extension other than `true` or `false` fails `compile` and `validate` with `E1021`.
   > **Upgrade note (breaking):** an API whose identifiers carry encoded slashes (npm scoped packages, `group%2Fproject`) sets `x-barbacane-allow-encoded-slashes: true` on those operations, for an upstream that reads `%2F` as data.
+- **data plane**: a query key or cookie name that is a declared parameter's name followed by `[` answers 400, unless the parameter has `style: deepObject` ([GHSA-6pwm-h92w-f6wp](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-6pwm-h92w-f6wp)). `role=user&role[]=admin` passed the checks on a declared `role`, while qs (Express), PHP and Rack read `admin` into `role`; `role[0]` and `role[x]` did the same, and cookies in PHP.
+  > **Upgrade note (breaking):** a client that sends `ids[]=1` for a parameter declared `ids` is answered 400: declare the parameter as `ids[]`, or send `ids=1&ids=2`.
 
 ## [1.0.0-rc.7] - 2026-12-09
 
