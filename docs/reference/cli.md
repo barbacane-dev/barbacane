@@ -255,9 +255,10 @@ plugins and builds an artifact.
 | E1014 | Extension | Global middleware entry sets `enabled: false` |
 | E1015 | Extension | Unknown `x-barbacane-*` extension, at the document root, on a path item, an operation, a server, a webhook, or an AsyncAPI channel or message (warning) |
 | E1016 | Plugin | A plugin imports a deprecated host function; it still loads until the release named in the [plugin guide](../contributing/plugins.md#deprecated-host-functions) (warning) |
-| E1017 | Extension | A known extension is set where it has no effect: `x-barbacane-dispatch` outside an operation, `x-barbacane-middlewares` outside the document root and the operations, `x-barbacane-waf` outside the document root. Servers, webhooks (which are not served), and AsyncAPI channels and messages take none |
+| E1017 | Extension | A known extension is set where it has no effect: `x-barbacane-dispatch` outside an operation, `x-barbacane-middlewares` and `x-barbacane-allow-encoded-slashes` outside the document root and the operations, `x-barbacane-waf` outside the document root. Servers, webhooks (which are not served), and AsyncAPI channels and messages take none |
 | E1018 | Extension | An operation's `x-sunset` or `x-deprecation` is not an HTTP-date, an RFC 3339 date-time or a date, or its sunset is earlier than its deprecation |
 | E1019 | Extension | `x-barbacane-dispatch` is not an object of `name` (string, required) and `config` |
+| E1021 | Extension | `x-barbacane-allow-encoded-slashes` is not `true` or `false` |
 | E1020 | Extension | Operation missing `x-barbacane-dispatch` |
 | E1023 | Plugin | A plugin's configuration does not satisfy the JSON Schema the plugin publishes for it |
 | E1031 | Extension | Plaintext `http://` or `ws://` URL a dispatcher or middleware calls (`url`, `endpoints[].url`, `endpoint`, `opa_url`, `issuer_url`, `introspection_endpoint`) not allowed (use `--allow-plaintext` to override) |
@@ -329,9 +330,10 @@ no artifact, so it reports only the codes that need neither.
 | E1012 | Extension | Middleware entry sets `enabled: false` and a `config` |
 | E1013 | Extension | Operation middleware entry sets `enabled: false` but matches no global entry |
 | E1014 | Extension | Global middleware entry sets `enabled: false` |
-| E1017 | Extension | A known extension is set where it has no effect: `x-barbacane-dispatch` outside an operation, `x-barbacane-middlewares` outside the document root and the operations, `x-barbacane-waf` outside the document root. Servers, webhooks (which are not served), and AsyncAPI channels and messages take none |
+| E1017 | Extension | A known extension is set where it has no effect: `x-barbacane-dispatch` outside an operation, `x-barbacane-middlewares` and `x-barbacane-allow-encoded-slashes` outside the document root and the operations, `x-barbacane-waf` outside the document root. Servers, webhooks (which are not served), and AsyncAPI channels and messages take none |
 | E1018 | Extension | An operation's `x-sunset` or `x-deprecation` is not an HTTP-date, an RFC 3339 date-time or a date, or its sunset is earlier than its deprecation |
 | E1019 | Extension | `x-barbacane-dispatch` is not an object of `name` (string, required) and `config` |
+| E1021 | Extension | `x-barbacane-allow-encoded-slashes` is not `true` or `false` |
 | E1010 | Extension | Routing conflict: two operations the router files as one route |
 | E1020 | Extension | Operation missing `x-barbacane-dispatch` (a warning here; `compile` refuses it) |
 

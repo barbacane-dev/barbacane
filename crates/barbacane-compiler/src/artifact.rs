@@ -11,7 +11,7 @@ use tar::Builder;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::spec_parser::parser::KNOWN_EXTENSIONS;
+use crate::spec_parser::parser::{ALLOW_ENCODED_SLASHES, KNOWN_EXTENSIONS};
 use crate::spec_parser::{
     parse_spec_file, ApiSpec, DispatchConfig, Message, MiddlewareConfig, Parameter, RequestBody,
     ResponseContent, SpecFormat,
@@ -522,6 +522,11 @@ pub struct CompiledOperation {
     /// parameters it declares and the security schemes its requirement applies.
     #[serde(default)]
     pub allowed_request_headers: Vec<String>,
+    /// Whether a path parameter may hold an encoded `/` or `\` (`%2F`, `%5C`),
+    /// from `x-barbacane-allow-encoded-slashes` on the operation or, failing
+    /// that, the document root. Otherwise the data plane answers 400.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_encoded_slashes: bool,
 }
 
 /// Compile one or more spec files into a .bca artifact.
@@ -1585,6 +1590,12 @@ fn compile_inner(
                 bindings: op.bindings.clone(),
                 responses: op.responses.clone(),
                 allowed_request_headers,
+                allow_encoded_slashes: op
+                    .extensions
+                    .get(ALLOW_ENCODED_SLASHES)
+                    .or_else(|| spec.extensions.get(ALLOW_ENCODED_SLASHES))
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false),
             });
 
             // Follow any definition this spec had renamed on merge.
@@ -6279,6 +6290,67 @@ paths:
         assert_eq!(op.middlewares.len(), 2);
         assert_eq!(op.middlewares[0].name, "rate-limit");
         assert_eq!(op.middlewares[1].name, "cors");
+    }
+
+    /// `x-barbacane-allow-encoded-slashes` on an operation decides for it;
+    /// without one, the document root's applies; without either, an encoded
+    /// slash is refused.
+    #[test]
+    fn compile_reads_allow_encoded_slashes_from_the_operation_or_the_root() {
+        let temp = TempDir::new().unwrap();
+        let spec = |root: &str| {
+            format!(
+                r#"
+openapi: "3.1.0"
+info:
+  title: Test API
+  version: "1.0.0"
+{root}
+paths:
+  /inherits/{{id}}:
+    get:
+      x-barbacane-dispatch:
+        name: mock
+  /allows/{{id}}:
+    get:
+      x-barbacane-allow-encoded-slashes: true
+      x-barbacane-dispatch:
+        name: mock
+  /refuses/{{id}}:
+    get:
+      x-barbacane-allow-encoded-slashes: false
+      x-barbacane-dispatch:
+        name: mock
+"#
+            )
+        };
+        for (root, inherited) in [
+            ("", false),
+            ("x-barbacane-allow-encoded-slashes: true", true),
+        ] {
+            let spec_path = create_test_spec(temp.path(), "test.yaml", &spec(root));
+            let output_path = temp.path().join("artifact.bca");
+            compile(
+                &[spec_path.as_path()],
+                &[],
+                &output_path,
+                &CompileOptions::default(),
+            )
+            .unwrap();
+
+            let routes = load_routes(&output_path).unwrap();
+            let allows = |path: &str| {
+                routes
+                    .operations
+                    .iter()
+                    .find(|op| op.path == path)
+                    .unwrap()
+                    .allow_encoded_slashes
+            };
+            assert_eq!(allows("/inherits/{id}"), inherited, "root: {root:?}");
+            assert!(allows("/allows/{id}"), "root: {root:?}");
+            assert!(!allows("/refuses/{id}"), "root: {root:?}");
+        }
     }
 
     #[test]
