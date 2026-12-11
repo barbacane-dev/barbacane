@@ -511,7 +511,7 @@ x-barbacane-dispatch:
 
 | Property | Type | Required | Default | Description |
 |----------|------|----------|---------|-------------|
-| `url` | string | Yes | - | NATS server URL (e.g. `"nats://localhost:4222"`); `tls://` connects over TLS, verifying the server's certificate, and `nats://` in plaintext. Credentials in the URL are not used |
+| `url` | string | Yes | - | NATS server URL (e.g. `"nats://localhost:4222"`); `tls://` connects over TLS, verifying the server's certificate, `nats://` in plaintext, and `ws://` and `wss://` over WebSocket. With the egress guard on, the gateway connects to the addresses it checked rather than resolving the name again, and verifies a `tls://` or `wss://` server's certificate against the name in the URL without sending it in the handshake (no SNI). Credentials in the URL are not used |
 | `subject` | string | Yes | - | NATS subject to publish to: dot-separated tokens, without wildcards (`*`, `>`), empty tokens or whitespace, since a message is published to one subject. Any other value fails the plugin's `init` |
 | `ack_response` | object | No | - | Custom acknowledgment response |
 | `headers_from_request` | array | No | `[]` | Request headers to forward as message headers, matched in any case and sent under the name written here. Every message also carries `x-request-id`, `traceparent` and `tracestate` |
