@@ -1504,6 +1504,82 @@ async fn test_ws_upstream_upstream_unavailable() {
     assert_eq!(body["type"], "urn:barbacane:error:upstream-unavailable");
 }
 
+/// A request that asks for WebSocket but is not a valid handshake (RFC 6455
+/// §4.2.1) answers 400 before the dispatcher runs: never 500, and never the
+/// 502 of an upstream attempt. A version other than 13 is answered with
+/// `Sec-WebSocket-Version: 13`.
+#[tokio::test]
+async fn test_an_invalid_websocket_handshake_is_refused_before_the_upstream() {
+    let gateway = TestGateway::from_spec(&fixture("ws-upstream.yaml"))
+        .await
+        .expect("failed to start gateway");
+    let valid = [
+        ("upgrade", "websocket"),
+        ("connection", "upgrade"),
+        ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="),
+        ("sec-websocket-version", "13"),
+    ];
+    let send = |method: reqwest::Method, headers: Vec<(&'static str, &'static str)>| {
+        let mut request = gateway.request_builder(method, "/ws/echo");
+        for (name, value) in headers {
+            request = request.header(name, value);
+        }
+        async move { request.send().await.unwrap() }
+    };
+    let changed = |name: &str, value: Option<&'static str>| {
+        let mut headers: Vec<(&'static str, &'static str)> =
+            valid.iter().copied().filter(|(n, _)| *n != name).collect();
+        if let Some(value) = value {
+            headers.push((valid.iter().find(|(n, _)| *n == name).unwrap().0, value));
+        }
+        headers
+    };
+
+    // A method the route does not serve is refused by routing first.
+    assert_eq!(
+        send(reqwest::Method::POST, valid.to_vec()).await.status(),
+        405
+    );
+    for (label, method, headers) in [
+        (
+            "no Connection: upgrade",
+            reqwest::Method::GET,
+            changed("connection", Some("keep-alive")),
+        ),
+        (
+            "no key",
+            reqwest::Method::GET,
+            changed("sec-websocket-key", None),
+        ),
+        (
+            "short key",
+            reqwest::Method::GET,
+            changed("sec-websocket-key", Some("c2hvcnQ=")),
+        ),
+        (
+            "no version",
+            reqwest::Method::GET,
+            changed("sec-websocket-version", None),
+        ),
+    ] {
+        let response = send(method, headers).await;
+        assert_eq!(response.status(), 400, "{label}");
+    }
+    let response = send(
+        reqwest::Method::GET,
+        changed("sec-websocket-version", Some("1337")),
+    )
+    .await;
+    assert_eq!(response.status(), 400);
+    assert_eq!(
+        response
+            .headers()
+            .get("sec-websocket-version")
+            .and_then(|v| v.to_str().ok()),
+        Some("13")
+    );
+}
+
 /// Start a simple WebSocket echo server on a random port.
 /// Returns the `(join_handle, "ws://127.0.0.1:PORT")`.
 fn start_ws_echo_server() -> (tokio::task::JoinHandle<()>, String) {
