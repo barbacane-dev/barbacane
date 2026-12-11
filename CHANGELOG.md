@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - **data plane**: behind `--trusted-proxies`, a forwarding header line holding a byte outside visible ASCII no longer hides the hops to its right ([GHSA-88jc-f29m-97wp](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-88jc-f29m-97wp)). The whole line was read as empty and the request attributed to the proxy, so a client sending `X-Forwarded-For: \xff` to a proxy that appends the client to the same line escaped an `ip-restriction` denial and its own `rate-limit` bucket, and passed an allow rule covering the proxy. Each hop is read on its own; an unreadable one still ends the walk at the trusted hop to its right.
+- **rate-limit**: an entry whose table holds 100,000 partitions makes room for a new one by dropping the partitions used least recently, instead of refusing it ([GHSA-mx34-f547-2vv9](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-mx34-f547-2vv9)). While the table was full of partitions still counting, every request with a new partition value was answered 429 until one expired: one client sending 104,000 values of a `header:` partition key in 43 seconds locked every new client out, and with `client_ip` a client holding an IPv6 /64 could do the same.
 
 ## [1.0.0-rc.8] - 2026-12-11
 
