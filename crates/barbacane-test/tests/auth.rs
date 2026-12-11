@@ -732,6 +732,54 @@ async fn test_oauth2_auth_valid_token() {
     assert_eq!(body["message"], "Access granted");
 }
 
+/// An introspection answer that says active for a token past its `exp`, or
+/// before its `nbf`, is refused: RFC 7662 defines an active token as one within
+/// its lifetime, and the answer contradicts itself.
+#[tokio::test]
+async fn test_oauth2_auth_active_answer_outside_the_token_lifetime_is_refused() {
+    use wiremock::matchers::{body_string_contains, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let mock_server = MockServer::start().await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    for (token, exp, nbf) in [
+        ("current", now + 3600, now - 10),
+        ("expired", now - 3600, now - 7200),
+        ("not-yet", now + 7200, now + 3600),
+    ] {
+        Mock::given(method("POST"))
+            .and(path("/introspect"))
+            .and(body_string_contains(format!("token={token}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "active": true,
+                "sub": "user-123",
+                "scope": "read write",
+                "exp": exp,
+                "nbf": nbf,
+            })))
+            .mount(&mock_server)
+            .await;
+    }
+    let introspection_url = format!("{}/introspect", mock_server.uri());
+    let (_temp_dir, spec_path) = create_oauth2_spec(&introspection_url);
+    let gateway = TestGateway::from_spec(spec_path.to_str().unwrap())
+        .await
+        .expect("failed to start gateway");
+
+    for (token, expected) in [("current", 200), ("expired", 401), ("not-yet", 401)] {
+        let resp = gateway
+            .request_builder(reqwest::Method::GET, "/protected")
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), expected, "{token}");
+    }
+}
+
 /// An introspection endpoint that answers something the plugin cannot read is
 /// a 503 naming the introspection, not a 401 blaming the client.
 #[tokio::test]
