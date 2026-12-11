@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   > **Upgrade note (breaking):** an API whose identifiers carry encoded slashes (npm scoped packages, `group%2Fproject`) sets `x-barbacane-allow-encoded-slashes: true` on those operations, for an upstream that reads `%2F` as data.
 - **data plane**: a query key or cookie name that is a declared parameter's name followed by `[` answers 400, unless the parameter has `style: deepObject` ([GHSA-6pwm-h92w-f6wp](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-6pwm-h92w-f6wp)). `role=user&role[]=admin` passed the checks on a declared `role`, while qs (Express), PHP and Rack read `admin` into `role`; `role[0]` and `role[x]` did the same, and cookies in PHP.
   > **Upgrade note (breaking):** a client that sends `ids[]=1` for a parameter declared `ids` is answered 400: declare the parameter as `ids[]`, or send `ids=1&ids=2`.
+- **data plane**: a request framed by both `Content-Length` and `Transfer-Encoding` closes its connection after the response, as RFC 9112 §6.1 requires: hyper 1.13.1 (from 1.9.0) reads it by `Transfer-Encoding` and no longer keeps the connection open, where a proxy in front that went by `Content-Length` would have the gateway read the rest as a request of its own. async-compression 0.4.54 for GHSA-5972-73qv-jqvh, which the gateway does not reach: only its gzip decoder is built.
 
 ## [1.0.0-rc.7] - 2026-12-09
 
