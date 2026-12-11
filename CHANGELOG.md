@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **data plane**: behind `--trusted-proxies`, a forwarding header line holding a byte outside visible ASCII no longer hides the hops to its right ([GHSA-88jc-f29m-97wp](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-88jc-f29m-97wp)). The whole line was read as empty and the request attributed to the proxy, so a client sending `X-Forwarded-For: \xff` to a proxy that appends the client to the same line escaped an `ip-restriction` denial and its own `rate-limit` bucket, and passed an allow rule covering the proxy. Each hop is read on its own; an unreadable one still ends the walk at the trusted hop to its right.
+
 ## [1.0.0-rc.8] - 2026-12-11
 
 Five security advisories are fixed, all found by an in-house penetration test of a running gateway before 1.0.0: [GHSA-67wr-365p-2h2h](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-67wr-365p-2h2h) (high), [GHSA-6pwm-h92w-f6wp](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-6pwm-h92w-f6wp) (medium), [GHSA-wm5c-mwfg-xqc5](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-wm5c-mwfg-xqc5) (medium), [GHSA-j49x-62w6-4fxc](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-j49x-62w6-4fxc) (medium) and [GHSA-mw68-wmhw-jm37](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-mw68-wmhw-jm37) (low). Three fixes are breaking: an encoded slash in a path parameter, a bracketed spelling of a declared query parameter or cookie, and a missing or malformed `Host` now answer 400. Each has an **Upgrade note (breaking)** below, and the [migration guide](docs/guide/migrating-to-1.0.md) covers them.

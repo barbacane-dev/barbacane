@@ -1472,14 +1472,13 @@ impl Gateway {
             tls,
             via_trusted_proxy: client_addr.is_some_and(|peer| trusted_proxies.trusts(peer.ip())),
         };
-        // A value that is not text is an unreadable hop, which ends the walk.
         let client_ip = client_addr.map(|peer| {
-            trusted_proxies.client_ip(
+            trusted_proxies.client_ip_of_values(
                 peer.ip(),
                 req.headers()
                     .get_all(trusted_proxies.header().name())
                     .iter()
-                    .map(|value| value.to_str().unwrap_or("")),
+                    .map(|value| value.as_bytes()),
             )
         });
         control_plane::REQUESTS_TOTAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

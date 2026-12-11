@@ -95,6 +95,33 @@ impl TrustedProxies {
         self.networks.iter().any(|net| net.contains(&ip))
     }
 
+    /// [`Self::client_ip`] over the configured header's raw values. A hop
+    /// holding a byte outside visible ASCII is unreadable; the hops to its
+    /// right are still read, so a client's unreadable value ahead of the
+    /// address a trusted proxy appends to the same line cannot hide that
+    /// address.
+    pub fn client_ip_of_values<'a>(
+        &self,
+        peer: IpAddr,
+        values: impl Iterator<Item = &'a [u8]>,
+    ) -> IpAddr {
+        let decoded: Vec<String> = values
+            .map(|value| {
+                String::from_utf8_lossy(value)
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_graphic() || c == ' ' || c == '\t' {
+                            c
+                        } else {
+                            '\u{fffd}'
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        self.client_ip(peer, decoded.iter().map(String::as_str))
+    }
+
     /// The client address of a request from `peer` carrying `reported`, the
     /// values of the configured header in the order received.
     ///
@@ -341,6 +368,23 @@ mod tests {
         proxies
             .client_ip(ip(peer), values.iter().copied())
             .to_string()
+    }
+
+    #[test]
+    fn an_unreadable_hop_does_not_hide_the_hops_to_its_right() {
+        let proxies = xff("10.0.0.0/8");
+        let client = |values: &[&[u8]]| {
+            proxies
+                .client_ip_of_values(ip("10.0.0.2"), values.iter().copied())
+                .to_string()
+        };
+        // A trusted proxy appended the client to the client's own value.
+        assert_eq!(client(&[b"\xff, 198.51.100.7"]), "198.51.100.7");
+        assert_eq!(client(&[b"1.2.3.4\xff, 198.51.100.7"]), "198.51.100.7");
+        assert_eq!(client(&[b"\x80, 8.8.8.8, 198.51.100.7"]), "198.51.100.7");
+        assert_eq!(client(&[b"\xc3\xa9, 198.51.100.7"]), "198.51.100.7");
+        // Reached through trusted hops only, an unreadable hop ends the walk.
+        assert_eq!(client(&[b"\xff, 10.0.0.3"]), "10.0.0.3");
     }
 
     #[test]
