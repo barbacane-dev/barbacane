@@ -13,6 +13,18 @@ use super::protocol::ControlPlaneMessage;
 /// attacker can pin during the pre-registration window.
 const MAX_CONCURRENT_WS_SESSIONS: usize = 1024;
 
+/// Ceiling on one project's concurrent sessions, within
+/// [`MAX_CONCURRENT_WS_SESSIONS`], so one project's data-plane key cannot
+/// hold every slot.
+const MAX_SESSIONS_PER_PROJECT: usize = 256;
+
+/// The slots a session holds, released on drop: one of the control plane's,
+/// one of its project's.
+pub struct SessionSlot {
+    _global: OwnedSemaphorePermit,
+    _project: OwnedSemaphorePermit,
+}
+
 /// Why the control plane ends a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionEnd {
@@ -70,6 +82,8 @@ pub struct ConnectionManager {
     project_connections: DashMap<Uuid, Vec<Uuid>>,
     /// Bounds concurrent WebSocket session handlers (pre-auth + registered).
     session_slots: Arc<Semaphore>,
+    /// Bounds each project's share of them.
+    project_slots: DashMap<Uuid, Arc<Semaphore>>,
     /// How long a registered session may receive nothing before it is ended.
     silence_limit: std::time::Duration,
     /// How often a session rechecks its API key and its record.
@@ -92,6 +106,7 @@ impl ConnectionManager {
             connections: DashMap::new(),
             project_connections: DashMap::new(),
             session_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_WS_SESSIONS)),
+            project_slots: DashMap::new(),
             silence_limit: std::time::Duration::from_secs(
                 3 * u64::from(super::protocol::DEFAULT_HEARTBEAT_INTERVAL_SECS),
             ),
@@ -139,12 +154,24 @@ impl ConnectionManager {
         self.recheck_period
     }
 
-    /// Try to reserve a slot for a new (as-yet-unauthenticated) WebSocket
-    /// session. Returns `None` when the concurrent-session cap is reached, so the
-    /// handler can shed load instead of letting sockets pile up. The permit is
-    /// held for the session's lifetime and released on drop.
-    pub fn try_acquire_session(&self) -> Option<OwnedSemaphorePermit> {
-        Arc::clone(&self.session_slots).try_acquire_owned().ok()
+    /// Try to reserve a slot for a new session of `project_id`, whose key the
+    /// upgrade presented. Returns `None` when the project's share or the
+    /// control plane's cap is reached, so the handler can shed load instead of
+    /// letting sockets pile up. The slot is held for the session's lifetime
+    /// and released on drop.
+    pub fn try_acquire_session(&self, project_id: Uuid) -> Option<SessionSlot> {
+        let project = Arc::clone(
+            &self
+                .project_slots
+                .entry(project_id)
+                .or_insert_with(|| Arc::new(Semaphore::new(MAX_SESSIONS_PER_PROJECT))),
+        );
+        let project = project.try_acquire_owned().ok()?;
+        let global = Arc::clone(&self.session_slots).try_acquire_owned().ok()?;
+        Some(SessionSlot {
+            _global: global,
+            _project: project,
+        })
     }
 
     /// Register a new connection, authenticated with the API key `key_id`.
@@ -317,6 +344,35 @@ impl ConnectionManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_project_cannot_hold_every_session_slot() {
+        let manager = ConnectionManager::new();
+        let flooding = Uuid::new_v4();
+        let held: Vec<SessionSlot> = std::iter::from_fn(|| manager.try_acquire_session(flooding))
+            .take(MAX_CONCURRENT_WS_SESSIONS)
+            .collect();
+        assert_eq!(held.len(), MAX_SESSIONS_PER_PROJECT);
+        assert!(manager.try_acquire_session(Uuid::new_v4()).is_some());
+    }
+
+    #[test]
+    fn the_control_planes_cap_still_binds_across_projects() {
+        let manager = ConnectionManager::new();
+        let projects = MAX_CONCURRENT_WS_SESSIONS / MAX_SESSIONS_PER_PROJECT;
+        let held: Vec<SessionSlot> = (0..projects)
+            .flat_map(|_| {
+                let project = Uuid::new_v4();
+                let manager = &manager;
+                std::iter::from_fn(move || manager.try_acquire_session(project))
+                    .take(MAX_SESSIONS_PER_PROJECT)
+            })
+            .collect();
+        assert_eq!(held.len(), MAX_CONCURRENT_WS_SESSIONS);
+        assert!(manager.try_acquire_session(Uuid::new_v4()).is_none());
+        drop(held);
+        assert!(manager.try_acquire_session(Uuid::new_v4()).is_some());
+    }
 
     #[tokio::test]
     async fn closing_a_key_signals_only_its_sessions() {
