@@ -104,6 +104,8 @@ time a phase-4 rule could act on it. Each skip is counted in
 rule set that promises outbound body inspection can be checked against what the
 gateway actually inspects. A WebSocket upgrade has no response phases.
 
+Phase 4 reads a body uncompressed or gzip-compressed, so with the WAF on, the gateway does not pass the client's `Accept-Encoding` to the upstream: the upstream is asked for gzip, which the gateway inflates, and the response reaches the client uncompressed.
+
 ## Audit logging
 
 The WAF writes one structured record per transaction on the `waf.audit` tracing
