@@ -466,10 +466,14 @@ impl HttpClient {
                 Err((_, AttemptFailure::Refused)) => (true, true),
                 Err((_, AttemptFailure::Unreached)) => (false, true),
                 Err((_, AttemptFailure::Unanswered)) => (false, idempotent),
-                Err((_, AttemptFailure::Failed)) => (true, false),
+                Err((_, AttemptFailure::Failed | AttemptFailure::Unsendable)) => (true, false),
             };
-            // A refusal says nothing about the endpoint, so it is not recorded.
-            if !matches!(outcome, Err((_, AttemptFailure::Refused))) {
+            // A refusal or an unsendable request says nothing about the
+            // endpoint, so it is not recorded.
+            if !matches!(
+                outcome,
+                Err((_, AttemptFailure::Refused | AttemptFailure::Unsendable))
+            ) {
                 let breaker = self.balancer.breaker(&id);
                 if healthy {
                     breaker.record_success();
@@ -564,6 +568,10 @@ impl HttpClient {
                 Err((error, AttemptFailure::Unreached))
             }
             Err(e) if e.is_timeout() => Err((HttpClientError::Timeout, AttemptFailure::Unanswered)),
+            Err(e) if e.is_builder() => Err((
+                HttpClientError::RequestFailed(with_causes(&e)),
+                AttemptFailure::Unsendable,
+            )),
             Err(e) => Err((
                 HttpClientError::RequestFailed(with_causes(&e)),
                 AttemptFailure::Unanswered,
@@ -887,6 +895,9 @@ enum AttemptFailure {
     Unanswered,
     /// Answered, but the response could not be used (too large).
     Failed,
+    /// The request cannot be built, such as a header value with a line break.
+    /// Says nothing about the endpoint, and every other one would refuse it too.
+    Unsendable,
 }
 
 /// Set each pool endpoint's circuit-state gauge to its breaker's state now.
@@ -1185,6 +1196,70 @@ mod tests {
             .get_or_create(&barbacane_telemetry::metrics::EndpointLabels { endpoint: id })
             .get();
         assert_eq!(state, 2, "half-open");
+    }
+
+    /// A request that cannot be built (a header value with a line break, as a
+    /// middleware may copy from a decoded parameter) reaches no endpoint,
+    /// counts against none and is not retried.
+    #[tokio::test]
+    async fn an_unsendable_request_counts_against_no_endpoint() {
+        use crate::circuit_breaker::CircuitBreakerConfig;
+        let first = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let second = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let pool: Vec<Endpoint> = [&first, &second]
+            .iter()
+            .map(|listener| Endpoint {
+                url: format!("http://{}", listener.local_addr().expect("addr")),
+                weight: 1,
+            })
+            .collect();
+        let balancer = Arc::new(Balancer::with_breaker_config(CircuitBreakerConfig {
+            failure_threshold: 1,
+            failure_window: Duration::from_secs(60),
+            reset_timeout: Duration::from_secs(60),
+            success_threshold: 1,
+        }));
+        let config = HttpClientConfig {
+            allow_plaintext: true,
+            allow_internal_egress: true,
+            ..Default::default()
+        };
+        let client = HttpClient::with_balancer(config, Arc::clone(&balancer)).expect("client");
+        let metrics = barbacane_telemetry::MetricsRegistry::new();
+
+        for value in ["a\r\nx-injected: 1", "a\nb", "a\0b"] {
+            let request = HttpRequest {
+                method: "GET".into(),
+                url: "/items/a".into(),
+                headers: HashMap::from([("x-from-path".to_string(), value.to_string())]),
+                body: None,
+                timeout: Some(Duration::from_secs(2)),
+            };
+            let (result, _) = client
+                .pool_call(request, &pool, 1, None, Some(&metrics))
+                .await;
+            assert!(result.is_err(), "{value:?}: the request was sent");
+        }
+
+        for endpoint in &pool {
+            let id = endpoint_id(&endpoint.url).expect("an endpoint id");
+            assert_eq!(
+                balancer.breaker(&id).state(),
+                CircuitState::Closed,
+                "{id} counted an unsendable request as its failure"
+            );
+            let retries = metrics
+                .upstream_endpoint_retries_total
+                .get_or_create(&barbacane_telemetry::metrics::EndpointLabels {
+                    endpoint: id.clone(),
+                })
+                .get();
+            assert_eq!(retries, 0, "{id}: an unsendable request was retried");
+        }
     }
 
     #[tokio::test]
