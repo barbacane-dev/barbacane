@@ -87,12 +87,15 @@ async fn handle_socket(
     api_key: crate::db::ApiKey,
     token: String,
 ) {
-    // A session slot, held from registration to the end of the session
-    // (released on drop when this function returns).
-    let _session_permit = match state.connection_manager.try_acquire_session() {
-        Some(permit) => permit,
+    // A session slot of the key's project, held from registration to the end
+    // of the session (released on drop when this function returns).
+    let _session_slot = match state
+        .connection_manager
+        .try_acquire_session(api_key.project_id)
+    {
+        Some(slot) => slot,
         None => {
-            tracing::warn!("WebSocket session cap reached; rejecting connection");
+            tracing::warn!(project_id = %api_key.project_id, "WebSocket session cap reached; rejecting connection");
             return;
         }
     };
