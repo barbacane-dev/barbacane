@@ -177,3 +177,42 @@ async fn a_uri_longer_than_the_limit_answers_400() {
     );
     assert_eq!(get(&http1(), &gateway, &format!("{within}b")).await.0, 400);
 }
+
+/// A request framed by both `Content-Length` and `Transfer-Encoding` is read
+/// by `Transfer-Encoding`, and its connection closes after the response (RFC
+/// 9112 §6.1): a proxy in front that went by `Content-Length` would otherwise
+/// have the gateway read the rest as a request of its own. Either header may
+/// come first.
+#[tokio::test]
+async fn test_a_request_framed_both_ways_closes_its_connection() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let gateway = TestGateway::from_spec(&fixture("minimal.yaml"))
+        .await
+        .expect("failed to start gateway");
+    let follow = "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    for framing in [
+        "Content-Length: 5\r\nTransfer-Encoding: chunked",
+        "Transfer-Encoding: chunked\r\nContent-Length: 5",
+    ] {
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", gateway.port()))
+            .await
+            .expect("connect");
+        let request = format!(
+            "GET /health HTTP/1.1\r\nHost: localhost\r\n{framing}\r\n\r\n0\r\n\r\n{follow}"
+        );
+        stream.write_all(request.as_bytes()).await.expect("write");
+        let mut response = Vec::new();
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            stream.read_to_end(&mut response),
+        )
+        .await;
+        let text = String::from_utf8_lossy(&response);
+        assert_eq!(
+            text.matches("HTTP/1.1 ").count(),
+            1,
+            "{framing:?}: the connection answered more than one request: {text}"
+        );
+    }
+}
