@@ -2182,11 +2182,20 @@ paths:
 /// The status of `GET target`, sent as written: an HTTP client would resolve
 /// the dot segments some of these targets hold before sending them.
 async fn raw_get_status(port: u16, target: &str) -> u16 {
+    raw_status(
+        port,
+        &format!("GET {target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+    )
+    .await
+}
+
+/// The status of `request`, sent byte for byte.
+async fn raw_status(port: u16, request: &str) -> u16 {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let target = request.lines().next().unwrap_or_default().to_string();
     let mut socket = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
         .expect("connect");
-    let request = format!("GET {target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
     socket.write_all(request.as_bytes()).await.expect("send");
     let mut response = Vec::new();
     socket.read_to_end(&mut response).await.expect("read");
@@ -2247,6 +2256,59 @@ async fn test_a_path_parameter_stays_within_its_upstream_path() {
             "/public/1%2Fsecrets"
         ]
     );
+}
+
+/// A request with no Host, two, or one that is not `host[:port]` is refused
+/// before routing (RFC 9112 §3.2): the upstream is told that host as
+/// X-Forwarded-Host. An absolute-form target's authority is the host, whatever
+/// Host says (§3.2.2).
+#[tokio::test]
+async fn test_the_host_is_one_valid_host_and_an_absolute_target_names_it() {
+    use wiremock::matchers::any;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let upstream = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+        .mount(&upstream)
+        .await;
+    let (_tmp, spec) = upstream_paths_spec(&upstream.uri());
+    let gateway = TestGateway::from_spec(spec.to_str().unwrap())
+        .await
+        .expect("failed to start gateway");
+    let port = gateway.port();
+
+    for host_lines in [
+        "",
+        "Host: a.example\r\nHost: b.example\r\n",
+        "Host: gateway@evil.example\r\n",
+        "Host: evil.example/x\r\n",
+        "Host: evil.example gateway\r\n",
+        "Host: ..\r\n",
+    ] {
+        let request = format!("GET /files/a HTTP/1.1\r\n{host_lines}Connection: close\r\n\r\n");
+        assert_eq!(raw_status(port, &request).await, 400, "{host_lines:?}");
+    }
+    assert!(
+        received_targets(&upstream).await.is_empty(),
+        "a refused request reached the upstream"
+    );
+
+    let absolute = "GET http://target.example/files/a HTTP/1.1\r\nHost: header.example\r\nConnection: close\r\n\r\n";
+    assert_eq!(raw_status(port, absolute).await, 200);
+    let told: Vec<String> = upstream
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|r| {
+            r.headers
+                .get("x-forwarded-host")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+        })
+        .collect();
+    assert_eq!(told, ["target.example"]);
 }
 
 /// An encoded `/` or `\` in a path parameter answers 400 unless the

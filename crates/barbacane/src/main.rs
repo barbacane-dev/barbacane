@@ -1586,6 +1586,37 @@ impl Gateway {
         let method = req.method().clone();
         let method_str = method.as_str().to_string();
 
+        // The host the upstream is told comes from `Host` or the target's
+        // authority, so a missing, repeated or malformed one is refused.
+        let hosts: Vec<&[u8]> = req
+            .headers()
+            .get_all(hyper::header::HOST)
+            .iter()
+            .map(|value| value.as_bytes())
+            .collect();
+        if let Some(reason) = barbacane_lib::client_ip::host_refusal(
+            req.version() == hyper::Version::HTTP_11,
+            req.version() == hyper::Version::HTTP_2,
+            req.uri().authority().map(|authority| authority.as_str()),
+            &hosts,
+        ) {
+            let response = self.bad_request_response(reason);
+            self.record_request_metrics(
+                &method_str,
+                UNMATCHED_ROUTE_LABEL,
+                UNMATCHED_ROUTE_LABEL,
+                response.status().as_u16(),
+                0,
+                0,
+                start_time,
+            );
+            return Ok(box_full(Self::add_standard_headers(
+                response,
+                &request_id,
+                &trace_id,
+            )));
+        }
+
         // A `.` or `..` segment, in any spelling, would name another path to
         // a dispatcher or upstream that resolves it than the route matched.
         if barbacane_lib::validator::has_dot_segment(&path) {

@@ -139,8 +139,9 @@ pub struct Arrival {
 /// Behind a trusted proxy, the values it sent are kept: the left-most of a
 /// comma-separated list, and a scheme only when it is `http` or `https`.
 /// Otherwise, and where the proxy sent none, the scheme is the listener's and
-/// the host is the request's `Host`, or its `authority` on HTTP/2. Without a
-/// host, `x-forwarded-host` is removed.
+/// the host is the request target's `authority` (an absolute-form target, or
+/// `:authority` on HTTP/2), which RFC 9112 §3.2.2 puts before `Host`, else the
+/// `Host` header. Without a host, `x-forwarded-host` is removed.
 pub fn resolve_forwarded(
     headers: &mut HashMap<String, String>,
     arrival: Arrival,
@@ -160,14 +161,87 @@ pub fn resolve_forwarded(
         .filter(|scheme| scheme == "http" || scheme == "https")
         .unwrap_or_else(|| if arrival.tls { "https" } else { "http" }.to_string());
     let host = reported("x-forwarded-host")
-        .or_else(|| headers.get("host").cloned())
-        .or_else(|| authority.map(str::to_string));
+        .or_else(|| authority.map(str::to_string))
+        .or_else(|| headers.get("host").cloned());
 
     headers.insert("x-forwarded-proto".to_string(), scheme);
     match host {
         Some(host) => headers.insert("x-forwarded-host".to_string(), host),
         None => headers.remove("x-forwarded-host"),
     };
+}
+
+/// Why the host a request names is refused, if it is (RFC 9112 §3.2, RFC 9113
+/// §8.3.1): an HTTP/1.1 request without `Host`, any request with more than
+/// one, a `Host` or target `authority` that is not `host[:port]`, and on
+/// HTTP/2 a `host` header that names another host than `:authority`.
+/// `requires_host` is true for HTTP/1.1, `http2` for HTTP/2.
+pub fn host_refusal(
+    requires_host: bool,
+    http2: bool,
+    authority: Option<&str>,
+    hosts: &[&[u8]],
+) -> Option<&'static str> {
+    if hosts.len() > 1 {
+        return Some("the request has more than one Host header");
+    }
+    let host = match hosts.first() {
+        Some(value) => match std::str::from_utf8(value) {
+            Ok(host) if is_host_and_port(host) => Some(host),
+            _ => return Some("the Host header is not a host and port"),
+        },
+        None => None,
+    };
+    if let Some(authority) = authority {
+        if !is_host_and_port(authority) {
+            return Some("the request target's authority is not a host and port");
+        }
+        if http2 && host.is_some_and(|host| !host.eq_ignore_ascii_case(authority)) {
+            return Some("the host header names another host than :authority");
+        }
+    } else if requires_host && host.is_none() {
+        return Some("the request has no Host header");
+    }
+    None
+}
+
+/// Whether `value` is `host[:port]` (RFC 3986 §3.2.2): a bracketed IP literal,
+/// or a name of letters, digits, `-`, `.`, `_` and `~` that is not only dots,
+/// then an optional port of up to five digits. Userinfo, a path, spaces and
+/// other characters are refused.
+fn is_host_and_port(value: &str) -> bool {
+    let (host_ok, rest) = match value.strip_prefix('[') {
+        Some(inner) => match inner.split_once(']') {
+            Some((literal, rest)) => (
+                !literal.is_empty()
+                    && literal
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.'),
+                rest,
+            ),
+            None => return false,
+        },
+        None => {
+            let (host, rest) = value.rfind(':').map_or((value, ""), |i| value.split_at(i));
+            (
+                !host.is_empty()
+                    && !host.bytes().all(|b| b == b'.')
+                    && host.bytes().all(|b| {
+                        b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~')
+                    }),
+                rest,
+            )
+        }
+    };
+    let port_ok = match rest.strip_prefix(':') {
+        None => rest.is_empty(),
+        Some(port) => {
+            port.len() <= 5
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && (port.is_empty() || port.parse::<u32>().is_ok_and(|p| p <= 65535))
+        }
+    };
+    host_ok && port_ok
 }
 
 /// Comma-separated addresses or CIDR ranges, reporting the client in
@@ -480,6 +554,90 @@ mod tests {
             ..DIRECT
         };
         assert_eq!(forwarded(&sent, tls, None), some("https", "api.example"));
+    }
+
+    /// RFC 9112 §3.2.2: an absolute-form target's authority, like HTTP/2's
+    /// `:authority`, is the host, whatever `Host` says.
+    #[test]
+    fn the_target_authority_is_the_host_before_the_host_header() {
+        assert_eq!(
+            forwarded(
+                &[("host", "header.example")],
+                DIRECT,
+                Some("target.example")
+            ),
+            some("http", "target.example")
+        );
+    }
+
+    #[test]
+    fn a_host_is_refused_unless_it_is_one_valid_host_and_port() {
+        let refused = |requires_host, http2, authority, hosts: &[&str]| {
+            let hosts: Vec<&[u8]> = hosts.iter().map(|h| h.as_bytes()).collect();
+            host_refusal(requires_host, http2, authority, &hosts)
+        };
+        for host in [
+            "api.example",
+            "api.example:8443",
+            "localhost",
+            "127.0.0.1:80",
+            "[::1]:8080",
+            "[2001:db8::1]",
+            "api.example:",
+            "xn--bcher-kva.example",
+        ] {
+            assert_eq!(refused(true, false, None, &[host]), None, "{host}");
+        }
+        for host in [
+            "gateway@evil.example",
+            "evil.example/x",
+            "evil.example gateway",
+            "..",
+            ".",
+            "",
+            "evil.example:99999",
+            "evil.example:80:80",
+            "[::1",
+            "[]",
+            "a\\b",
+        ] {
+            assert!(refused(true, false, None, &[host]).is_some(), "{host:?}");
+        }
+        assert!(
+            refused(true, false, None, &[]).is_some(),
+            "no Host on HTTP/1.1"
+        );
+        assert_eq!(
+            refused(false, false, None, &[]),
+            None,
+            "HTTP/1.0 needs no Host"
+        );
+        assert!(
+            refused(true, false, None, &["a.example", "a.example"]).is_some(),
+            "two Host headers"
+        );
+        assert!(
+            refused(false, true, Some("user@public.example"), &[]).is_some(),
+            "userinfo in :authority"
+        );
+        assert!(
+            refused(false, true, Some(".."), &[]).is_some(),
+            ":authority of dots"
+        );
+        assert!(
+            refused(false, true, Some("gateway"), &["evil.example"]).is_some(),
+            "host differs from :authority on HTTP/2"
+        );
+        assert_eq!(
+            refused(false, true, Some("Gateway"), &["gateway"]),
+            None,
+            "the same host in another case"
+        );
+        assert_eq!(
+            refused(true, false, Some("target.example"), &["header.example"]),
+            None,
+            "an HTTP/1.1 absolute-form target wins over Host, which is ignored"
+        );
     }
 
     #[test]
