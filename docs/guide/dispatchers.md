@@ -191,7 +191,7 @@ x-barbacane-dispatch:
 ```
 
 - **Selection**: smooth weighted round-robin. With equal weights it is plain round-robin; an endpoint with weight 2 gets two turns in four here, interleaved with the others. Operations listing the same endpoints and weights share one rotation.
-- **Health**: each endpoint has a circuit breaker, keyed by `scheme://host:port`. A transport failure (connect error or timeout, TLS handshake) or a `502`, `503` or `504` counts as a failure; any other response, `500` included, as a success. Five failures within 60 seconds open the breaker, and the endpoint is skipped; after 30 seconds it takes requests again, the first success closes it and a failure reopens it. When every endpoint is open, requests go to them anyway, so that a burst of false positives does not become an outage.
+- **Health**: each endpoint has a circuit breaker, keyed by `scheme://host:port`. A transport failure (connect error or timeout, TLS handshake) or a `502`, `503` or `504` counts as a failure; any other response, `500` included, as a success. A request the gateway cannot build counts against no endpoint and goes to no other. Five failures within 60 seconds open the breaker, and the endpoint is skipped; after 30 seconds it takes requests again, the first success closes it and a failure reopens it. When every endpoint is open, requests go to them anyway, so that a burst of false positives does not become an outage.
 - **Retries**: a request that never reached its endpoint is sent to the next one whatever its method. One that was sent and answered `502`, `503` or `504`, or not answered in time, is sent to another endpoint only if its method is idempotent (`GET`, `HEAD`, `OPTIONS`, `TRACE`, `PUT`, `DELETE`). `retries` bounds the extra attempts, at most the number of other endpoints, and every attempt shares `timeout`.
 - **What applies to `url` applies to every endpoint**: `E1031` for a plaintext URL, the egress guard, and `tls`, which every endpoint of the list uses.
 - `url` and `endpoints` are exclusive, and `retries` needs `endpoints`; the config schema refuses anything else (`E1023`).
@@ -278,6 +278,7 @@ The dispatcher returns RFC 9457 error responses:
 
 | Status | Condition |
 |--------|-----------|
+| 400 Bad Request | A path parameter with a `.` or `..` segment, or a header no HTTP message can carry: a name that is not a token, or a value with a control character other than tab, such as a line break a middleware copied from a decoded parameter. Neither is sent |
 | 502 Bad Gateway | Connection failed or upstream returned invalid response |
 | 503 Service Unavailable | Circuit breaker is open |
 | 504 Gateway Timeout | Request exceeded configured timeout |

@@ -54,6 +54,12 @@ impl HttpUpstreamDispatcher {
     /// Proxy the request to the upstream and return the response.
     pub fn dispatch(&mut self, req: Request) -> Response {
         let headers = forwarding::upstream_headers(&req);
+        // A header no HTTP message can carry, such as a line break a middleware
+        // copied from a decoded parameter, is the request's fault, not the
+        // upstream's: it is never sent.
+        if let Some(name) = unsendable_header(&headers) {
+            return self.error_response(400, "Bad Request", "invalid header", name);
+        }
         let Request {
             method,
             path,
@@ -209,6 +215,23 @@ fn join_url(base: &str, path_and_query: &str) -> String {
         base.trim_end_matches('/'),
         path_and_query.trim_start_matches('/')
     )
+}
+
+/// The name of the first header whose name is not a token or whose value
+/// holds a control character other than HTAB (RFC 9110 §5.1, §5.5).
+fn unsendable_header(headers: &BTreeMap<String, String>) -> Option<&str> {
+    headers
+        .iter()
+        .find(|(name, value)| {
+            name.is_empty()
+                || !name.bytes().all(is_tchar)
+                || value.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)
+        })
+        .map(|(name, _)| name.as_str())
+}
+
+fn is_tchar(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
 }
 
 #[cfg(test)]
@@ -572,6 +595,32 @@ mod tests {
             serde_json::from_str(r#"{"timeout": 60.0}"#).unwrap();
         let response = dispatcher.dispatch(Request::new("GET", "/x").with_client_ip("127.0.0.1"));
         assert_eq!(response.status, 500);
+    }
+
+    /// A header value with a line break or another control character is
+    /// answered 400 and never handed to the host.
+    #[test]
+    fn a_header_no_message_can_carry_is_answered_400() {
+        let mut dispatcher: HttpUpstreamDispatcher =
+            serde_json::from_str(r#"{"url": "http://example.com"}"#).unwrap();
+        for value in ["a\r\nx-injected: 1", "a\nb", "a\rb", "a\0b", "a\x7fb"] {
+            let headers = BTreeMap::from([("x-from-path".to_string(), value.to_string())]);
+            let req = make_request("GET", "/test", headers, None, None, BTreeMap::new());
+            let response = dispatcher.dispatch(req);
+            assert_eq!(response.status, 400, "{value:?}");
+        }
+        let headers = BTreeMap::from([("bad name".to_string(), "v".to_string())]);
+        let req = make_request("GET", "/test", headers, None, None, BTreeMap::new());
+        assert_eq!(dispatcher.dispatch(req).status, 400, "a name with a space");
+        for value in ["a\tb", "caf\u{e9}", "a b"] {
+            let headers = BTreeMap::from([("x-from-path".to_string(), value.to_string())]);
+            let req = make_request("GET", "/test", headers, None, None, BTreeMap::new());
+            assert_eq!(
+                dispatcher.dispatch(req).status,
+                502,
+                "{value:?} is a valid value"
+            );
+        }
     }
 
     #[test]

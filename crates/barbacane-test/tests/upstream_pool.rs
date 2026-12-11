@@ -343,3 +343,70 @@ async fn a_timeout_past_sixty_seconds_does_not_compile() {
     };
     assert!(error.contains("E1023") && error.contains("61"), "{error}");
 }
+
+/// A header a middleware builds from the request with a line break or a NUL in
+/// it is answered 400 by `http-upstream`: it reaches no endpoint, opens no
+/// breaker and is not retried.
+#[tokio::test]
+async fn a_request_with_an_unsendable_header_counts_against_no_endpoint() {
+    let a = Upstream::ok("a");
+    let b = Upstream::ok("b");
+    let dir = tempfile::TempDir::new().unwrap();
+    let plugins = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    std::fs::write(
+        dir.path().join("barbacane.yaml"),
+        format!(
+            "plugins:\n  http-upstream:\n    path: {}\n  request-transformer:\n    path: {}\n",
+            plugins.join("http-upstream/http-upstream.wasm").display(),
+            plugins
+                .join("request-transformer/request-transformer.wasm")
+                .display()
+        ),
+    )
+    .expect("manifest");
+    let spec = dir.path().join("api.yaml");
+    std::fs::write(
+        &spec,
+        format!(
+            "openapi: \"3.1.0\"\ninfo: {{ title: Pool, version: \"1.0.0\" }}\npaths:\n  /pool:\n    get:\n      operationId: poolGet\n      parameters:\n        - {{ name: q, in: query, schema: {{ type: string }} }}\n      x-barbacane-middlewares:\n        - name: request-transformer\n          config:\n            headers:\n              add:\n                X-From-Query: \"$query.q\"\n      x-barbacane-dispatch:\n        name: http-upstream\n        config:\n          endpoints:\n{}\n          retries: 1\n      responses:\n        \"200\": {{ description: ok }}\n",
+            endpoints(&[(&a.url, 1), (&b.url, 1)])
+                .lines()
+                .map(|l| format!("          {l}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ),
+    )
+    .expect("spec");
+    let gw = TestGateway::from_spec_with_env(
+        spec.to_str().unwrap(),
+        &[("BARBACANE_ALLOW_INTERNAL_EGRESS", "1")],
+    )
+    .await
+    .expect("gateway starts");
+
+    for _ in 0..6 {
+        for value in ["a%0d%0ax-injected:%201", "a%0ab", "a%00b"] {
+            let response = gw.get(&format!("/pool?q={value}")).await.unwrap();
+            assert_eq!(response.status(), 400, "{value}");
+        }
+    }
+    assert_eq!(
+        a.hits() + b.hits(),
+        0,
+        "an unsendable request reached an endpoint"
+    );
+    assert!(
+        gw.log().find_line("circuit breaker opened").is_none(),
+        "{}",
+        gw.log().text()
+    );
+
+    for _ in 0..4 {
+        assert_eq!(gw.get("/pool?q=fine").await.unwrap().status(), 200);
+    }
+    assert_eq!(
+        (a.hits(), b.hits()),
+        (2, 2),
+        "both endpoints stay in rotation"
+    );
+}
