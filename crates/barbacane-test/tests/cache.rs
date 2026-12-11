@@ -255,3 +255,41 @@ async fn a_response_cached_for_one_host_is_not_served_for_another() {
         "a host differs from another only in case"
     );
 }
+
+/// A body is not part of the key: the response to a GET with one is not stored
+/// for requests without it, and a stored response does not answer one.
+#[tokio::test]
+async fn a_get_with_a_body_neither_fills_nor_reads_the_cache() {
+    let gateway = TestGateway::from_spec(&fixture("cache.yaml"))
+        .await
+        .expect("failed to start gateway");
+    let get = |body: Option<&'static str>| {
+        let mut request = gateway.request_builder(reqwest::Method::GET, "/cached");
+        if let Some(body) = body {
+            request = request.header("content-type", "text/plain").body(body);
+        }
+        async move {
+            let response = request.send().await.expect("request");
+            assert_eq!(response.status(), 200);
+            response
+                .headers()
+                .get("x-cache")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_string()
+        }
+    };
+
+    assert_ne!(get(Some("poison=1")).await, "HIT");
+    assert_eq!(
+        get(None).await,
+        "MISS",
+        "served the response to a GET with a body"
+    );
+    assert_eq!(get(None).await, "HIT");
+    assert_ne!(
+        get(Some("x=1")).await,
+        "HIT",
+        "a stored response answered a GET with a body"
+    );
+}

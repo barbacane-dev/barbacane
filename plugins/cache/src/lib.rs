@@ -95,6 +95,13 @@ impl Cache {
             return Action::Continue(req);
         }
 
+        // The body is not part of the key: a response to a request with one is
+        // neither stored for requests without it nor served in its place.
+        if req.body.as_deref().is_some_and(|body| !body.is_empty()) {
+            self.is_cacheable = false;
+            return Action::Continue(req);
+        }
+
         // Build cache key: method + path + vary header values
         let cache_key = self.build_cache_key(&req);
 
@@ -1052,6 +1059,34 @@ mod tests {
     /// Runs one request through the cache and reports whether it was a hit.
     fn is_hit(cache: &mut Cache, req: Request) -> bool {
         matches!(cache.on_request(req), Action::ShortCircuit(_))
+    }
+
+    #[test]
+    fn a_request_with_a_body_neither_fills_nor_reads_the_cache() {
+        setup();
+        let mut cache = cache_varying_on(&[]);
+        let with_body = |body: &[u8]| {
+            let mut req = request_with(&[("content-type", "text/plain")]);
+            req.body = Some(body.to_vec());
+            req
+        };
+
+        assert!(!is_hit(&mut cache, with_body(b"poison=1")));
+        cache.on_response(Response::new(200).with_body(b"built from poison=1".to_vec()));
+        assert!(
+            !is_hit(&mut cache, request_with(&[])),
+            "the response to a GET with a body was stored"
+        );
+        cache.on_response(Response::new(200).with_body(b"page".to_vec()));
+        assert!(is_hit(&mut cache, request_with(&[])));
+
+        assert!(
+            !is_hit(&mut cache, with_body(b"x=1")),
+            "a stored response answered a GET with a body"
+        );
+        let mut empty = request_with(&[]);
+        empty.body = Some(Vec::new());
+        assert!(is_hit(&mut cache, empty), "an empty body is no body");
     }
 
     #[test]
