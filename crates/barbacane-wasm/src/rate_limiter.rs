@@ -80,11 +80,9 @@ impl SlidingWindow {
             .is_some_and(|&t| now.duration_since(t) < self.window)
     }
 
-    /// When the window's last request stops counting.
-    fn expires_at(&self) -> Option<Instant> {
-        self.timestamps
-            .last()
-            .and_then(|t| t.checked_add(self.window))
+    /// When the window last counted a request.
+    fn last_request(&self) -> Option<Instant> {
+        self.timestamps.last().copied()
     }
 
     /// Check if a request is allowed and record it if so.
@@ -147,12 +145,36 @@ struct Table {
     /// One log per (key, window length), so calls with the same key and
     /// different windows never count against, or prune, each other.
     windows: HashMap<(String, u64), SlidingWindow>,
-    /// While the table is full of live windows, the earliest time one of them
-    /// can expire; a new partition is refused before then without a scan.
-    full_until: Option<Instant>,
     /// Scans of a full table.
     #[cfg(test)]
     scans: usize,
+}
+
+impl Table {
+    /// Make room in a full table: drop the windows whose requests expired,
+    /// then, if it is still full, the least recently used tenth, so a client
+    /// varying its partition key cannot keep new partitions out. A scan frees
+    /// room for many partitions, so a full table is scanned rarely.
+    fn make_room(&mut self, max_partitions: usize, now: Instant) {
+        #[cfg(test)]
+        {
+            self.scans += 1;
+        }
+        self.windows.retain(|_, w| w.is_live(now));
+        if self.windows.len() < max_partitions {
+            return;
+        }
+        let evict = (max_partitions / 10).max(1);
+        let mut by_use: Vec<(Option<Instant>, (String, u64))> = self
+            .windows
+            .iter()
+            .map(|(key, window)| (window.last_request(), key.clone()))
+            .collect();
+        by_use.select_nth_unstable_by_key(evict - 1, |(last, _)| *last);
+        for (_, key) in by_use.into_iter().take(evict) {
+            self.windows.remove(&key);
+        }
+    }
 }
 
 /// Thread-safe rate limiter using sliding window algorithm.
@@ -214,44 +236,10 @@ impl RateLimiter {
         let table = tables.entry(scope.to_string()).or_default();
 
         // Bound the scope's table: an attacker-controlled partition key (e.g. a
-        // spoofable header) could otherwise create unbounded windows. When the
-        // table is full, windows whose requests expired are dropped; if it is
-        // still full of live ones, the new partition is refused, and refused
-        // without another scan until one of them can expire.
+        // spoofable header) could otherwise create unbounded windows.
         let window_key = (stored_key(key), window_secs);
         if table.windows.len() >= self.max_partitions && !table.windows.contains_key(&window_key) {
-            let now = Instant::now();
-            let still_full = table.full_until.is_some_and(|until| now < until) || {
-                #[cfg(test)]
-                {
-                    table.scans += 1;
-                }
-                table.windows.retain(|_, w| w.is_live(now));
-                table.full_until = (table.windows.len() >= self.max_partitions)
-                    .then(|| {
-                        table
-                            .windows
-                            .values()
-                            .filter_map(SlidingWindow::expires_at)
-                            .min()
-                    })
-                    .flatten();
-                table.full_until.is_some()
-            };
-            if still_full {
-                let reset = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0)
-                    .saturating_add(window_secs);
-                return RateLimitResult {
-                    allowed: false,
-                    remaining: 0,
-                    reset,
-                    limit: quota,
-                    retry_after: Some(window_secs.max(1)),
-                };
-            }
+            table.make_room(self.max_partitions, Instant::now());
         }
 
         table
@@ -278,7 +266,6 @@ impl RateLimiter {
                 if let Some(mut tables) = self.tables.try_write() {
                     for table in tables.values_mut() {
                         table.windows.retain(|_, window| window.is_live(now));
-                        table.full_until = None;
                     }
                     tables.retain(|_, table| !table.windows.is_empty());
                 }
@@ -314,39 +301,75 @@ mod tests {
     }
 
     #[test]
+    fn a_client_varying_its_key_does_not_lock_a_new_one_out() {
+        let limiter = with_max_partitions(1_000);
+        for i in 0..5_000 {
+            limiter.check("s", &format!("attacker-{i}"), 10, 3600);
+        }
+        assert!(limiter.check("s", "victim", 10, 3600).allowed);
+        assert!(limiter.tables.read()["s"].windows.len() <= 1_000);
+    }
+
+    #[test]
     fn a_full_table_does_not_reach_another_scope() {
         let limiter = with_max_partitions(3);
-        for key in ["a", "b", "c"] {
+        for key in ["a", "b", "c", "d"] {
             assert!(limiter.check("flooded", key, 10, 3600).allowed);
         }
-        assert!(!limiter.check("flooded", "d", 10, 3600).allowed);
-        assert!(
-            limiter.check("flooded", "a", 10, 3600).allowed,
-            "a known partition"
-        );
-        assert!(limiter.check("other", "d", 10, 3600).allowed);
+        assert_eq!(limiter.tables.read()["flooded"].windows.len(), 3);
+        assert!(limiter.check("other", "a", 10, 3600).allowed);
+        assert_eq!(limiter.tables.read()["other"].windows.len(), 1);
     }
 
     #[test]
-    fn a_full_table_is_scanned_once_until_a_window_can_expire() {
-        let limiter = with_max_partitions(2);
-        assert!(limiter.check("s", "a", 10, 3600).allowed);
-        assert!(limiter.check("s", "b", 10, 3600).allowed);
-        for i in 0..100 {
-            assert!(!limiter.check("s", &format!("new-{i}"), 10, 3600).allowed);
+    fn a_full_table_drops_its_least_recently_used_partition() {
+        let limiter = with_max_partitions(3);
+        for key in ["a", "b", "c"] {
+            assert!(limiter.check("s", key, 2, 3600).allowed);
         }
-        assert_eq!(limiter.tables.read()["s"].scans, 1);
+        assert!(limiter.check("s", "a", 2, 3600).allowed);
+        assert!(
+            !limiter.check("s", "a", 2, 3600).allowed,
+            "a is at its quota"
+        );
+        assert!(limiter.check("s", "d", 2, 3600).allowed);
+        let kept: Vec<String> = limiter.tables.read()["s"]
+            .windows
+            .keys()
+            .map(|(k, _)| k.clone())
+            .collect();
+        assert!(
+            !kept.iter().any(|k| k == "b"),
+            "the least recently used goes: {kept:?}"
+        );
+        assert!(
+            !limiter.check("s", "a", 2, 3600).allowed,
+            "a keeps its count"
+        );
     }
 
     #[test]
-    fn a_full_table_takes_new_partitions_once_its_windows_expire() {
+    fn a_full_table_is_scanned_once_per_tenth_of_it() {
+        let limiter = with_max_partitions(100);
+        for i in 0..100 {
+            assert!(limiter.check("s", &format!("old-{i}"), 10, 3600).allowed);
+        }
+        for i in 0..50 {
+            assert!(limiter.check("s", &format!("new-{i}"), 10, 3600).allowed);
+        }
+        assert_eq!(limiter.tables.read()["s"].scans, 5);
+    }
+
+    #[test]
+    fn a_full_table_drops_expired_windows_first() {
         let limiter = with_max_partitions(2);
         assert!(limiter.check("s", "a", 10, 1).allowed);
-        assert!(limiter.check("s", "b", 10, 1).allowed);
-        assert!(!limiter.check("s", "c", 10, 1).allowed);
-        assert!(!limiter.check("s", "c", 10, 1).allowed, "still full");
+        assert!(limiter.check("s", "b", 10, 3600).allowed);
         std::thread::sleep(Duration::from_millis(1100));
-        assert!(limiter.check("s", "c", 10, 1).allowed);
+        assert!(limiter.check("s", "c", 10, 3600).allowed);
+        let table = &limiter.tables.read()["s"];
+        let kept: Vec<&str> = table.windows.keys().map(|(k, _)| k.as_str()).collect();
+        assert!(kept.contains(&"b") && kept.contains(&"c"), "{kept:?}");
     }
 
     #[test]
