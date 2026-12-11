@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **control plane**: one project holds at most 256 of the 1,024 data-plane sessions the control plane serves at once ([GHSA-hqvj-8px9-w43g](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-hqvj-8px9-w43g)). The cap was for all projects together, so one project's data-plane key, the credential every edge host holds, opened all 1,024 and no data plane of any other project could register or receive a deployment.
 - **data plane**: an `env://` reference may not name the data plane's own settings (`BARBACANE_*`); a configuration that does is refused at load ([GHSA-hqvj-8px9-w43g](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-hqvj-8px9-w43g)). A spec that added a response header `env://BARBACANE_CONTROL_API_KEY` returned the data plane's control-plane key to clients.
   > **Upgrade note (breaking):** a configuration reading a `BARBACANE_*` variable through `env://` names another variable holding the value.
+- **http-log**: a header or query parameter whose name contains `key`, `token`, `secret`, `password` or `signature` is logged as `[REDACTED]`, and `redact_query_params` names more query parameters to redact ([GHSA-hqvj-8px9-w43g](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-hqvj-8px9-w43g)). The plugin redacted a fixed list of header names and logged the query string as received, so an `apikey-auth` key in a custom header or in the query reached the log sink in clear.
 
 ## [1.0.0-rc.8] - 2026-12-11
 

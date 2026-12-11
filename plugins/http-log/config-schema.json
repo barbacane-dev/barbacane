@@ -4,7 +4,9 @@
   "title": "HTTP Log Middleware Config",
   "description": "Configuration for the HTTP logging middleware plugin",
   "type": "object",
-  "required": ["endpoint"],
+  "required": [
+    "endpoint"
+  ],
   "properties": {
     "endpoint": {
       "type": "string",
@@ -14,7 +16,10 @@
     "method": {
       "type": "string",
       "description": "HTTP method for sending logs",
-      "enum": ["POST", "PUT"],
+      "enum": [
+        "POST",
+        "PUT"
+      ],
       "default": "POST"
     },
     "timeout_ms": {
@@ -36,9 +41,26 @@
     },
     "redact_headers": {
       "type": "array",
-      "description": "Headers logged as [REDACTED] when include_headers is set, matched without case. Replaces the default list; [] logs every header as received.",
-      "items": { "type": "string", "format": "header-name" },
-      "default": ["authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key"]
+      "description": "Headers logged as [REDACTED] when include_headers is set, matched without case, besides any header whose name contains key, token, secret, password or signature (other than x-auth-*), which is always redacted. Replaces the default list.",
+      "items": {
+        "type": "string",
+        "format": "header-name"
+      },
+      "default": [
+        "authorization",
+        "proxy-authorization",
+        "cookie",
+        "set-cookie",
+        "x-api-key"
+      ]
+    },
+    "redact_query_params": {
+      "type": "array",
+      "description": "Query parameters whose value is logged as [REDACTED], matched without case, besides any parameter whose name contains key, token, secret, password or signature, which is always redacted.",
+      "items": {
+        "type": "string"
+      },
+      "default": []
     },
     "include_body": {
       "type": "boolean",
@@ -48,7 +70,9 @@
     "custom_fields": {
       "type": "object",
       "description": "Static custom fields to include in every log entry",
-      "additionalProperties": { "type": "string" },
+      "additionalProperties": {
+        "type": "string"
+      },
       "default": {}
     }
   },

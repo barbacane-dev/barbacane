@@ -104,6 +104,7 @@ const schemas = {
       content_type: { type: "string" },
       include_headers: { type: "boolean" },
       redact_headers: { type: "array" },
+      redact_query_params: { type: "array" },
       include_body: { type: "boolean" },
       custom_fields: { type: "object" },
     },

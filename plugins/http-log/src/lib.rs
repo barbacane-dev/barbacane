@@ -40,10 +40,15 @@ pub struct HttpLog {
     #[serde(default)]
     include_headers: bool,
 
-    /// Headers logged as `[REDACTED]`, matched without case. Default: the
-    /// credential headers.
+    /// Headers logged as `[REDACTED]`, matched without case, besides those
+    /// whose name marks a credential. Default: the credential headers.
     #[serde(default = "default_redact_headers")]
     redact_headers: Vec<String>,
+
+    /// Query parameters whose value is logged as `[REDACTED]`, matched without
+    /// case, besides those whose name marks a credential.
+    #[serde(default)]
+    redact_query_params: Vec<String>,
 
     /// Include request and response body size in the log entry.
     #[serde(default)]
@@ -74,8 +79,43 @@ fn default_redact_headers() -> Vec<String> {
     .to_vec()
 }
 
-/// Value logged in place of a redacted header.
+/// Value logged in place of a redacted header or query parameter.
 const REDACTED: &str = "[REDACTED]";
+
+/// Name fragments that mark a header or query parameter as carrying a
+/// credential (`x-api-key`, `api_key`, `access_token`): its value is always
+/// logged as `[REDACTED]`. The gateway's own `x-auth-*` identity headers are
+/// not credentials.
+const CREDENTIAL_FRAGMENTS: [&str; 5] = ["key", "token", "secret", "password", "signature"];
+
+fn names_a_credential(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    !name.starts_with("x-auth-") && CREDENTIAL_FRAGMENTS.iter().any(|f| name.contains(f))
+}
+
+/// `%XX` and `+` decoded, so `api%5Fkey` is matched as `api_key`.
+fn decoded_name(name: &str) -> String {
+    let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+    let bytes = name.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' if i + 2 < bytes.len() => match (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                (Some(high), Some(low)) => {
+                    out.push(high << 4 | low);
+                    i += 3;
+                    continue;
+                }
+                _ => out.push(b'%'),
+            },
+            b'+' => out.push(b' '),
+            b => out.push(b),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
 
 fn default_content_type() -> String {
     "application/json".to_string()
@@ -146,7 +186,7 @@ impl HttpLog {
         context::set("http_log_client_ip", &req.client_ip);
 
         if let Some(query) = &req.query {
-            context::set("http_log_query", query);
+            context::set("http_log_query", &self.logged_query(query));
         }
 
         if self.include_headers {
@@ -241,15 +281,40 @@ impl HttpLog {
 
     /// The value logged for a header: its own, or `[REDACTED]`.
     fn logged_value<'a>(&self, name: &str, value: &'a str) -> &'a str {
-        if self
-            .redact_headers
-            .iter()
-            .any(|redacted| redacted.eq_ignore_ascii_case(name))
+        if names_a_credential(name)
+            || self
+                .redact_headers
+                .iter()
+                .any(|redacted| redacted.eq_ignore_ascii_case(name))
         {
             REDACTED
         } else {
             value
         }
+    }
+
+    /// The query with the values of credential parameters redacted.
+    fn logged_query(&self, query: &str) -> String {
+        query
+            .split('&')
+            .map(|pair| match pair.split_once('=') {
+                Some((name, _)) => {
+                    let decoded = decoded_name(name);
+                    if names_a_credential(&decoded)
+                        || self
+                            .redact_query_params
+                            .iter()
+                            .any(|redacted| redacted.eq_ignore_ascii_case(&decoded))
+                    {
+                        format!("{name}={REDACTED}")
+                    } else {
+                        pair.to_string()
+                    }
+                }
+                None => pair.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("&")
     }
 
     /// Send the log entry to the configured endpoint.
@@ -430,6 +495,7 @@ mod tests {
             content_type: default_content_type(),
             include_headers: false,
             redact_headers: default_redact_headers(),
+            redact_query_params: Vec::new(),
             include_body: false,
             custom_fields: BTreeMap::new(),
         }
@@ -686,11 +752,41 @@ mod tests {
         );
         assert_eq!(entry["response"]["headers"]["set-cookie"], REDACTED);
 
-        plugin.redact_headers = vec!["X-Api-Key".to_string()];
+        plugin.redact_headers = vec![];
         let entry = entry_of(&mut plugin);
         assert_eq!(entry["request"]["headers"]["authorization"], "Bearer t");
-        assert_eq!(entry["request"]["headers"]["x-api-key"], REDACTED);
+        assert_eq!(
+            entry["request"]["headers"]["x-api-key"], REDACTED,
+            "a credential name is redacted whatever the list says"
+        );
         assert_eq!(entry["response"]["headers"]["set-cookie"], "sid=1");
+    }
+
+    /// A header or query parameter whose name marks a credential is redacted,
+    /// whatever the header names an auth plugin reads it from.
+    #[test]
+    fn a_credential_named_header_or_query_parameter_is_redacted() {
+        host::reset_mock_state();
+        let mut plugin = test_plugin();
+        plugin.include_headers = true;
+        plugin.redact_query_params = vec!["k".to_string()];
+        let mut req =
+            test_request().with_query("page=1&api_key=sk1&API%5FKEY=sk2&access_token=t&k=sk3&flag");
+        req.headers.insert("x-pentest-key".into(), "sk4".into());
+        req.headers.insert("x-session-token".into(), "t2".into());
+        req.headers.insert("x-auth-consumer".into(), "alice".into());
+        plugin.on_request(req);
+        plugin.on_response(test_response());
+        let body = String::from_utf8(host::get_http_bodies()[0].clone()).expect("UTF-8");
+        for secret in ["sk1", "sk2", "sk3", "sk4", "\"t\"", "t2"] {
+            assert!(!body.contains(secret), "{secret} logged: {body}");
+        }
+        let entry: serde_json::Value = serde_json::from_str(&body).expect("a JSON entry");
+        assert_eq!(
+            entry["request"]["query"],
+            "page=1&api_key=[REDACTED]&API%5FKEY=[REDACTED]&access_token=[REDACTED]&k=[REDACTED]&flag"
+        );
+        assert_eq!(entry["request"]["headers"]["x-auth-consumer"], "alice");
     }
 
     /// The host answers a failed call with a status: an entry the endpoint
