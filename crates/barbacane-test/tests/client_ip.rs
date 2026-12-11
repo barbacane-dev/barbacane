@@ -110,6 +110,35 @@ async fn behind_a_trusted_proxy_the_reported_client_is_used() {
 }
 
 #[tokio::test]
+async fn an_unreadable_hop_does_not_hide_the_client_a_proxy_appended() {
+    let gateway = TestGateway::from_spec_with_args(
+        &fixture("client-ip.yaml"),
+        &["--trusted-proxies", "127.0.0.1"],
+    )
+    .await
+    .expect("gateway");
+    // A proxy that appends the client to the client's own line sends one value
+    // holding both.
+    for raw in [&b"\xff, 198.51.100.7"[..], b"1.2.3.4\xff, 198.51.100.7"] {
+        let value = reqwest::header::HeaderValue::from_bytes(raw).expect("an obs-text value");
+        let send = |path: &str| {
+            gateway
+                .request_builder(reqwest::Method::GET, path)
+                .header("x-forwarded-for", value.clone())
+                .send()
+        };
+        let reported = send("/client-ip").await.expect("request");
+        assert_eq!(
+            reported.text().await.expect("body"),
+            "198.51.100.7",
+            "{raw:?}"
+        );
+        let denied = send("/denied").await.expect("request");
+        assert_eq!(denied.status().as_u16(), 403, "{raw:?}");
+    }
+}
+
+#[tokio::test]
 async fn the_forwarded_header_is_read_when_configured() {
     let gateway = TestGateway::from_spec_with_args(
         &fixture("client-ip.yaml"),
