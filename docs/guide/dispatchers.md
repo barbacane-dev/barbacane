@@ -784,6 +784,10 @@ paths:
 
 WebSocket proxy. Upgrades the client connection to WebSocket and relays frames bidirectionally to an upstream WebSocket server. The gateway handles the full lifecycle: handshake, frame relay, and connection teardown. The subprotocols the client offers (`Sec-WebSocket-Protocol`) reach the upstream, and the one it picks is returned in the client's `101`. No extension is negotiated: the relay passes frames as they are, so compression (`permessage-deflate`) is not offered to the upstream and not accepted from the client.
 
+A request whose `Upgrade` names `websocket` must be a valid handshake (RFC 6455 §4.2.1): a `GET` over HTTP/1.1 with `Connection: Upgrade`, a `Sec-WebSocket-Key` of 16 bytes in base64 and `Sec-WebSocket-Version: 13`. Anything else answers `400` before the upstream is contacted, and a version other than 13 is answered with `Sec-WebSocket-Version: 13`.
+
+A browser sends `Origin` on a WebSocket handshake and makes no preflight, and `cors` does not refuse an origin it does not list, so it does not stop a page on another site from opening a WebSocket with the user's cookies. Check `Origin` on an operation whose upstream trusts cookies, with a `cel` rule (`request.headers['origin'] == 'https://app.example'`) or in the upstream.
+
 ```yaml
 x-barbacane-dispatch:
   name: ws-upstream

@@ -1878,6 +1878,36 @@ impl Gateway {
                 // handle before consuming the body. Only a request shaped as a
                 // handshake (RFC 6455 section 4.1) counts: anything else keeps
                 // its body, which is read, validated and inspected as usual.
+                // A request that asks for WebSocket must be a valid handshake
+                // (RFC 6455 §4.2.1): the upstream is never asked to switch for
+                // one the gateway would not accept itself.
+                if let Some(reason) = websocket_handshake_refusal(
+                    &method_str,
+                    req.version() == hyper::Version::HTTP_11,
+                    &headers,
+                ) {
+                    let mut response = self.bad_request_response(reason);
+                    if reason == WEBSOCKET_VERSION_REFUSAL {
+                        response.headers_mut().insert(
+                            "sec-websocket-version",
+                            hyper::header::HeaderValue::from_static("13"),
+                        );
+                    }
+                    self.record_request_metrics(
+                        &method_str,
+                        &route_path,
+                        &operation.api,
+                        response.status().as_u16(),
+                        0,
+                        0,
+                        start_time,
+                    );
+                    return Ok(box_full(Self::add_standard_headers(
+                        response,
+                        &request_id,
+                        &trace_id,
+                    )));
+                }
                 let is_ws_upgrade = is_websocket_handshake(&method_str, &headers);
 
                 let (body_bytes, upgrade_handle) = if is_ws_upgrade {
@@ -5436,6 +5466,58 @@ struct ConnectedModeConfig {
 /// Whether a request is a WebSocket handshake (RFC 6455 section 4.1): a GET
 /// with `Upgrade: websocket`, `Connection` naming `upgrade`, and a
 /// `Sec-WebSocket-Key`. `headers` holds lower-case names.
+/// The refusal of a WebSocket handshake with another version than 13, sent
+/// with `Sec-WebSocket-Version: 13` (RFC 6455 §4.2.2).
+const WEBSOCKET_VERSION_REFUSAL: &str = "the WebSocket version is not 13";
+
+/// Why a request whose `Upgrade` names `websocket` is not a valid handshake
+/// (RFC 6455 §4.2.1): a GET over HTTP/1.1 with `Connection: upgrade`, a
+/// `Sec-WebSocket-Key` that is 16 bytes in base64, and `Sec-WebSocket-Version:
+/// 13`. `None` for a valid handshake and for a request that does not ask for
+/// WebSocket.
+fn websocket_handshake_refusal(
+    method: &str,
+    http11: bool,
+    headers: &HashMap<String, String>,
+) -> Option<&'static str> {
+    let has_token = |name: &str, token: &str| {
+        headers.get(name).is_some_and(|value| {
+            value
+                .split(',')
+                .any(|t| t.trim().eq_ignore_ascii_case(token))
+        })
+    };
+    if !has_token("upgrade", "websocket") {
+        return None;
+    }
+    if !method.eq_ignore_ascii_case("GET") || !http11 {
+        return Some("a WebSocket handshake is a GET over HTTP/1.1");
+    }
+    if !has_token("connection", "upgrade") {
+        return Some("a WebSocket handshake carries Connection: Upgrade");
+    }
+    if !headers
+        .get("sec-websocket-key")
+        .is_some_and(|key| is_websocket_key(key.trim()))
+    {
+        return Some("Sec-WebSocket-Key is not 16 bytes in base64");
+    }
+    if headers.get("sec-websocket-version").map(|v| v.trim()) != Some("13") {
+        return Some(WEBSOCKET_VERSION_REFUSAL);
+    }
+    None
+}
+
+/// Whether `key` is 16 bytes in base64: 22 characters of the base64 alphabet
+/// and `==`.
+fn is_websocket_key(key: &str) -> bool {
+    key.len() == 24
+        && key.ends_with("==")
+        && key[..22]
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+}
+
 fn is_websocket_handshake(method: &str, headers: &HashMap<String, String>) -> bool {
     method.eq_ignore_ascii_case("GET")
         && headers
@@ -7742,6 +7824,75 @@ mod trust_boundary_tests {
             "GET",
             &headers(&[("upgrade", "websocket"), ("sec-websocket-key", "x")])
         ));
+    }
+
+    #[test]
+    fn a_websocket_handshake_is_refused_unless_rfc_6455_accepts_it() {
+        let valid = [
+            ("upgrade", "websocket"),
+            ("connection", "keep-alive, Upgrade"),
+            ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="),
+            ("sec-websocket-version", "13"),
+        ];
+        assert_eq!(
+            websocket_handshake_refusal("GET", true, &headers(&valid)),
+            None
+        );
+        assert_eq!(
+            websocket_handshake_refusal("GET", true, &headers(&[("connection", "upgrade")])),
+            None,
+            "a request that does not ask for WebSocket"
+        );
+        let without = |name: &str| {
+            let kept: Vec<(&str, &str)> =
+                valid.iter().copied().filter(|(n, _)| *n != name).collect();
+            headers(&kept)
+        };
+        let with = |name: &str, value: &'static str| {
+            let mut changed: Vec<(&str, &str)> =
+                valid.iter().copied().filter(|(n, _)| *n != name).collect();
+            changed.push((name, value));
+            headers(&changed)
+        };
+        for (label, method, http11, request) in [
+            ("POST", "POST", true, headers(&valid)),
+            ("HTTP/1.0", "GET", false, headers(&valid)),
+            (
+                "no Connection: upgrade",
+                "GET",
+                true,
+                with("connection", "keep-alive"),
+            ),
+            ("no key", "GET", true, without("sec-websocket-key")),
+            (
+                "short key",
+                "GET",
+                true,
+                with("sec-websocket-key", "c2hvcnQ="),
+            ),
+            (
+                "key not base64",
+                "GET",
+                true,
+                with("sec-websocket-key", "!!!!!!!!!!!!!!!!!!!!!!=="),
+            ),
+            ("no version", "GET", true, without("sec-websocket-version")),
+            (
+                "version 1337",
+                "GET",
+                true,
+                with("sec-websocket-version", "1337"),
+            ),
+        ] {
+            assert!(
+                websocket_handshake_refusal(method, http11, &request).is_some(),
+                "{label}"
+            );
+        }
+        assert_eq!(
+            websocket_handshake_refusal("GET", true, &with("sec-websocket-version", "8")),
+            Some(WEBSOCKET_VERSION_REFUSAL)
+        );
     }
 
     #[test]

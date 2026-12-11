@@ -1,5 +1,6 @@
-//! Only a request shaped as a WebSocket handshake skips body handling; an
-//! `Upgrade: websocket` header on anything else leaves the body in place.
+//! Only a valid WebSocket handshake skips body handling: any other request
+//! naming `websocket` in `Upgrade` is refused, and another `Upgrade` value
+//! leaves the body in place.
 
 use barbacane_test::TestGateway;
 
@@ -74,17 +75,22 @@ async fn an_upgrade_header_on_a_post_does_not_skip_the_body() {
         "the size limit applies to a plain POST"
     );
 
-    let with_upgrade = gateway
-        .request_builder(reqwest::Method::POST, "/items")
-        .header("content-type", "application/json")
-        .header("upgrade", "websocket")
-        .body(body)
-        .send()
-        .await
-        .unwrap();
+    let post_with_upgrade = |upgrade: &'static str| {
+        gateway
+            .request_builder(reqwest::Method::POST, "/items")
+            .header("content-type", "application/json")
+            .header("upgrade", upgrade)
+            .body(body.clone())
+            .send()
+    };
     assert_eq!(
-        with_upgrade.status(),
+        post_with_upgrade("websocket").await.unwrap().status(),
+        400,
+        "a POST naming websocket is not a handshake"
+    );
+    assert_eq!(
+        post_with_upgrade("h2c").await.unwrap().status(),
         413,
-        "the size limit applies to a POST carrying an Upgrade header"
+        "the size limit applies to a POST carrying another Upgrade value"
     );
 }
