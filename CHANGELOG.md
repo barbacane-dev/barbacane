@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **data plane**: a request with no `Host` on HTTP/1.1, more than one, or one that is not `host[:port]`, and an HTTP/2 request whose `host` names another host than `:authority`, answers 400; an absolute-form target's authority is the host (RFC 9112 §3.2, §3.2.2; RFC 9113 §8.3.1). The `Host` reached the upstream as `X-Forwarded-Host` as sent, so `gateway@evil.example`, `evil.example/x` or `..` turned an upstream's own links into links to another host.
   > **Upgrade note (breaking):** a client that sends no `Host` on HTTP/1.1, or a malformed one, is answered 400.
 - **oauth2-auth**: an introspection answer that says `active` for a token past its `exp`, or before its `nbf`, is refused (60 seconds of clock difference allowed). The plugin read both times and checked neither, so an authorization server that answered from a stale cache, or wrongly, kept an expired token working.
+- **cache**: the cache key includes the scheme and host the upstream is told (`X-Forwarded-Proto`, `X-Forwarded-Host`) ([GHSA-wm5c-mwfg-xqc5](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-wm5c-mwfg-xqc5)). A request with `Host: evil.example` stored the upstream's response to it, and every client of that URL was then served it: an upstream that builds links or redirects from `X-Forwarded-Host` had its cached pages point at another host.
 
 ## [1.0.0-rc.7] - 2026-12-09
 

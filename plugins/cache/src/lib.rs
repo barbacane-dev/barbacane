@@ -212,11 +212,13 @@ impl Cache {
             .any(|h| h.eq_ignore_ascii_case("authorization"))
     }
 
-    /// The cache key of `req`: `METHOD:path?query|consumer=…|name=value…`,
-    /// with the consumer an authentication middleware admitted, if any, and
-    /// each vary header present. A consumer's responses are never served to
-    /// another. `%`, `?` and `|` inside a part are percent-encoded, so they
-    /// only separate parts and two requests never share a key by accident.
+    /// The cache key of `req`:
+    /// `METHOD:path?query|x-forwarded-proto=…|x-forwarded-host=…|consumer=…|name=value…`,
+    /// with the scheme and host the upstream is told, the consumer an
+    /// authentication middleware admitted, if any, and each vary header
+    /// present. A response is never served for another host or scheme, nor to
+    /// another consumer. `%`, `?` and `|` inside a part are percent-encoded, so
+    /// they only separate parts and two requests never share a key by accident.
     fn build_cache_key(&self, req: &Request) -> String {
         let mut key = format!("{}:{}", req.method, key_part(&req.path));
 
@@ -224,6 +226,17 @@ impl Cache {
         if let Some(query) = &req.query {
             key.push('?');
             key.push_str(&key_part(query));
+        }
+
+        // The data plane sets these from the request (or a trusted proxy), and
+        // the upstream may build links and redirects from them.
+        for name in ["x-forwarded-proto", "x-forwarded-host"] {
+            if let Some(value) = req.headers.get(name) {
+                key.push_str(&format!(
+                    "|{name}={}",
+                    key_part(&value.to_ascii_lowercase())
+                ));
+            }
         }
 
         // The gateway drops every `x-auth-*` header a client sends, so this
@@ -560,6 +573,34 @@ mod tests {
         assert_eq!(
             key,
             "GET:/api/users|accept=application/json|accept-language=en-US"
+        );
+    }
+
+    /// A response made for one host or scheme is never another's: the
+    /// upstream may build links from X-Forwarded-Host and X-Forwarded-Proto.
+    #[test]
+    fn each_forwarded_host_and_scheme_has_its_own_entries() {
+        setup();
+        let cache: Cache = serde_json::from_str("{}").unwrap();
+        let key = |proto: &str, host: &str| {
+            let mut req = create_test_request("GET", "/page");
+            req.headers
+                .insert("x-forwarded-proto".to_string(), proto.to_string());
+            req.headers
+                .insert("x-forwarded-host".to_string(), host.to_string());
+            cache.build_cache_key(&req)
+        };
+        assert_eq!(
+            key("https", "api.example"),
+            "GET:/page|x-forwarded-proto=https|x-forwarded-host=api.example"
+        );
+        assert_ne!(key("https", "api.example"), key("https", "evil.example"));
+        assert_ne!(key("https", "api.example"), key("http", "api.example"));
+        assert_eq!(key("https", "API.Example"), key("https", "api.example"));
+        assert_ne!(
+            key("https", "a.example|x=1"),
+            key("https", "a.example") + "|x=1",
+            "a separator in a host cannot forge another key"
         );
     }
 
