@@ -44,6 +44,8 @@ The cache key is computed from:
 
 ### Storage rules
 
+A request with a body is neither answered from the cache nor stored: the body is not part of the key, and an upstream that reads a `GET` body could otherwise have its answer to one client's body served to everyone.
+
 A response is stored only when its status is in `cacheable_status`, and never when its `Cache-Control` carries `no-store`, `private` or `no-cache` (the cache does not revalidate), or when it sets a cookie (`Set-Cookie`).
 
 The response's own `Vary` is honoured ([RFC 9111 §4.1](https://www.rfc-editor.org/rfc/rfc9111#section-4.1)): a stored response is served only to a request that carries the same values as the stored request for every header it names, and a response with `Vary: *` is not stored. One entry is kept per cache key, so a request with other values is a miss and its response replaces the entry; list a header in `vary` to keep one entry per value.
