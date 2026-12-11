@@ -168,7 +168,7 @@ Sets headers for downstream:
 
 ### Error responses
 
-- `401 Unauthorized` — Missing token, invalid token, or inactive token
+- `401 Unauthorized` — Missing token, invalid token, or inactive token; an answer that says active for a token past its `exp` or before its `nbf` counts as inactive (60 seconds of clock difference allowed)
 - `403 Forbidden` — Token lacks required scopes
 - `503 Service Unavailable` (`urn:barbacane:error:introspection-unavailable`) — The introspection endpoint cannot be reached or answers something the plugin cannot read; the data plane logs the cause as a `token introspection failed` warning
 

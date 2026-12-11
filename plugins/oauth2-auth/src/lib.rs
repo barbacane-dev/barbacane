@@ -270,6 +270,10 @@ impl OAuth2Auth {
         if !introspection.active {
             return Err(OAuth2Error::TokenInactive);
         }
+        check_times(
+            &introspection,
+            barbacane_plugin_sdk::clock::unix_time_ms() / 1000,
+        )?;
 
         // Check required scopes
         if let Some(required) = &self.required_scopes {
@@ -477,6 +481,27 @@ fn url_encode(s: &str) -> String {
     result
 }
 
+/// Clock difference allowed between the gateway and the authorization server.
+const CLOCK_SKEW_SECONDS: u64 = 60;
+
+/// Refuse an answer that says `active` for a token outside its lifetime: past
+/// its `exp`, or before its `nbf` (RFC 7662 §2.2 defines an active token as one
+/// within them). The authorization server is authoritative, so this only
+/// catches one that is wrong or answers from a stale cache.
+fn check_times(introspection: &IntrospectionResponse, now: u64) -> Result<(), OAuth2Error> {
+    let expired = introspection
+        .exp
+        .is_some_and(|exp| exp.saturating_add(CLOCK_SKEW_SECONDS) <= now);
+    let not_yet = introspection
+        .nbf
+        .is_some_and(|nbf| nbf > now.saturating_add(CLOCK_SKEW_SECONDS));
+    if expired || not_yet {
+        Err(OAuth2Error::TokenInactive)
+    } else {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -499,6 +524,32 @@ mod tests {
             aud,
             ..Default::default()
         }
+    }
+
+    /// An answer that says active for a token past its `exp` or before its
+    /// `nbf` is refused, beyond the allowed clock skew.
+    #[test]
+    fn an_active_answer_outside_the_token_lifetime_is_refused() {
+        let now = 1_800_000_000;
+        let at = |exp: Option<u64>, nbf: Option<u64>| IntrospectionResponse {
+            exp,
+            nbf,
+            ..introspection(true, None)
+        };
+        assert!(check_times(&at(None, None), now).is_ok());
+        assert!(check_times(&at(Some(now + 3600), Some(now - 10)), now).is_ok());
+        assert!(
+            check_times(&at(Some(now - 30), None), now).is_ok(),
+            "within the skew"
+        );
+        assert!(matches!(
+            check_times(&at(Some(now - 3600), None), now),
+            Err(OAuth2Error::TokenInactive)
+        ));
+        assert!(matches!(
+            check_times(&at(None, Some(now + 3600)), now),
+            Err(OAuth2Error::TokenInactive)
+        ));
     }
 
     fn no_audience_warnings() -> u32 {
