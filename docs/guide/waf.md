@@ -151,6 +151,8 @@ validation is about 1.2 µs by comparison. Enable it where it earns its cost
 rather than globally by reflex, and prefer a lower paranoia level over a higher
 one until you have tuned for false positives.
 
+**The rule set does not read every part of a request alike.** At paranoia level 1, CRS looks for SQL injection and cross-site scripting in query and body arguments, cookies, `User-Agent` and `Referer`, not in path segments or other headers. A payload in a path parameter (`/items/{id}`) or a declared header parameter reaches the upstream unless the spec constrains it: give such parameters a `pattern` or a `format`, which validation enforces before the request is dispatched.
+
 **Rule-set tuning is your responsibility.** A WAF is not plug-and-play.
 Run in `detection-only` first, watch **`barbacane_waf_matched_total`** by rule
 id, and add exclusions before switching to `blocking`. Note the metric:
