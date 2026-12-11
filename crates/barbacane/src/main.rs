@@ -2357,9 +2357,15 @@ impl Gateway {
 
         // Build the Request object for plugins (using BTreeMap for WASM compatibility)
         let path_params: std::collections::BTreeMap<String, String> = params.into_iter().collect();
-        let (headers_btree, dropped_headers) =
+        let (mut headers_btree, dropped_headers) =
             filter_request_headers(&operation.allowed_request_headers, headers, self.dev_mode);
         self.metrics.record_request_headers_dropped(dropped_headers);
+        // The WAF reads a response body only as gzip or uncompressed, so the
+        // upstream is not offered the client's other encodings: the HTTP client
+        // asks for gzip and inflates it.
+        if self.waf.is_some() {
+            headers_btree.remove("accept-encoding");
+        }
         // Extract body separately — it travels via side-channel, not in JSON.
         let raw_body = if request_body.is_empty() {
             None

@@ -636,3 +636,117 @@ async fn a_block_is_logged_with_its_message_and_the_rule_message() {
     assert_eq!(json["message"], "WAF blocked request", "{json}");
     assert!(json["rule_message"].is_string(), "{json}");
 }
+
+/// An upstream that answers a body leaking `SECRET_TOKEN`, which the fixture's
+/// phase-4 rule 1004100 matches, compressed in the first encoding the request
+/// accepts of deflate and gzip.
+struct CompressingUpstream;
+
+impl wiremock::Respond for CompressingUpstream {
+    fn respond(&self, request: &wiremock::Request) -> wiremock::ResponseTemplate {
+        use std::io::Write;
+        // Long and repetitive, so the encoders compress it rather than store it
+        // as is, and the compressed bytes do not spell the token.
+        let body = format!(
+            r#"{{"status": "{}"}}"#,
+            "SECRET_TOKEN leaked in the body; ".repeat(40)
+        )
+        .into_bytes();
+        let body = &body[..];
+        let accepted = request
+            .headers
+            .get("accept-encoding")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let template =
+            wiremock::ResponseTemplate::new(200).insert_header("content-type", "application/json");
+        if accepted.contains("deflate") {
+            let mut encoder =
+                flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+            encoder.write_all(body).expect("compress");
+            let compressed = encoder.finish().expect("compress");
+            assert!(!compressed.windows(12).any(|w| w == b"SECRET_TOKEN"));
+            template
+                .insert_header("content-encoding", "deflate")
+                .set_body_bytes(compressed)
+        } else if accepted.contains("gzip") {
+            let mut encoder =
+                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            encoder.write_all(body).expect("compress");
+            let compressed = encoder.finish().expect("compress");
+            assert!(!compressed.windows(12).any(|w| w == b"SECRET_TOKEN"));
+            template
+                .insert_header("content-encoding", "gzip")
+                .set_body_bytes(compressed)
+        } else {
+            template.set_body_bytes(body.to_vec())
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_leaking_response_is_blocked_whatever_encoding_the_client_accepts() {
+    let upstream = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .respond_with(CompressingUpstream)
+        .mount(&upstream)
+        .await;
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let spec = format!(
+        r#"openapi: "3.1.0"
+info:
+  title: WAF behind a compressing upstream
+  version: "1.0.0"
+x-barbacane-waf:
+  ruleset: {rules}
+  paranoia_level: 1
+  mode: blocking
+  thresholds:
+    inbound: 5
+    outbound: 4
+paths:
+  /leak:
+    get:
+      operationId: leak
+      x-barbacane-dispatch:
+        name: http-upstream
+        config:
+          url: "{url}"
+          timeout: 10.0
+      responses:
+        "200":
+          description: OK
+"#,
+        rules = fixture("waf-rules"),
+        url = upstream.uri()
+    );
+    let path = temp.path().join("waf-upstream.yaml");
+    std::fs::write(&path, spec).expect("write spec");
+    let http_upstream = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../plugins/http-upstream/http-upstream.wasm");
+    std::fs::write(
+        temp.path().join("barbacane.yaml"),
+        format!(
+            "plugins:\n  http-upstream:\n    path: {}\n",
+            http_upstream.display()
+        ),
+    )
+    .expect("write manifest");
+    let gateway = TestGateway::from_spec(path.to_str().expect("path"))
+        .await
+        .expect("gateway");
+    for encoding in ["deflate", "gzip, deflate", "gzip", "br"] {
+        let resp = gateway
+            .request_builder(reqwest::Method::GET, "/leak")
+            .header("accept-encoding", encoding)
+            .send()
+            .await
+            .expect("request");
+        assert_eq!(
+            assert_blocked(resp, 403).await,
+            OUTBOUND_ANOMALY_RULE,
+            "accept-encoding: {encoding}"
+        );
+    }
+}
