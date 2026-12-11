@@ -218,3 +218,40 @@ async fn each_consumer_gets_its_own_cached_responses() {
         (r#"{"consumer":"beta"}"#.into(), "HIT".into())
     );
 }
+
+/// A response cached for one Host is never served for another: the gateway
+/// tells the upstream the Host as X-Forwarded-Host, and an upstream that builds
+/// links from it would otherwise have its cached pages point elsewhere.
+#[tokio::test]
+async fn a_response_cached_for_one_host_is_not_served_for_another() {
+    let gateway = TestGateway::from_spec(&fixture("cache.yaml"))
+        .await
+        .expect("failed to start gateway");
+    let get = |host: &'static str| {
+        let request = gateway
+            .request_builder(reqwest::Method::GET, "/cached")
+            .header("host", host);
+        async move {
+            let response = request.send().await.expect("request");
+            response
+                .headers()
+                .get("x-cache")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_string()
+        }
+    };
+
+    assert_eq!(get("evil.example").await, "MISS");
+    assert_eq!(
+        get("api.example").await,
+        "MISS",
+        "served the entry stored for evil.example"
+    );
+    assert_eq!(get("api.example").await, "HIT");
+    assert_eq!(
+        get("API.example").await,
+        "HIT",
+        "a host differs from another only in case"
+    );
+}

@@ -38,6 +38,7 @@ x-barbacane-middlewares:
 The cache key is computed from:
 - HTTP method
 - Request path and query string
+- The scheme and host the upstream is told (`X-Forwarded-Proto` and `X-Forwarded-Host`: the request's Host and listener, or what a trusted proxy reported), so a response an upstream built for one host is never served for another
 - The consumer an authentication middleware admitted (`x-auth-consumer`), so one consumer's responses are never served to another, whichever header carried the credential
 - Values of the headers listed in `vary`
 
