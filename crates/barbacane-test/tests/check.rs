@@ -86,7 +86,7 @@ fn mock_artifact(dir: &Path, signing_key: Option<&Path>) -> PathBuf {
         dir,
         "mock",
         &plugin("plugins/mock/mock.wasm"),
-        r#"{ status: 200, body: "env://BARBACANE_CHECK_TEST_BODY" }"#,
+        r#"{ status: 200, body: "env://CHECK_TEST_BODY" }"#,
         signing_key,
     )
 }
@@ -125,7 +125,7 @@ fn check(artifact: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
         .arg(artifact)
         .args(args)
         .env_remove("BARBACANE_TRUSTED_PUBKEY")
-        .env_remove("BARBACANE_CHECK_TEST_BODY")
+        .env_remove("CHECK_TEST_BODY")
         .env_remove("BARBACANE_MAX_UPSTREAM_RESPONSE_BYTES")
         .envs(envs.iter().copied())
         .output()
@@ -139,7 +139,7 @@ fn text(output: &Output) -> (String, String) {
     )
 }
 
-const SECRET: (&str, &str) = ("BARBACANE_CHECK_TEST_BODY", "pong");
+const SECRET: (&str, &str) = ("CHECK_TEST_BODY", "pong");
 
 #[test]
 fn an_artifact_signed_by_the_pinned_key_passes() {
@@ -246,8 +246,7 @@ fn an_unresolved_secret_exits_13_as_serve_does() {
     let (stdout, stderr) = text(&output);
     assert_eq!(output.status.code(), Some(13), "{stdout}{stderr}");
     assert!(
-        stderr.contains("failed to resolve secrets")
-            && stderr.contains("BARBACANE_CHECK_TEST_BODY"),
+        stderr.contains("failed to resolve secrets") && stderr.contains("CHECK_TEST_BODY"),
         "{stderr}"
     );
 }

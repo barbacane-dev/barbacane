@@ -57,8 +57,8 @@ async fn gateway(url: &str) -> TestGateway {
     TestGateway::from_spec_with_env(
         &fixture("ldap-auth.yaml"),
         &[
-            ("BARBACANE_TEST_LDAP_URL", url),
-            ("BARBACANE_TEST_LDAP_BIND_PASSWORD", BIND_PASSWORD),
+            ("TEST_LDAP_URL", url),
+            ("TEST_LDAP_BIND_PASSWORD", BIND_PASSWORD),
         ],
     )
     .await
