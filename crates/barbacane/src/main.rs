@@ -2021,15 +2021,21 @@ impl Gateway {
                 let mut request_matched: Vec<u32> = Vec::new();
                 if let Some(stage) = &self.waf {
                     let waf_start = std::time::Instant::now();
-                    let (decision, mut inspection) = stage.inspect_request(
-                        &method_str,
-                        &uri_string,
-                        waf_protocol,
-                        &waf_headers,
-                        &body_bytes,
-                        content_type,
-                        client_ip.map(|ip| ip.to_string()).as_deref(),
-                    );
+                    // Inspection is CPU-bound and grows with the request, so it
+                    // runs off the async worker, which keeps serving other
+                    // connections meanwhile.
+                    let remote_addr = client_ip.map(|ip| ip.to_string());
+                    let (decision, mut inspection) = tokio::task::block_in_place(|| {
+                        stage.inspect_request(
+                            &method_str,
+                            &uri_string,
+                            waf_protocol,
+                            &waf_headers,
+                            &body_bytes,
+                            content_type,
+                            remote_addr.as_deref(),
+                        )
+                    });
                     self.metrics.record_waf_inspection(
                         &method_str,
                         &route_path,
@@ -3553,12 +3559,15 @@ impl Gateway {
                 .await
                 .expect("AnyBody error type is Infallible")
                 .to_bytes();
-            let decision = inspection.inspect_response(status, &headers, Some(&bytes));
+            let decision = tokio::task::block_in_place(|| {
+                inspection.inspect_response(status, &headers, Some(&bytes))
+            });
             let rebuilt = Response::from_parts(parts, BoxBody::new(Full::new(bytes)));
             (decision, rebuilt)
         } else {
             self.metrics.record_waf_response_body_skipped(method, path);
-            let decision = inspection.inspect_response(status, &headers, None);
+            let decision =
+                tokio::task::block_in_place(|| inspection.inspect_response(status, &headers, None));
             (decision, response)
         };
 
