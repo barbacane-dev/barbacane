@@ -750,3 +750,152 @@ paths:
         );
     }
 }
+
+/// A gateway with the fixture rule set in blocking mode in front of one
+/// operation taking form, multipart and XML bodies, which the gateway does
+/// not parse for this operation (no schema), so only the WAF reads them.
+async fn body_gateway() -> (tempfile::TempDir, TestGateway) {
+    body_gateway_with_rules(&fixture("waf-rules")).await
+}
+
+async fn body_gateway_with_rules(rules: &str) -> (tempfile::TempDir, TestGateway) {
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let spec = format!(
+        r#"openapi: "3.1.0"
+info:
+  title: WAF request bodies
+  version: "1.0.0"
+x-barbacane-waf:
+  ruleset: {rules}
+  paranoia_level: 1
+  mode: blocking
+  thresholds:
+    inbound: 5
+    outbound: 4
+paths:
+  /upload:
+    post:
+      operationId: upload
+      requestBody:
+        content:
+          application/x-www-form-urlencoded: {{}}
+          multipart/form-data: {{}}
+          application/xml: {{}}
+      x-barbacane-dispatch:
+        name: mock
+        config:
+          status: 200
+          body: '{{"status": "ok"}}'
+          content_type: application/json
+      responses:
+        "200":
+          description: OK
+"#,
+        rules = rules,
+    );
+    let path = temp.path().join("waf-bodies.yaml");
+    std::fs::write(&path, spec).expect("write spec");
+    let mock =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/mock/mock.wasm");
+    std::fs::write(
+        temp.path().join("barbacane.yaml"),
+        format!("plugins:\n  mock:\n    path: {}\n", mock.display()),
+    )
+    .expect("write manifest");
+    let gateway = TestGateway::from_spec(path.to_str().expect("path"))
+        .await
+        .expect("gateway");
+    (temp, gateway)
+}
+
+async fn post(gateway: &TestGateway, content_type: &str, body: Vec<u8>) -> reqwest::Response {
+    gateway
+        .request_builder(reqwest::Method::POST, "/upload")
+        .header("content-type", content_type)
+        .body(body)
+        .send()
+        .await
+        .expect("request")
+}
+
+#[tokio::test]
+async fn a_body_the_waf_reads_otherwise_than_applications_is_refused() {
+    let (_temp, gateway) = body_gateway().await;
+    let multipart = |dispositions: &[&str]| {
+        let mut body = "--b\r\n".to_string();
+        for d in dispositions {
+            body.push_str(&format!("Content-Disposition: {d}\r\n"));
+        }
+        body.push_str("\r\nvalue\r\n--b--\r\n");
+        body.into_bytes()
+    };
+    let form = |n: usize| {
+        (0..n)
+            .map(|i| format!("a{i}=1"))
+            .collect::<Vec<_>>()
+            .join("&")
+            .into_bytes()
+    };
+
+    let refused = [
+        (
+            "multipart/form-data; boundary=b",
+            multipart(&[
+                r#"form-data; name="q""#,
+                r#"form-data; name="f"; filename="a.txt""#,
+            ]),
+        ),
+        (
+            "application/xml",
+            br#"<!DOCTYPE r [<!ENTITY e "x">]><r>&e;</r>"#.to_vec(),
+        ),
+        ("application/x-www-form-urlencoded", form(1_001)),
+    ];
+    for (content_type, body) in refused {
+        let resp = post(&gateway, content_type, body).await;
+        assert_eq!(assert_blocked(resp, 400).await, 200_002, "{content_type}");
+    }
+
+    let allowed = [
+        (
+            "multipart/form-data; boundary=b",
+            multipart(&[r#"form-data; name="q""#]),
+        ),
+        ("application/xml", b"<r>x</r>".to_vec()),
+        ("application/x-www-form-urlencoded", form(1_000)),
+    ];
+    for (content_type, body) in allowed {
+        let resp = post(&gateway, content_type, body).await;
+        assert_eq!(resp.status(), 200, "{content_type}");
+    }
+}
+
+#[tokio::test]
+async fn a_chained_rule_reads_what_its_first_rule_set() {
+    // The shape of CRS 920480: the first rule captures the charset into a TX
+    // variable, and the chained rule tests that variable.
+    let rules = tempfile::TempDir::new().expect("temp dir");
+    std::fs::write(
+        rules.path().join("010-charset.conf"),
+        r#"SecAction "id:900990,phase:1,pass,nolog,setvar:'tx.allowed_charsets=|utf-8|'"
+SecRule REQUEST_HEADERS:Content-Type "@rx charset\s*=\s*([^;\s]+)" "id:920480,phase:1,deny,status:403,capture,setvar:'tx.charset=|%{tx.1}|',chain"
+    SecRule TX:charset "!@within %{tx.allowed_charsets}" "t:lowercase"
+"#,
+    )
+    .expect("write rules");
+    let (_temp, gateway) = body_gateway_with_rules(rules.path().to_str().expect("path")).await;
+    let resp = post(
+        &gateway,
+        "application/x-www-form-urlencoded; charset=ibm037",
+        b"a=1".to_vec(),
+    )
+    .await;
+    assert_eq!(assert_blocked(resp, 403).await, 920_480);
+    let resp = post(
+        &gateway,
+        "application/x-www-form-urlencoded; charset=utf-8",
+        b"a=1".to_vec(),
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+}
