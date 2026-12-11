@@ -8,10 +8,8 @@ use crate::broker::{BrokerError, PublishResult};
 use bytes::Bytes;
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 use std::time::Duration;
-
-/// Default NATS server port, used when an address omits one.
-const DEFAULT_NATS_PORT: u16 = 4222;
 
 /// Upper bound on cached NATS connections, so a plugin can't force unbounded
 /// connection growth by publishing to many distinct server strings.
@@ -114,10 +112,13 @@ impl NatsPublisher {
 
         // SSRF guard: resolve once and refuse internal/metadata targets unless the
         // operator has opted into internal egress.
-        let (host, port) = crate::broker::split_host_port(url, DEFAULT_NATS_PORT);
+        let scheme = nats_scheme(url)?;
+        let configured: async_nats::ServerAddr = url
+            .parse()
+            .map_err(|e| BrokerError::ConnectionFailed(format!("invalid NATS URL: {e}")))?;
         let addrs = match crate::http_client::resolve_permitted_addrs(
-            &host,
-            port,
+            configured.host(),
+            configured.port(),
             self.allow_internal_egress,
         )
         .await
@@ -131,16 +132,13 @@ impl NatsPublisher {
             }
         };
 
-        let servers = if address_may_be_pinned(url)? {
-            pinned_server_addrs(&addrs)?
-        } else {
-            vec![url
-                .parse::<async_nats::ServerAddr>()
-                .map_err(|e| BrokerError::ConnectionFailed(format!("invalid NATS URL: {e}")))?]
-        };
         // Servers advertised in INFO.connect_urls never pass the SSRF guard, so
         // they are refused and the pool keeps only the servers configured here.
-        let options = async_nats::ConnectOptions::new().ignore_discovered_servers();
+        let mut options = async_nats::ConnectOptions::new().ignore_discovered_servers();
+        let (servers, tls) = connect_plan(scheme, configured, &addrs, self.allow_internal_egress)?;
+        if let Some(tls) = tls {
+            options = options.tls_client_config(tls);
+        }
         let client = tokio::time::timeout(CONNECT_TIMEOUT, options.connect(servers))
             .await
             .map_err(|_| BrokerError::Timeout)?
@@ -163,43 +161,130 @@ impl NatsPublisher {
     }
 }
 
-/// Whether a vetted address may stand in for the URL.
-///
-/// Only plain NATS over TCP may: a vetted address is rendered as `nats://ip:port`,
-/// which carries neither the TLS server name a `tls://` or `wss://` handshake
-/// needs for SNI nor the path a websocket URL carries. Schemes are compared
-/// case-insensitively, so `TLS://` cannot fall through to the plaintext branch
-/// and downgrade the connection. A scheme `async_nats` does not accept is an
-/// error rather than a silent plaintext connection.
-fn address_may_be_pinned(url: &str) -> Result<bool, BrokerError> {
+/// The URL's scheme, lowercased: `nats` (also for a bare `host:port`), `tls`,
+/// `ws` or `wss`. Any other scheme is an error rather than a silent plaintext
+/// connection, so a typo cannot downgrade the transport.
+fn nats_scheme(url: &str) -> Result<&'static str, BrokerError> {
     let Some((scheme, _)) = url.trim_start().split_once("://") else {
-        // A bare `host:port` is plain NATS over TCP.
-        return Ok(true);
+        return Ok("nats");
     };
-    if scheme.eq_ignore_ascii_case("nats") {
-        Ok(true)
-    } else if ["tls", "ws", "wss"]
-        .iter()
-        .any(|s| scheme.eq_ignore_ascii_case(s))
-    {
-        Ok(false)
-    } else {
-        Err(BrokerError::ConnectionFailed(format!(
-            "unsupported NATS URL scheme '{scheme}'"
-        )))
-    }
+    ["nats", "tls", "ws", "wss"]
+        .into_iter()
+        .find(|s| scheme.eq_ignore_ascii_case(s))
+        .ok_or_else(|| {
+            BrokerError::ConnectionFailed(format!("unsupported NATS URL scheme '{scheme}'"))
+        })
 }
 
-/// Plaintext server list, one entry per vetted address. The hostname is left
-/// out on purpose: it would let the client resolve it again.
-fn pinned_server_addrs(
+/// The servers to connect to, and the TLS configuration if one is needed. The
+/// client resolves a name again when it connects, so with the guard on it is
+/// given the vetted addresses, in the URL's scheme; a TLS server is then
+/// verified against the configured name, which the address no longer carries.
+/// With internal egress allowed, a `tls://`, `ws://` or `wss://` URL is used
+/// as written, so a TLS handshake keeps its server name (SNI).
+fn connect_plan(
+    scheme: &str,
+    configured: async_nats::ServerAddr,
+    addrs: &[std::net::SocketAddr],
+    allow_internal_egress: bool,
+) -> Result<(Vec<async_nats::ServerAddr>, Option<rustls::ClientConfig>), BrokerError> {
+    if scheme != "nats" && allow_internal_egress {
+        return Ok((vec![configured], None));
+    }
+    let tls = matches!(scheme, "tls" | "wss")
+        .then(|| named_server_tls_config(configured.host()))
+        .transpose()?;
+    Ok((pinned_servers(&configured, addrs)?, tls))
+}
+
+/// One server per vetted address: the configured URL with its host replaced by
+/// the address, so the scheme, port and websocket path stay and the client has
+/// no name to resolve again.
+fn pinned_servers(
+    configured: &async_nats::ServerAddr,
     addrs: &[std::net::SocketAddr],
 ) -> Result<Vec<async_nats::ServerAddr>, BrokerError> {
     addrs
         .iter()
-        .map(|a| format!("nats://{a}").parse())
-        .collect::<Result<_, _>>()
-        .map_err(|e| BrokerError::ConnectionFailed(format!("invalid pinned NATS address: {e}")))
+        .map(|addr| {
+            let mut url = configured.clone().into_inner();
+            url.set_ip_host(addr.ip())
+                .and_then(|()| url.set_port(Some(addr.port())))
+                .map_err(|()| BrokerError::ConnectionFailed(format!("cannot pin {addr}")))?;
+            async_nats::ServerAddr::from_url(url).map_err(|e| {
+                BrokerError::ConnectionFailed(format!("invalid pinned NATS address: {e}"))
+            })
+        })
+        .collect()
+}
+
+/// The TLS configuration of a pinned NATS server: the Mozilla root
+/// certificates (webpki-roots), on aws-lc-rs, verifying the certificate against
+/// `host`, the name the URL gives, while the connection goes to an address.
+/// The handshake carries no server name (SNI).
+fn named_server_tls_config(host: &str) -> Result<rustls::ClientConfig, BrokerError> {
+    let tls_error =
+        |e: String| BrokerError::ConnectionFailed(format!("NATS TLS configuration: {e}"));
+    let name = rustls::pki_types::ServerName::try_from(host.trim_matches(['[', ']']).to_string())
+        .map_err(|e| tls_error(e.to_string()))?;
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let roots = Arc::new(rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    });
+    let inner =
+        rustls::client::WebPkiServerVerifier::builder_with_provider(roots, Arc::clone(&provider))
+            .build()
+            .map_err(|e| tls_error(e.to_string()))?;
+    Ok(rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| tls_error(e.to_string()))?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(NamedServerVerifier { name, inner }))
+        .with_no_client_auth())
+}
+
+/// Verifies a server's certificate against a fixed name instead of the address
+/// the connection went to.
+#[derive(Debug)]
+struct NamedServerVerifier {
+    name: rustls::pki_types::ServerName<'static>,
+    inner: Arc<rustls::client::WebPkiServerVerifier>,
+}
+
+impl rustls::client::danger::ServerCertVerifier for NamedServerVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        ocsp_response: &[u8],
+        now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        self.inner
+            .verify_server_cert(end_entity, intermediates, &self.name, ocsp_response, now)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
 }
 
 impl NatsPublisher {
@@ -283,65 +368,101 @@ mod tests {
         assert!(conns.is_empty());
     }
 
-    /// A plaintext server list carries the vetted addresses, never the hostname
-    /// the client could resolve again.
-    #[test]
-    fn pinned_server_addrs_use_vetted_addresses_not_the_hostname() {
-        let vetted: Vec<std::net::SocketAddr> = vec![
+    fn vetted() -> Vec<std::net::SocketAddr> {
+        vec![
             "203.0.113.7:4222".parse().expect("addr"),
-            "203.0.113.8:4222".parse().expect("addr"),
-        ];
-
-        let plain = pinned_server_addrs(&vetted).expect("addrs");
-        let rendered: Vec<String> = plain
-            .iter()
-            .map(|a| format!("{}:{}", a.host(), a.port()))
-            .collect();
-        assert_eq!(rendered, vec!["203.0.113.7:4222", "203.0.113.8:4222"]);
-        assert!(plain.iter().all(|a| !a.tls_required()));
-        assert!(
-            plain.iter().all(|a| a.host() != "broker.example.com"),
-            "the hostname must not reach the connect list"
-        );
+            "[2001:db8::7]:4222".parse().expect("addr"),
+        ]
     }
 
-    /// A `tls://` server keeps its hostname so the ClientHello carries SNI.
+    /// Every scheme's server list carries the vetted addresses, never the
+    /// hostname the client could resolve again, and keeps the scheme and a
+    /// websocket path.
     #[test]
-    fn tls_url_keeps_the_hostname_for_sni() {
-        let addr: async_nats::ServerAddr = "tls://broker.example.com:4222".parse().expect("addr");
-        assert!(addr.tls_required());
-        assert_eq!(addr.host(), "broker.example.com");
+    fn pinned_servers_use_vetted_addresses_in_the_urls_scheme() {
+        for (url, rendered) in [
+            (
+                "nats://broker.example.com:4222",
+                ["nats://203.0.113.7:4222", "nats://[2001:db8::7]:4222"],
+            ),
+            (
+                "broker.example.com:4222",
+                ["nats://203.0.113.7:4222", "nats://[2001:db8::7]:4222"],
+            ),
+            (
+                "TLS://broker.example.com:4222",
+                ["tls://203.0.113.7:4222", "tls://[2001:db8::7]:4222"],
+            ),
+            (
+                "ws://broker.example.com:4222/nats",
+                ["ws://203.0.113.7:4222/nats", "ws://[2001:db8::7]:4222/nats"],
+            ),
+            (
+                "wss://broker.example.com:4222/nats",
+                [
+                    "wss://203.0.113.7:4222/nats",
+                    "wss://[2001:db8::7]:4222/nats",
+                ],
+            ),
+        ] {
+            let configured: async_nats::ServerAddr = url.parse().expect("url");
+            let servers = pinned_servers(&configured, &vetted()).expect("servers");
+            let got: Vec<&str> = servers
+                .iter()
+                .map(async_nats::ServerAddr::as_url_str)
+                .collect();
+            assert_eq!(got, rendered, "{url}");
+            assert!(servers
+                .iter()
+                .all(|s| !s.as_url_str().contains("broker.example.com")));
+            assert_eq!(
+                servers.iter().all(async_nats::ServerAddr::tls_required),
+                url.to_ascii_lowercase().starts_with("tls://"),
+                "{url}: TLS is kept and never added"
+            );
+        }
     }
 
-    /// Only plain NATS over TCP is replaced by a vetted address. A scheme
-    /// carrying TLS or a websocket path keeps its URL, whatever its case, so a
-    /// TLS server can never fall through to the plaintext branch.
+    /// With the guard on, every scheme connects to the vetted addresses, and a
+    /// TLS one carries its own TLS configuration; with internal egress allowed,
+    /// a TLS or websocket URL is used as written.
     #[test]
-    fn only_plain_nats_is_pinned_and_scheme_case_does_not_downgrade() {
+    fn with_the_guard_on_every_scheme_connects_to_the_vetted_addresses() {
         for url in [
             "nats://broker.example.com:4222",
-            "NATS://broker.example.com:4222",
-            "broker.example.com:4222",
-        ] {
-            assert!(
-                address_may_be_pinned(url).expect("supported scheme"),
-                "{url} is plain NATS and may be pinned"
-            );
-        }
-
-        for url in [
             "tls://broker.example.com:4222",
-            "TLS://broker.example.com:4222",
-            "Tls://broker.example.com:4222",
-            "ws://broker.example.com:8080/nats",
-            "wss://broker.example.com:443/nats",
-            "WSS://broker.example.com:443/nats",
+            "ws://broker.example.com:4222/nats",
+            "wss://broker.example.com:4222/nats",
         ] {
+            let scheme = nats_scheme(url).expect("scheme");
+            let configured: async_nats::ServerAddr = url.parse().expect("url");
+            let (servers, tls) =
+                connect_plan(scheme, configured.clone(), &vetted(), false).expect("plan");
             assert!(
-                !address_may_be_pinned(url).expect("supported scheme"),
-                "{url} must keep its URL rather than become a plaintext address"
+                servers
+                    .iter()
+                    .all(|s| !s.as_url_str().contains("broker.example.com")),
+                "{url}: {servers:?}"
             );
+            assert_eq!(tls.is_some(), matches!(scheme, "tls" | "wss"), "{url}");
+            let (servers, tls) = connect_plan(scheme, configured, &vetted(), true).expect("plan");
+            if scheme != "nats" {
+                assert_eq!(servers.len(), 1);
+                assert!(
+                    servers[0].as_url_str().contains("broker.example.com"),
+                    "{url}"
+                );
+                assert!(tls.is_none());
+            }
         }
+    }
+
+    /// A pinned TLS server is verified against the configured name.
+    #[test]
+    fn a_pinned_tls_server_is_verified_against_its_name() {
+        assert!(named_server_tls_config("broker.example.com").is_ok());
+        assert!(named_server_tls_config("[2001:db8::7]").is_ok());
+        assert!(named_server_tls_config("not a name").is_err());
     }
 
     /// A scheme async_nats does not accept fails instead of quietly becoming a
@@ -349,12 +470,20 @@ mod tests {
     #[test]
     fn unsupported_scheme_is_refused() {
         for url in ["tsl://broker.example.com:4222", "http://broker.example.com"] {
-            let err = address_may_be_pinned(url).expect_err("unsupported scheme must fail");
+            let err = nats_scheme(url).expect_err("unsupported scheme must fail");
             assert!(
                 matches!(err, BrokerError::ConnectionFailed(ref m) if m.contains("unsupported")),
                 "{url}: {err}"
             );
         }
+        assert_eq!(
+            nats_scheme("WSS://broker.example.com").expect("scheme"),
+            "wss"
+        );
+        assert_eq!(
+            nats_scheme("broker.example.com:4222").expect("scheme"),
+            "nats"
+        );
     }
 
     #[test]
