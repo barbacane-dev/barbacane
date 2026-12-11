@@ -16,6 +16,10 @@ use parapet::transaction::EngineMode;
 use parapet::{RuleSet, Transaction, Verdict};
 use serde::Serialize;
 
+/// The rule id a block for an unparseable request body is reported under,
+/// ModSecurity's for the same check.
+pub const UNPARSED_BODY_RULE_ID: u32 = 200_002;
+
 /// A compiled rule set plus the policy that decides what it does.
 pub struct WafStage {
     rules: RuleSet,
@@ -235,7 +239,20 @@ impl WafStage {
             tx.set_request_body(body, content_type);
         }
         let verdict = tx.process_request_body();
-        let decision = Self::decide(&tx, verdict);
+        let mut decision = Self::decide(&tx, verdict);
+        // A body its type's parser cannot read has not been inspected, and an
+        // application may read it all the same (a JSON byte order mark, `NaN`,
+        // deep nesting), so a blocking stage refuses it, as ModSecurity's
+        // recommended rule 200002 does.
+        if self.is_blocking() && matches!(decision, WafDecision::Allow) {
+            if let Some(parapet::collections::BodyError::Malformed(detail)) = tx.body_error() {
+                decision = WafDecision::Block {
+                    status: 400,
+                    rule_id: UNPARSED_BODY_RULE_ID,
+                    message: format!("request body cannot be parsed for inspection: {detail}"),
+                };
+            }
+        }
         (decision, WafInspection { tx })
     }
 
@@ -430,6 +447,51 @@ SecRule REMOTE_ADDR "@rx ." "id:5,phase:5,pass,nolog,msg:'phase 5 ran'"
             matches!(decision, WafDecision::Block { rule_id: 1, .. }),
             "an attack in a JSON body should match the ARGS rule"
         );
+    }
+
+    #[test]
+    fn a_body_its_parser_cannot_read_is_refused_when_blocking() {
+        let body = |stage: &WafStage, body: &[u8]| {
+            stage
+                .inspect_request(
+                    "POST",
+                    "/submit",
+                    "HTTP/1.1",
+                    &[("Host".to_string(), "example.test".to_string())],
+                    body,
+                    Some("application/json"),
+                    Some("203.0.113.7"),
+                )
+                .0
+        };
+        let blocking = stage(EngineMode::Blocking);
+        for unreadable in [
+            &b"\xef\xbb\xbf{\"comment\":\"attack\"}"[..],
+            br#"{"comment":"attack","n":NaN}"#,
+            br#"{"comment":"#,
+        ] {
+            assert!(
+                matches!(
+                    body(&blocking, unreadable),
+                    WafDecision::Block {
+                        status: 400,
+                        rule_id: UNPARSED_BODY_RULE_ID,
+                        ..
+                    }
+                ),
+                "{}",
+                String::from_utf8_lossy(unreadable)
+            );
+        }
+        assert!(matches!(
+            body(&blocking, br#"{"comment":"fine"}"#),
+            WafDecision::Allow
+        ));
+        let detecting = stage(EngineMode::DetectionOnly);
+        assert!(matches!(
+            body(&detecting, br#"{"comment":"#),
+            WafDecision::Allow
+        ));
     }
 
     #[test]
