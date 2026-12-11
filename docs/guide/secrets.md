@@ -29,6 +29,8 @@ x-barbacane-middlewares:
 
 At startup, the gateway reads the `OAUTH2_CLIENT_SECRET` environment variable and substitutes its value.
 
+A reference may not name the data plane's own settings (`BARBACANE_*`, such as its control-plane key): the data plane refuses to load a configuration that does. A reference is resolved in any string of a plugin's configuration, so one written where a value reaches clients, such as a response header a transformer adds, sends the secret to them.
+
 ### File-based Secrets
 
 Use `file://` to read secrets from files:

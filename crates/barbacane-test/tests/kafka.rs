@@ -93,10 +93,7 @@ async fn partition(client: &Client, topic: &str) -> PartitionClient {
 }
 
 async fn gateway(brokers: &str, topic: &str, extra_env: &[(&str, &str)]) -> TestGateway {
-    let mut env = vec![
-        ("BARBACANE_TEST_KAFKA_BROKERS", brokers),
-        ("BARBACANE_TEST_KAFKA_TOPIC", topic),
-    ];
+    let mut env = vec![("TEST_KAFKA_BROKERS", brokers), ("TEST_KAFKA_TOPIC", topic)];
     env.extend_from_slice(extra_env);
     TestGateway::from_spec_with_env(&fixture("kafka-publish.yaml"), &env)
         .await

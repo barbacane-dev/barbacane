@@ -30,8 +30,8 @@ operations:
     x-barbacane-dispatch:
       name: kafka
       config:
-        brokers: "env://BARBACANE_TEST_KAFKA_BROKERS"
-        topic: "env://BARBACANE_TEST_KAFKA_TOPIC"
+        brokers: "env://TEST_KAFKA_BROKERS"
+        topic: "env://TEST_KAFKA_TOPIC"
         key: "$request.header.x-order-key"
         headers_from_request:
           - x-tenant
