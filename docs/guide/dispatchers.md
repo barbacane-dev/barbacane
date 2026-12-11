@@ -20,7 +20,7 @@ All dispatchers are implemented as WASM plugins and must be declared in your `ba
 
 ### Client address
 
-`http-upstream`, `ws-upstream`, `lambda` (with `pass_through_headers`) and `fire-and-forget` send the client's headers to their backend, with `X-Forwarded-For` and `X-Real-IP` set to the client address the gateway resolved: the TCP peer, or behind a proxy listed in [`--trusted-proxies`](../reference/cli.md#client-address) the address that proxy reported. `X-Forwarded-Proto` and `X-Forwarded-Host` carry the scheme and host the client used, resolved the same way. The client's own `X-Forwarded-For`, `X-Real-IP` and `Forwarded` are not sent, so a backend can trust these headers from the gateway.
+`http-upstream`, `ws-upstream`, `lambda` (with `pass_through_headers`) and `fire-and-forget` send the client's headers to their backend, with `X-Forwarded-For` and `X-Real-IP` set to the client address the gateway resolved: the TCP peer, or behind a proxy listed in [`--trusted-proxies`](../reference/cli.md#client-address) the address that proxy reported. `X-Forwarded-Proto` and `X-Forwarded-Host` carry the scheme and host the client used, resolved the same way. The client's own `X-Forwarded-For`, `X-Real-IP` and `Forwarded` are not sent, so a backend can trust these headers from the gateway. The host is the request target's authority when it has one (an absolute-form target, or `:authority` on HTTP/2), else its `Host`. A request with no `Host` on HTTP/1.1, more than one, or one that is not `host[:port]` (userinfo, a path, spaces, only dots), and on HTTP/2 a `host` header that names another host than `:authority`, answers `400` before routing.
 
 ### mock
 
