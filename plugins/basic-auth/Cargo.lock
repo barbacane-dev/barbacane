@@ -14,7 +14,7 @@ dependencies = [
 
 [[package]]
 name = "barbacane-plugin-macros"
-version = "1.0.0-rc.7"
+version = "1.0.0-rc.8"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -23,7 +23,7 @@ dependencies = [
 
 [[package]]
 name = "barbacane-plugin-sdk"
-version = "1.0.0-rc.7"
+version = "1.0.0-rc.8"
 dependencies = [
  "barbacane-plugin-macros",
  "base64",

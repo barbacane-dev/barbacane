@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.8] - 2026-12-11
+
+Five security advisories are fixed, all found by an in-house penetration test of a running gateway before 1.0.0: [GHSA-67wr-365p-2h2h](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-67wr-365p-2h2h) (high), [GHSA-6pwm-h92w-f6wp](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-6pwm-h92w-f6wp) (medium), [GHSA-wm5c-mwfg-xqc5](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-wm5c-mwfg-xqc5) (medium), [GHSA-j49x-62w6-4fxc](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-j49x-62w6-4fxc) (medium) and [GHSA-mw68-wmhw-jm37](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-mw68-wmhw-jm37) (low). Three fixes are breaking: an encoded slash in a path parameter, a bracketed spelling of a declared query parameter or cookie, and a missing or malformed `Host` now answer 400. Each has an **Upgrade note (breaking)** below, and the [migration guide](docs/guide/migrating-to-1.0.md) covers them.
+
 ### Security
 
 - **data plane, compiler**: a path parameter that holds an encoded `/` or `\` (`%2F`, `%5C`, in either case) answers 400 unless its operation, or the document root, sets `x-barbacane-allow-encoded-slashes: true` ([GHSA-67wr-365p-2h2h](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-67wr-365p-2h2h)). The router keeps such a slash inside one segment, and `http-upstream` kept it encoded upstream (GHSA-gq38-frcm-29jm), but nginx, WSGI servers and other upstreams that decode `%2F` before routing read `/orders/export%2Fq4.csv`, routed to `/orders/{id}`, as `/orders/export/q4.csv`, another operation's path, past that operation's middlewares. A value of the extension other than `true` or `false` fails `compile` and `validate` with `E1021`.
@@ -1373,7 +1377,8 @@ Headline: AI gateway extensions land — caller-owned model, glob-based dynamic 
 - Comprehensive documentation
 - GitHub Actions CI
 
-[Unreleased]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.7...HEAD
+[Unreleased]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.8...HEAD
+[1.0.0-rc.8]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.7...v1.0.0-rc.8
 [1.0.0-rc.7]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.6...v1.0.0-rc.7
 [1.0.0-rc.6]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.5...v1.0.0-rc.6
 [1.0.0-rc.5]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.4...v1.0.0-rc.5

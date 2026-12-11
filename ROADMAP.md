@@ -63,9 +63,15 @@ Released on 2026-12-04.
 
 Released on 2026-12-09.
 
+### 1.0.0-rc.8
+
+- [x] **The pre-1.0 penetration test's findings**: five security advisories, each fix with a test that fails without it.
+
+Released on 2026-12-11.
+
 ### 1.0.0
 
-- [ ] 1.0.0 once 1.0.0-rc.7 has run without new findings: `latest` moves to 1.0, and the [stability policy](docs/reference/stability.md) applies.
+- [ ] 1.0.0 once 1.0.0-rc.8 has run without new findings: `latest` moves to 1.0, and the [stability policy](docs/reference/stability.md) applies.
 
 ---
 
