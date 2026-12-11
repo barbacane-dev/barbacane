@@ -88,6 +88,10 @@ explicit opt-in, and it is not silent: the compiler warns with the rule ids,
 the ids go into the manifest where the hash covers them, and the gateway logs
 them at WARN on every boot.
 
+## Bodies the rule set cannot read
+
+A request body is parsed by its media type before the rules run: urlencoded and multipart forms, JSON and XML. In blocking mode, a body its parser cannot read (malformed JSON, a byte order mark, `NaN`, nesting deeper than 128 levels, a broken multipart body) is refused with `400`, reported under rule id 200002, since the rules have not inspected it and an application may read it all the same. Detection-only mode lets it through and records it.
+
 ## Response-phase inspection
 
 Response-phase rules (CRS phases 3, 4 and 5) run on the response the same
