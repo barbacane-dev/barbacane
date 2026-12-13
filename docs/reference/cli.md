@@ -125,7 +125,7 @@ barbacane dev [OPTIONS]
 
 | Option | Required | Default | Description |
 |--------|----------|---------|-------------|
-| `--listen` | No | `0.0.0.0:8080` | Listen address |
+| `--listen` | No | `127.0.0.1:8080` | Listen address. Loopback by default, as the dev server shows error details, loads unsigned artifacts and calls plaintext upstreams; `0.0.0.0:8080` serves other hosts, such as from a container |
 | `--manifest`, `-m` | No | `barbacane.yaml` | Path to `barbacane.yaml` manifest |
 | `--spec`, `-s` | No | - | Override spec files (uses these instead of the manifest's `specs` folder) |
 | `--log-level` | No | `info` | Log level (trace, debug, info, warn, error) |
@@ -184,7 +184,7 @@ barbacane dev --debounce-ms 1000
 ```
 barbacane dev: loaded barbacane.yaml (2 spec(s), 3 plugin(s))
 barbacane dev: compiled 5 route(s) in 42ms
-barbacane dev: listening on http://0.0.0.0:8080
+barbacane dev: listening on http://127.0.0.1:8080
 barbacane dev: admin API on http://127.0.0.1:8081
 barbacane dev: watching barbacane.yaml, specs/, plugins/mock.wasm
 

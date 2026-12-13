@@ -626,8 +626,9 @@ enum Commands {
     /// file changes, and hot-reloads automatically. Equivalent to running
     /// compile + serve in a loop.
     Dev {
-        /// Listen address.
-        #[arg(long, default_value = "0.0.0.0:8080")]
+        /// Listen address. Loopback by default: the dev server shows error
+        /// details, loads unsigned artifacts and calls plaintext upstreams.
+        #[arg(long, default_value = "127.0.0.1:8080")]
         listen: String,
 
         /// Path to barbacane.yaml manifest.
