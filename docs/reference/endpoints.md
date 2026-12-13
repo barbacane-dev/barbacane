@@ -138,13 +138,11 @@ curl http://localhost:8080/__barbacane/specs/openapi | \
 
 ## Path Reservation
 
-The entire `/__barbacane/` prefix is reserved. Attempting to define operations under this path in your spec will result in undefined behavior (your routes may be shadowed by built-in endpoints).
-
-**Don't do this:**
+The entire `/__barbacane/` prefix is reserved for the built-in endpoints. An operation under it, under a server's base path included, fails compilation with `E1010`:
 
 ```yaml
 paths:
-  /__barbacane/custom:  # BAD: Reserved prefix
+  /__barbacane/custom:  # E1010: reserved prefix
     get:
       ...
 ```
