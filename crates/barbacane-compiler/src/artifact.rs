@@ -50,6 +50,28 @@ fn open_artifact(
     }))
 }
 
+/// The bytes of an archive member, read against `remaining` bytes of the
+/// expansion limit. Only a regular file is read: another member type, such as
+/// a GNU sparse member, can expand past what the gzip stream carries.
+fn read_member<R: Read>(entry: tar::Entry<'_, R>, remaining: u64) -> std::io::Result<Vec<u8>> {
+    if entry.header().entry_type() != tar::EntryType::Regular {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "an artifact member is not a regular file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    entry
+        .take(remaining.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > remaining {
+        return Err(std::io::Error::other(
+            "the artifact expands beyond its limit",
+        ));
+    }
+    Ok(bytes)
+}
+
 /// A reader that fails once it has yielded more than `limit` bytes.
 struct Bounded<R> {
     inner: R,
@@ -647,13 +669,10 @@ pub fn load_manifest(artifact_path: &Path) -> Result<Manifest, CompileError> {
     let mut archive = open_artifact(artifact_path, MAX_ARTIFACT_BYTES)?;
 
     for entry in archive.entries()? {
-        let mut entry = entry?;
-        let path = entry.path()?;
-
-        if path.to_str() == Some("manifest.json") {
-            let mut content = String::new();
-            entry.read_to_string(&mut content)?;
-            let manifest: Manifest = serde_json::from_str(&content)?;
+        let entry = entry?;
+        if entry.path()?.to_str() == Some("manifest.json") {
+            let content = read_member(entry, MAX_ARTIFACT_BYTES)?;
+            let manifest: Manifest = serde_json::from_slice(&content)?;
             return Ok(manifest);
         }
     }
@@ -690,13 +709,10 @@ pub fn load_routes(artifact_path: &Path) -> Result<CompiledRoutes, CompileError>
     let mut archive = open_artifact(artifact_path, MAX_ARTIFACT_BYTES)?;
 
     for entry in archive.entries()? {
-        let mut entry = entry?;
-        let path = entry.path()?;
-
-        if path.to_str() == Some("routes.json") {
-            let mut content = String::new();
-            entry.read_to_string(&mut content)?;
-            let routes: CompiledRoutes = serde_json::from_str(&content)?;
+        let entry = entry?;
+        if entry.path()?.to_str() == Some("routes.json") {
+            let content = read_member(entry, MAX_ARTIFACT_BYTES)?;
+            let routes: CompiledRoutes = serde_json::from_slice(&content)?;
             return Ok(routes);
         }
     }
@@ -743,16 +759,33 @@ impl ArtifactArchive {
         let unreadable = |e: std::io::Error| IntegrityError::Unreadable(e.to_string());
         let mut archive = open_artifact(artifact_path, limit).map_err(unreadable)?;
 
+        // The gzip stream is bounded by `limit`, and so are the members read
+        // from it: a member can expand past what the stream carries (a GNU
+        // sparse member fills its holes with zeros), so only regular files
+        // are read, each against what remains of the limit.
+        let mut remaining = limit;
         let mut members = BTreeMap::new();
         for entry in archive.entries().map_err(unreadable)? {
-            let mut entry = entry.map_err(unreadable)?;
+            let entry = entry.map_err(unreadable)?;
             let path = entry
                 .path()
                 .map_err(unreadable)?
                 .to_string_lossy()
                 .into_owned();
+            if entry.header().entry_type() != tar::EntryType::Regular {
+                return Err(IntegrityError::Malformed {
+                    path,
+                    reason: "not a regular file".to_string(),
+                });
+            }
             let mut bytes = Vec::new();
-            entry.read_to_end(&mut bytes).map_err(unreadable)?;
+            entry
+                .take(remaining.saturating_add(1))
+                .read_to_end(&mut bytes)
+                .map_err(unreadable)?;
+            remaining = remaining.checked_sub(bytes.len() as u64).ok_or_else(|| {
+                IntegrityError::Unreadable(format!("the artifact expands beyond {limit} bytes"))
+            })?;
             if members.insert(path.clone(), bytes).is_some() {
                 return Err(IntegrityError::DuplicateEntry { path });
             }
@@ -8530,6 +8563,63 @@ mod archive_verification_tests {
             ArtifactArchive::read_within(&path, 4 << 20),
             Err(IntegrityError::Unreadable(_))
         ));
+    }
+
+    /// A GNU sparse member whose one data block sits at the end of
+    /// `real_size` bytes: the reader fills the hole with zeros the gzip
+    /// stream does not carry.
+    fn sparse_header(name: &str, stored: u64, real_size: u64) -> [u8; 512] {
+        let mut header = [0u8; 512];
+        let mut put = |at: usize, value: &[u8]| header[at..at + value.len()].copy_from_slice(value);
+        put(0, name.as_bytes());
+        put(100, b"0000644\0");
+        put(108, b"0000000\0");
+        put(116, b"0000000\0");
+        put(124, format!("{stored:011o}\0").as_bytes());
+        put(136, b"00000000000\0");
+        put(148, b"        ");
+        put(156, b"S");
+        put(257, b"ustar  \0");
+        put(386, format!("{:011o}\0", real_size - stored).as_bytes());
+        put(398, format!("{stored:011o}\0").as_bytes());
+        put(483, format!("{real_size:011o}\0").as_bytes());
+        let sum: u32 = header.iter().map(|b| u32::from(*b)).sum();
+        header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        header
+    }
+
+    /// A member that expands past the limit out of a few hundred bytes of
+    /// gzip, which the gzip-level limit never sees, is refused before it is
+    /// expanded.
+    #[test]
+    fn a_sparse_member_is_refused() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("sparse.bca");
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&sparse_header("plugins/sparse.wasm", 512, 64 << 20));
+        raw.extend_from_slice(&[0u8; 512]);
+        {
+            let mut archive = tar::Builder::new(&mut raw);
+            archive.mode(tar::HeaderMode::Deterministic);
+            add_file_to_tar(&mut archive, "manifest.json", b"{}").unwrap();
+            archive.finish().unwrap();
+        }
+        let mut encoder = flate2::write::GzEncoder::new(
+            File::create(&path).unwrap(),
+            flate2::Compression::default(),
+        );
+        encoder.write_all(&raw).unwrap();
+        encoder.finish().unwrap();
+        assert!(std::fs::metadata(&path).unwrap().len() < 4 << 10);
+
+        match ArtifactArchive::read_within(&path, 1 << 20) {
+            Err(IntegrityError::Malformed { path, reason }) => {
+                assert_eq!(path, "plugins/sparse.wasm");
+                assert!(reason.contains("not a regular file"), "{reason}");
+            }
+            Err(other) => panic!("refused for another reason: {other}"),
+            Ok(_) => panic!("read a sparse member"),
+        }
     }
 
     #[test]

@@ -18,7 +18,7 @@ artifact.bca (tar.gz)
     └── ...
 ```
 
-An artifact expands to at most 256 MiB when decompressed, archive headers included. The data plane refuses a larger one when loading it, and a hot reload abandons a download past that size.
+An artifact expands to at most 256 MiB when decompressed, archive headers included, and its members, every one a regular file, to at most 256 MiB together. The data plane refuses a larger one, or one with another member type (a directory, a link, a sparse file), when loading it, and a hot reload abandons a download past that size.
 
 ## File Structure
 
