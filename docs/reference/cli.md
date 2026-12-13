@@ -754,7 +754,7 @@ barbacane serve --artifact api.bca \
 - Minimum TLS version: 1.3 (default) or 1.2 (via `--tls-min-version`)
 - Hybrid post-quantum key exchange (X25519MLKEM768) preferred; see [TLS policy](#tls-policy)
 - Modern cipher suites (via aws-lc-rs)
-- ALPN support for HTTP/2 and HTTP/1.1
+- ALPN support for HTTP/2 and HTTP/1.1: a connection speaks the protocol it negotiated, HTTP/2 after `h2` and HTTP/1.1 after `http/1.1` or none, and one whose first bytes are the other protocol is closed
 
 **Certificate Requirements:**
 - Certificate and key must be in PEM format
