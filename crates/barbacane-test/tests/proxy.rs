@@ -2146,6 +2146,23 @@ paths:
       responses:
         "200":
           description: OK
+  /plain/{name}:
+    get:
+      operationId: getPlain
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      x-barbacane-dispatch:
+        name: http-upstream
+        config:
+          url: "UPSTREAM"
+          timeout: 10.0
+      responses:
+        "200":
+          description: OK
   /raw/{path+}:
     get:
       operationId: getRaw
@@ -2359,6 +2376,44 @@ async fn test_an_encoded_slash_reaches_only_an_operation_that_allows_it() {
             "/public/1%252Fsecrets"
         ]
     );
+}
+
+/// A raw `\` in a path is the separator `%5C` spells, and a URL parser reads
+/// it as `/` on the way to the upstream: a path parameter holding one answers
+/// 400 unless the operation allows encoded slashes, which then receives it
+/// encoded.
+#[tokio::test]
+async fn test_a_raw_backslash_is_an_encoded_slash() {
+    use wiremock::matchers::any;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let upstream = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+        .mount(&upstream)
+        .await;
+    let (_tmp, spec) = upstream_paths_spec(&upstream.uri());
+    let gateway = TestGateway::from_spec(spec.to_str().unwrap())
+        .await
+        .expect("failed to start gateway");
+    let port = gateway.port();
+
+    for target in [
+        "/plain/1\\secrets",
+        "/files/1\\secrets",
+        "/raw/a\\b",
+        "/wild/a/b\\c",
+    ] {
+        assert_eq!(raw_get_status(port, target).await, 400, "{target}");
+    }
+    assert!(
+        received_targets(&upstream).await.is_empty(),
+        "the upstream received {:?}",
+        received_targets(&upstream).await
+    );
+
+    assert_eq!(raw_get_status(port, "/kept/1\\secrets").await, 200);
+    assert_eq!(received_targets(&upstream).await, ["/public/1%5Csecrets"]);
 }
 
 /// A `.` or `..` segment, in any spelling, is refused before routing: it
