@@ -274,6 +274,8 @@ Per-operation timeout for long-running operations, up to 60 seconds:
 
 #### Error Handling
 
+The upstream's response reaches the client without its hop-by-hop fields (RFC 9110 7.6.1): `Connection`, the fields it names, `Keep-Alive`, `Proxy-Connection`, `TE` and `Upgrade`. The gateway does the same for every dispatcher's response.
+
 The dispatcher returns RFC 9457 error responses:
 
 | Status | Condition |

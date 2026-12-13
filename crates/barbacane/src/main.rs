@@ -2726,19 +2726,37 @@ impl Gateway {
     /// Framing headers are left out: the plugin (or its upstream) may have set
     /// them for another body, and hyper computes them for the one it sends; a
     /// stale `content-length` would truncate the response after a middleware
-    /// such as `response-transformer` changed the body. A name or value the
-    /// `http` crate rejects (empty, whitespace, control byte, CR or LF) is left
-    /// out too: plugins are untrusted, and `http` defers that check to
-    /// `.body()`, where it would fail the response.
+    /// such as `response-transformer` changed the body. Hop-by-hop fields
+    /// (RFC 9110 7.6.1: `Connection`, the fields it names, `Keep-Alive`,
+    /// `Proxy-Connection`, `TE`, `Upgrade`) are left out, as they describe the
+    /// upstream's connection. A name or value the `http` crate rejects (empty,
+    /// whitespace, control byte, CR or LF) is left out too: plugins are
+    /// untrusted, and `http` defers that check to `.body()`, where it would
+    /// fail the response.
     fn plugin_header_fields(
         headers: &std::collections::BTreeMap<String, Vec<String>>,
     ) -> Vec<(HeaderName, HeaderValue)> {
+        let named_by_connection: Vec<String> = headers
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case("connection"))
+            .flat_map(|(_, values)| values.iter().flat_map(|value| value.split(',')))
+            .map(|token| token.trim().to_ascii_lowercase())
+            .filter(|token| !token.is_empty())
+            .collect();
         let mut fields = Vec::new();
         for (key, values) in headers {
+            let lower = key.to_ascii_lowercase();
             if matches!(
-                key.to_ascii_lowercase().as_str(),
-                "content-length" | "transfer-encoding" | "connection" | "keep-alive"
-            ) {
+                lower.as_str(),
+                "content-length"
+                    | "transfer-encoding"
+                    | "connection"
+                    | "keep-alive"
+                    | "proxy-connection"
+                    | "te"
+                    | "upgrade"
+            ) || named_by_connection.contains(&lower)
+            {
                 continue;
             }
             let Ok(name) = HeaderName::from_bytes(key.as_bytes()) else {
@@ -7745,6 +7763,33 @@ mod tests {
             .collect();
         assert_eq!(cookies, ["a=1; Path=/", "b=2; Path=/"]);
         assert_eq!(resp.headers().get("link").unwrap(), "</a>; rel=next");
+    }
+
+    /// RFC 9110 7.6.1: hop-by-hop fields, and the fields an upstream's
+    /// `Connection` names, are not forwarded to the client.
+    #[test]
+    fn build_response_from_plugin_drops_hop_by_hop_fields() {
+        let mut plugin_response = barbacane_wasm::Response::new(200);
+        plugin_response.set_header("connection", "keep-alive, X-Internal-Route");
+        plugin_response.set_header("x-internal-route", "db-7");
+        plugin_response.set_header("keep-alive", "timeout=5");
+        plugin_response.set_header("proxy-connection", "keep-alive");
+        plugin_response.set_header("upgrade", "h2c");
+        plugin_response.set_header("te", "trailers");
+        plugin_response.set_header("content-type", "text/plain");
+
+        let resp = Gateway::build_response_from_plugin(&plugin_response);
+        for name in [
+            "connection",
+            "x-internal-route",
+            "keep-alive",
+            "proxy-connection",
+            "upgrade",
+            "te",
+        ] {
+            assert!(resp.headers().get(name).is_none(), "{name} was forwarded");
+        }
+        assert_eq!(resp.headers().get("content-type").unwrap(), "text/plain");
     }
 
     #[test]
