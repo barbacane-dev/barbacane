@@ -155,8 +155,9 @@ impl TrustedProxies {
 pub struct Arrival {
     /// The listener terminates TLS.
     pub tls: bool,
-    /// The TCP peer is a trusted proxy, so the scheme and host it reports are
-    /// kept.
+    /// The TCP peer is a trusted proxy that reports in `X-Forwarded-*`
+    /// (`--client-ip-header x-forwarded-for`), so the scheme and host it
+    /// reports are kept. A proxy reporting in `Forwarded` is not read here.
     pub via_trusted_proxy: bool,
 }
 
@@ -164,7 +165,8 @@ pub struct Arrival {
 /// and host the client used, which is what plugins and upstreams see.
 ///
 /// Behind a trusted proxy, the values it sent are kept: the left-most of a
-/// comma-separated list, and a scheme only when it is `http` or `https`.
+/// comma-separated list, a scheme only when it is `http` or `https`, and a host
+/// only when it is `host[:port]`.
 /// Otherwise, and where the proxy sent none, the scheme is the listener's and
 /// the host is the request target's `authority` (an absolute-form target, or
 /// `:authority` on HTTP/2), which RFC 9112 §3.2.2 puts before `Host`, else the
@@ -188,6 +190,7 @@ pub fn resolve_forwarded(
         .filter(|scheme| scheme == "http" || scheme == "https")
         .unwrap_or_else(|| if arrival.tls { "https" } else { "http" }.to_string());
     let host = reported("x-forwarded-host")
+        .filter(|host| is_host_and_port(host))
         .or_else(|| authority.map(str::to_string))
         .or_else(|| headers.get("host").cloned());
 
@@ -695,6 +698,30 @@ mod tests {
             (Some("http".to_string()), None),
             "with no host at all, the client's x-forwarded-host is removed"
         );
+    }
+
+    #[test]
+    fn a_reported_host_that_is_not_a_host_is_not_kept() {
+        let proxied = Arrival {
+            tls: false,
+            via_trusted_proxy: true,
+        };
+        for reported in [
+            "evil.example/reset",
+            "user@evil.example",
+            "evil example",
+            "\"evil.example\"",
+        ] {
+            assert_eq!(
+                forwarded(
+                    &[("host", "internal.lb"), ("x-forwarded-host", reported)],
+                    proxied,
+                    None
+                ),
+                some("http", "internal.lb"),
+                "{reported}"
+            );
+        }
     }
 
     #[test]

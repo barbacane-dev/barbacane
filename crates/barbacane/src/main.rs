@@ -1471,7 +1471,8 @@ impl Gateway {
         let start_time = Instant::now();
         let arrival = Arrival {
             tls,
-            via_trusted_proxy: client_addr.is_some_and(|peer| trusted_proxies.trusts(peer.ip())),
+            via_trusted_proxy: trusted_proxies.header() == ClientIpHeader::XForwardedFor
+                && client_addr.is_some_and(|peer| trusted_proxies.trusts(peer.ip())),
         };
         let client_ip = client_addr.map(|peer| {
             trusted_proxies.client_ip_of_values(
