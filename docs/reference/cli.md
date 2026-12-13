@@ -53,7 +53,7 @@ The `--fetch-plugins` flag downloads official Barbacane plugins from the GitHub 
 - **mock** — Returns static responses (useful for testing and mocking)
 - **http-upstream** — Proxies requests to HTTP/HTTPS backends
 
-Downloaded plugins are placed in the `plugins/` directory and automatically configured in `barbacane.yaml`.
+Each plugin is kept only when its SHA-256 matches the one the release lists in `plugin-checksums.txt`; a download larger than 32 MiB, or slower than 60 seconds, is abandoned. Downloaded plugins are placed in the `plugins/` directory and automatically configured in `barbacane.yaml`.
 
 ```bash
 # Create project with plugins downloaded

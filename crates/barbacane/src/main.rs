@@ -4229,43 +4229,90 @@ const PLUGIN_RELEASE_BASE: &str = concat!(
     env!("CARGO_PKG_VERSION")
 );
 
-/// The download URL of an official plugin's `filename`.
-fn plugin_url(filename: &str) -> String {
-    format!("{PLUGIN_RELEASE_BASE}/{filename}")
-}
+/// The file a release lists its plugins' SHA-256 digests in.
+const PLUGIN_CHECKSUMS: &str = "plugin-checksums.txt";
 
-/// Download a plugin from GitHub releases.
-async fn download_plugin(name: &str, filename: &str, dest_dir: &Path) -> Result<(), String> {
-    let url = plugin_url(filename);
-    let dest_path = dest_dir.join(filename);
+/// Largest file `init` downloads.
+const MAX_PLUGIN_DOWNLOAD_BYTES: usize = 32 << 20;
 
-    eprint!("  Downloading {}...", name);
+/// How long one download may take.
+const PLUGIN_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
 
-    let client = reqwest::Client::new();
+/// `url`'s body, at most [`MAX_PLUGIN_DOWNLOAD_BYTES`], within
+/// [`PLUGIN_DOWNLOAD_TIMEOUT`].
+async fn fetch_bounded(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
+    use futures_util::StreamExt;
     let response = client
-        .get(&url)
+        .get(url)
+        .timeout(PLUGIN_DOWNLOAD_TIMEOUT)
         .send()
         .await
-        .map_err(|e| format!("failed to fetch {}: {}", url, e))?;
-
+        .map_err(|e| format!("failed to fetch {url}: {e}"))?;
     if !response.status().is_success() {
         return Err(format!(
-            "failed to download {}: HTTP {}",
-            filename,
+            "failed to download {url}: HTTP {}",
             response.status()
         ));
     }
+    let mut body = Vec::new();
+    let mut chunks = response.bytes_stream();
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk.map_err(|e| format!("failed to read {url}: {e}"))?;
+        if body.len() + chunk.len() > MAX_PLUGIN_DOWNLOAD_BYTES {
+            return Err(format!(
+                "{url} is larger than {MAX_PLUGIN_DOWNLOAD_BYTES} bytes"
+            ));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
 
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| format!("failed to read response: {}", e))?;
+/// The SHA-256 digests a release lists for its plugins, by file name.
+async fn plugin_checksums(
+    client: &reqwest::Client,
+    base: &str,
+) -> Result<HashMap<String, String>, String> {
+    let listing = fetch_bounded(client, &format!("{base}/{PLUGIN_CHECKSUMS}")).await?;
+    Ok(String::from_utf8_lossy(&listing)
+        .lines()
+        .filter_map(|line| {
+            let (digest, name) = line.split_once(char::is_whitespace)?;
+            Some((
+                name.trim().trim_start_matches('*').to_string(),
+                digest.to_ascii_lowercase(),
+            ))
+        })
+        .collect())
+}
 
+/// Download the plugin `filename` from the release at `base` into `dest_dir`,
+/// once its SHA-256 matches the one the release lists.
+async fn download_plugin(
+    client: &reqwest::Client,
+    base: &str,
+    checksums: &HashMap<String, String>,
+    filename: &str,
+    dest_dir: &Path,
+) -> Result<usize, String> {
+    let expected = checksums
+        .get(filename)
+        .ok_or_else(|| format!("{PLUGIN_CHECKSUMS} does not list {filename}"))?;
+    let bytes = fetch_bounded(client, &format!("{base}/{filename}")).await?;
+    let actual = hex::encode(aws_lc_rs::digest::digest(
+        &aws_lc_rs::digest::SHA256,
+        &bytes,
+    ));
+    if &actual != expected {
+        return Err(format!(
+            "{filename} does not match its checksum: {PLUGIN_CHECKSUMS} lists {expected}, the \
+             download is {actual}"
+        ));
+    }
+    let dest_path = dest_dir.join(filename);
     std::fs::write(&dest_path, &bytes)
         .map_err(|e| format!("failed to write {}: {}", dest_path.display(), e))?;
-
-    eprintln!(" done ({} bytes)", bytes.len());
-    Ok(())
+    Ok(bytes.len())
 }
 
 /// Run the init command.
@@ -4321,14 +4368,32 @@ async fn run_init(name: &str, template: &str, fetch_plugins: bool) -> ExitCode {
     let mut downloaded_plugins = Vec::new();
     if fetch_plugins {
         eprintln!("Fetching official plugins...");
-        for (plugin_name, filename) in OFFICIAL_PLUGINS {
-            match download_plugin(plugin_name, filename, &plugins_dir).await {
-                Ok(()) => downloaded_plugins.push((*plugin_name, *filename)),
-                Err(e) => {
-                    eprintln!(" failed");
-                    eprintln!("warning: {}", e);
+        let client = reqwest::Client::new();
+        match plugin_checksums(&client, PLUGIN_RELEASE_BASE).await {
+            Ok(checksums) => {
+                for (plugin_name, filename) in OFFICIAL_PLUGINS {
+                    eprint!("  Downloading {plugin_name}...");
+                    match download_plugin(
+                        &client,
+                        PLUGIN_RELEASE_BASE,
+                        &checksums,
+                        filename,
+                        &plugins_dir,
+                    )
+                    .await
+                    {
+                        Ok(size) => {
+                            eprintln!(" done ({size} bytes)");
+                            downloaded_plugins.push((*plugin_name, *filename));
+                        }
+                        Err(e) => {
+                            eprintln!(" failed");
+                            eprintln!("warning: {}", e);
+                        }
+                    }
                 }
             }
+            Err(e) => eprintln!("warning: {e}"),
         }
         if downloaded_plugins.is_empty() {
             eprintln!("warning: no plugins were downloaded");
@@ -7088,9 +7153,9 @@ mod init_tests {
     #[test]
     fn plugins_come_from_the_release_of_this_version() {
         assert_eq!(
-            super::plugin_url("mock.wasm"),
+            super::PLUGIN_RELEASE_BASE,
             format!(
-                "https://github.com/barbacane-dev/barbacane/releases/download/v{}/mock.wasm",
+                "https://github.com/barbacane-dev/barbacane/releases/download/v{}",
                 env!("CARGO_PKG_VERSION")
             )
         );
@@ -7878,6 +7943,87 @@ mod tests {
         assert!(
             !head.contains("dp-secret-key-0123"),
             "the key went to another origin: {head}"
+        );
+    }
+
+    /// A local release: each path answers the bytes `files` gives it.
+    async fn serve_files(files: Vec<(&'static str, Vec<u8>)>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
+                let body = files
+                    .iter()
+                    .find(|(p, _)| *p == path)
+                    .map(|(_, b)| b.clone());
+                let response = match body {
+                    Some(body) => {
+                        let mut r = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        )
+                        .into_bytes();
+                        r.extend_from_slice(&body);
+                        r
+                    }
+                    None => {
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_vec()
+                    }
+                };
+                let _ = socket.write_all(&response).await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    /// `init --fetch-plugins` keeps a plugin only when its SHA-256 is the one
+    /// the release lists for it.
+    #[tokio::test]
+    async fn a_fetched_plugin_must_match_the_release_checksum() {
+        let genuine = b"\0asm genuine module".to_vec();
+        let swapped = b"\0asm another module".to_vec();
+        let digest = hex::encode(aws_lc_rs::digest::digest(
+            &aws_lc_rs::digest::SHA256,
+            &genuine,
+        ));
+        let listing = format!("{digest}  mock.wasm\n{digest}  http-upstream.wasm\n").into_bytes();
+        let base = serve_files(vec![
+            ("/plugin-checksums.txt", listing),
+            ("/mock.wasm", genuine.clone()),
+            ("/http-upstream.wasm", swapped),
+        ])
+        .await;
+        let client = reqwest::Client::new();
+        let checksums = plugin_checksums(&client, &base).await.expect("checksums");
+        let dir = tempfile::tempdir().unwrap();
+
+        assert_eq!(
+            download_plugin(&client, &base, &checksums, "mock.wasm", dir.path()).await,
+            Ok(genuine.len())
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("mock.wasm")).unwrap(),
+            genuine
+        );
+
+        let refused =
+            download_plugin(&client, &base, &checksums, "http-upstream.wasm", dir.path()).await;
+        assert!(
+            refused.is_err(),
+            "a module that differs from its checksum was kept"
+        );
+        assert!(!dir.path().join("http-upstream.wasm").exists());
+
+        let unlisted = download_plugin(&client, &base, &checksums, "other.wasm", dir.path()).await;
+        assert!(
+            unlisted.is_err(),
+            "a module the release does not list was kept"
         );
     }
 
