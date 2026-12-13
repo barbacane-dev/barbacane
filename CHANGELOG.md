@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.9] - 2026-12-13
+
+Five security advisories are fixed, all found by the second round of an in-house penetration test of a running gateway before 1.0.0: [GHSA-4fqm-wx6g-mh6v](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-4fqm-wx6g-mh6v) (medium), [GHSA-cvwm-578m-cm5x](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-cvwm-578m-cm5x) (medium), [GHSA-88jc-f29m-97wp](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-88jc-f29m-97wp) (medium), [GHSA-mx34-f547-2vv9](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-mx34-f547-2vv9) (medium) and [GHSA-hqvj-8px9-w43g](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-hqvj-8px9-w43g) (low). With the WAF blocking, the Core Rule Set's content type, charset and extension policies now apply, and a body the WAF cannot parse or holding more than 1,000 arguments answers 400; an `env://` reference may not name a `BARBACANE_*` variable. Each breaking change has an **Upgrade note (breaking)** below, and the [migration guide](docs/guide/migrating-to-1.0.md) covers them. The WAF engine fixes ship in barbacane-waf 0.1.2 and barbacane-libinjection 0.1.4.
+
 ### Security
 
 - **data plane**: behind `--trusted-proxies`, a forwarding header line holding a byte outside visible ASCII no longer hides the hops to its right ([GHSA-88jc-f29m-97wp](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-88jc-f29m-97wp)). The whole line was read as empty and the request attributed to the proxy, so a client sending `X-Forwarded-For: \xff` to a proxy that appends the client to the same line escaped an `ip-restriction` denial and its own `rate-limit` bucket, and passed an allow rule covering the proxy. Each hop is read on its own; an unreadable one still ends the walk at the trusted hop to its right.
@@ -1398,7 +1402,8 @@ Headline: AI gateway extensions land — caller-owned model, glob-based dynamic 
 - Comprehensive documentation
 - GitHub Actions CI
 
-[Unreleased]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.8...HEAD
+[Unreleased]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.9...HEAD
+[1.0.0-rc.9]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.8...v1.0.0-rc.9
 [1.0.0-rc.8]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.7...v1.0.0-rc.8
 [1.0.0-rc.7]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.6...v1.0.0-rc.7
 [1.0.0-rc.6]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.5...v1.0.0-rc.6

@@ -69,9 +69,15 @@ Released on 2026-12-09.
 
 Released on 2026-12-11.
 
+### 1.0.0-rc.9
+
+- [x] **The penetration test's second round**: the web application firewall, artifacts, the plugin sandbox, every outbound client, the control-plane link and the plugins the first round left out; five security advisories, each fix with a test that fails without it.
+
+Released on 2026-12-13.
+
 ### 1.0.0
 
-- [ ] 1.0.0 once 1.0.0-rc.8 has run without new findings: `latest` moves to 1.0, and the [stability policy](docs/reference/stability.md) applies.
+- [ ] 1.0.0 once 1.0.0-rc.9 has run without new findings: `latest` moves to 1.0, and the [stability policy](docs/reference/stability.md) applies.
 
 ---
 
