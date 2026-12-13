@@ -681,7 +681,7 @@ impl OperationValidator {
             return Ok(());
         };
         let value: Value = if base_ct.contains("json") {
-            match serde_json::from_slice(body) {
+            match parse_json(body) {
                 Ok(v) => v,
                 Err(e) => {
                     return Err(vec![ValidationError2::InvalidBody(format!(
@@ -731,6 +731,89 @@ impl OperationValidator {
         self.validate_cookies(headers)?;
         self.validate_body(content_type, body)?;
         Ok(())
+    }
+}
+
+/// A JSON document, refused when an object names a member twice (after its
+/// escapes are decoded). RFC 8259 leaves the meaning of such an object to the
+/// parser, and parsers disagree: serde_json and Go's encoding/json keep the
+/// last member, buger/jsonparser and valyala/fastjson the first, so the schema
+/// would check another value than some upstreams read.
+fn parse_json(body: &[u8]) -> Result<Value, serde_json::Error> {
+    let mut deserializer = serde_json::Deserializer::from_slice(body);
+    let UniqueMembers(value) = serde::Deserialize::deserialize(&mut deserializer)?;
+    deserializer.end()?;
+    Ok(value)
+}
+
+/// A JSON value whose objects name each member once.
+struct UniqueMembers(Value);
+
+impl<'de> serde::Deserialize<'de> for UniqueMembers {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer
+            .deserialize_any(UniqueMembersVisitor)
+            .map(UniqueMembers)
+    }
+}
+
+struct UniqueMembersVisitor;
+
+impl<'de> serde::de::Visitor<'de> for UniqueMembersVisitor {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a JSON value")
+    }
+
+    fn visit_bool<E>(self, v: bool) -> Result<Value, E> {
+        Ok(Value::Bool(v))
+    }
+
+    fn visit_i64<E>(self, v: i64) -> Result<Value, E> {
+        Ok(Value::from(v))
+    }
+
+    fn visit_u64<E>(self, v: u64) -> Result<Value, E> {
+        Ok(Value::from(v))
+    }
+
+    fn visit_f64<E>(self, v: f64) -> Result<Value, E> {
+        Ok(Value::from(v))
+    }
+
+    fn visit_str<E>(self, v: &str) -> Result<Value, E> {
+        Ok(Value::String(v.to_owned()))
+    }
+
+    fn visit_string<E>(self, v: String) -> Result<Value, E> {
+        Ok(Value::String(v))
+    }
+
+    fn visit_unit<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        let mut items = Vec::new();
+        while let Some(UniqueMembers(item)) = seq.next_element()? {
+            items.push(item);
+        }
+        Ok(Value::Array(items))
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        let mut members = serde_json::Map::new();
+        while let Some(name) = map.next_key::<String>()? {
+            if members.contains_key(&name) {
+                return Err(serde::de::Error::custom(format_args!(
+                    "member {name:?} appears twice"
+                )));
+            }
+            let UniqueMembers(value) = map.next_value()?;
+            members.insert(name, value);
+        }
+        Ok(Value::Object(members))
     }
 }
 
@@ -1406,6 +1489,58 @@ mod tests {
         assert!(validator
             .validate_body(Some("application/xml"), b"<a/>")
             .is_ok());
+    }
+
+    /// RFC 8259 leaves the meaning of a member named twice to the parser, and
+    /// parsers disagree: serde_json and Go's encoding/json keep the last,
+    /// buger/jsonparser and valyala/fastjson the first.
+    #[test]
+    fn a_json_body_naming_a_member_twice_is_refused() {
+        use barbacane_compiler::ContentSchema;
+        use std::collections::BTreeMap;
+
+        let schema = serde_json::json!({
+            "type": "object",
+            "required": ["role"],
+            "properties": { "role": { "enum": ["user"] } }
+        });
+        let mut content = BTreeMap::new();
+        content.insert(
+            "application/json".to_string(),
+            ContentSchema {
+                schema: Some(schema),
+            },
+        );
+        let request_body = RequestBody {
+            required: true,
+            content,
+        };
+        let validator = OperationValidator::new(&[], Some(&request_body)).unwrap();
+
+        for body in [
+            &br#"{"role":"admin","role":"user"}"#[..],
+            br#"{"role":"admin","r\u006fle":"user"}"#,
+            br#"{"role":"user","x":{"a":1,"a":2}}"#,
+            br#"{"role":"user","x":[{"a":1,"a":2}]}"#,
+        ] {
+            let result = validator.validate_body(Some("application/json"), body);
+            assert!(
+                result.is_err(),
+                "{} was admitted",
+                String::from_utf8_lossy(body)
+            );
+        }
+        for body in [
+            &br#"{"role":"user"}"#[..],
+            br#"{"role":"user","x":{"role":"user"},"y":[{"a":1},{"a":2}]}"#,
+        ] {
+            let result = validator.validate_body(Some("application/json"), body);
+            assert!(
+                result.is_ok(),
+                "{} was refused: {result:?}",
+                String::from_utf8_lossy(body)
+            );
+        }
     }
 
     #[test]
