@@ -69,9 +69,10 @@ pub enum CompileError {
     #[error("E1050: ambiguous route: {0}")]
     AmbiguousRoute(String),
 
-    /// E1056: A declared header name is in the `x-auth-*` namespace, which
-    /// belongs to the auth plugins' output. A spec able to declare one would let
-    /// a client supply an identity the gateway trusts.
+    /// E1056: A declared header name, or one `request-transformer` writes, is
+    /// in the `x-auth-*` namespace, which belongs to the auth plugins' output.
+    /// A spec able to declare or write one would let a client supply an
+    /// identity the gateway trusts.
     #[error("E1056: reserved header name, x-auth-* belongs to auth plugins: {0}")]
     ReservedHeaderName(String),
 
@@ -81,10 +82,11 @@ pub enum CompileError {
     #[error("E1057: authentication plugin without a security requirement: {0}")]
     MissingSecurityRequirement(String),
 
-    /// E1034: A caching middleware runs before an authentication middleware
-    /// in an operation's chain. A cache hit ends the chain, so a cached
-    /// response would answer a request that was never authenticated.
-    #[error("E1034: cache before authentication: {0}")]
+    /// E1034: A caching middleware runs before an authentication middleware,
+    /// or one deciding access, in an operation's chain. A cache hit ends the
+    /// chain, so a cached response would answer a request that was never
+    /// checked.
+    #[error("E1034: cache before an access check: {0}")]
     CacheBeforeAuthentication(String),
 
     /// E1023: A plugin's configuration does not satisfy the JSON Schema the

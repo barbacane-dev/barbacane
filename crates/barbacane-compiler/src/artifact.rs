@@ -1109,6 +1109,16 @@ fn compile_inner(
         .filter(|p| p.category.as_deref() == Some(CACHING_CATEGORY))
         .map(|p| p.name.as_str())
         .collect();
+    // Plugins that decide whether a client gets an answer, besides the ones
+    // that authenticate it: a cached response must not skip them either.
+    let access_plugins: HashSet<&str> = plugins
+        .iter()
+        .filter(|p| {
+            p.category.as_deref() == Some(AUTHORIZATION_CATEGORY)
+                || ACCESS_DECIDING_PLUGINS.contains(&p.name.as_str())
+        })
+        .map(|p| p.name.as_str())
+        .collect();
 
     // A bundle can arrive without the files those two read, as it does from the
     // control plane, whose registry stores neither. Neither check then applies
@@ -1415,23 +1425,36 @@ fn compile_inner(
             }
 
             // A cache hit ends the chain, so a caching middleware before an
-            // authentication middleware would answer requests it never
-            // authenticated (E1034).
+            // authentication middleware, or one deciding access, would answer
+            // requests it never checked (E1034).
             let plugin_key = |name: &str| crate::manifest::normalize_plugin_name(name);
             if let Some(cache_at) = middlewares
                 .iter()
                 .position(|m| caching_plugins.contains(plugin_key(&m.name).as_str()))
             {
-                if let Some(authentication) = middlewares[cache_at + 1..]
-                    .iter()
-                    .find(|m| authentication_plugins.contains_key(plugin_key(&m.name).as_str()))
-                {
+                if let Some(decision) = middlewares[cache_at + 1..].iter().find(|m| {
+                    let key = plugin_key(&m.name);
+                    authentication_plugins.contains_key(key.as_str())
+                        || access_plugins.contains(key.as_str())
+                }) {
                     return Err(CompileError::CacheBeforeAuthentication(format!(
                         "{location}: '{}' runs before '{}', so a cached response would answer \
-                         requests '{}' never authenticated. Put the cache after it, at the \
-                         operation's level when authentication is set there",
-                        middlewares[cache_at].name, authentication.name, authentication.name
+                         requests '{}' never checked. Put the cache after it, at the \
+                         operation's level when it is set there",
+                        middlewares[cache_at].name, decision.name, decision.name
                     )));
+                }
+            }
+
+            // request-transformer may not write an identity header, which acl,
+            // cel, the cache and upstreams read as what an auth plugin set
+            // (E1056).
+            for middleware in &middlewares {
+                if plugin_key(&middleware.name) != "request-transformer" {
+                    continue;
+                }
+                for name in transformer_written_headers(&middleware.config) {
+                    reserved_checked(&name, &format!("{location}: request-transformer writes"))?;
                 }
             }
 
@@ -2660,6 +2683,12 @@ const AUTHENTICATION_CATEGORY: &str = "authentication";
 /// The family of a plugin that can answer a request from stored responses.
 const CACHING_CATEGORY: &str = "caching";
 
+/// The plugin family whose members decide whether a client may have an answer.
+const AUTHORIZATION_CATEGORY: &str = "authorization";
+
+/// Plugins outside the authorization family that refuse clients too.
+const ACCESS_DECIDING_PLUGINS: [&str; 2] = ["ip-restriction", "bot-detection"];
+
 /// The request headers the operation's own security requirement names.
 ///
 /// Only schemes that put the credential in a header, so a requirement naming a
@@ -2995,6 +3024,29 @@ fn operation_header_allowlist(
     }
 
     Ok(allow)
+}
+
+/// The request header names a request-transformer configuration writes: the
+/// keys of `headers.add` and `headers.set`, and the new names of
+/// `headers.rename`.
+fn transformer_written_headers(config: &serde_json::Value) -> Vec<String> {
+    let Some(headers) = config.get("headers") else {
+        return Vec::new();
+    };
+    let keys = ["add", "set"]
+        .into_iter()
+        .filter_map(|field| headers.get(field)?.as_object())
+        .flat_map(|fields| fields.keys().cloned());
+    let renamed = headers
+        .get("rename")
+        .and_then(serde_json::Value::as_object)
+        .into_iter()
+        .flat_map(|fields| {
+            fields
+                .values()
+                .filter_map(|v| v.as_str().map(str::to_string))
+        });
+    keys.chain(renamed).collect()
 }
 
 /// Lowercase a header name, refusing the namespace the auth plugins own.
@@ -4621,6 +4673,128 @@ paths:
             "got: {:?}",
             result.warnings
         );
+    }
+
+    /// request-transformer may not write an `x-auth-*` header: auth plugins
+    /// write those, and acl, cel, the cache and upstreams read them as the
+    /// identity (E1056).
+    #[test]
+    fn a_transformer_writing_an_identity_header_is_refused() {
+        let bundle = |name: &str, kind: &str| PluginBundle {
+            name: name.to_string(),
+            version: "1.0.0".to_string(),
+            plugin_type: kind.to_string(),
+            category: None,
+            implements: vec![],
+            wasm_bytes: crate::abi::test_module(kind),
+            body_access: false,
+            host_functions: vec![],
+            limits: DeclaredLimits::default(),
+            secret_fields: vec![],
+            config_schema: None,
+        };
+        let plugins = vec![
+            bundle("request-transformer", "middleware"),
+            bundle("mock", "dispatcher"),
+        ];
+        let compile_with = |headers: &str| {
+            let temp = TempDir::new().unwrap();
+            let spec = format!(
+                r#"openapi: "3.1.0"
+info: {{ title: T, version: "1" }}
+paths:
+  /thing:
+    get:
+      x-barbacane-middlewares:
+        - name: request-transformer
+          config: {{ headers: {headers} }}
+      x-barbacane-dispatch:
+        name: mock
+"#
+            );
+            let spec_path = create_test_spec(temp.path(), "test.yaml", &spec);
+            compile(
+                &[spec_path.as_path()],
+                &plugins,
+                &temp.path().join("artifact.bca"),
+                &CompileOptions::default(),
+            )
+            .map(|_| ())
+        };
+        for headers in [
+            "{ rename: { x-user: x-auth-consumer } }",
+            "{ add: { X-Auth-Consumer-Groups: admins } }",
+            "{ set: { x-auth-claims: '{}' } }",
+        ] {
+            let refused = compile_with(headers);
+            assert!(
+                matches!(refused, Err(CompileError::ReservedHeaderName(_))),
+                "{headers}: {refused:?}"
+            );
+        }
+        let admitted = compile_with("{ add: { x-gateway: barbacane }, rename: { x-a: x-b } }");
+        assert!(admitted.is_ok(), "{admitted:?}");
+    }
+
+    /// A cache hit ends the chain before any access decision: an authorization
+    /// plugin, ip-restriction or bot-detection after the cache would be skipped
+    /// for every client but the first (E1034).
+    #[test]
+    fn a_cache_before_an_access_decision_is_refused() {
+        let bundle = |name: &str, category: Option<&str>, kind: &str| PluginBundle {
+            name: name.to_string(),
+            version: "1.0.0".to_string(),
+            plugin_type: kind.to_string(),
+            category: category.map(str::to_string),
+            implements: vec![],
+            wasm_bytes: crate::abi::test_module(kind),
+            body_access: false,
+            host_functions: vec![],
+            limits: DeclaredLimits::default(),
+            secret_fields: vec![],
+            config_schema: None,
+        };
+        let plugins = vec![
+            bundle("memo-cache", Some(CACHING_CATEGORY), "middleware"),
+            bundle("policy", Some("authorization"), "middleware"),
+            bundle("ip-restriction", Some("traffic-control"), "middleware"),
+            bundle("bot-detection", Some("traffic-control"), "middleware"),
+            bundle("rate-limit", Some("traffic-control"), "middleware"),
+            bundle("mock", None, "dispatcher"),
+        ];
+        let compile_with = |chain: &str| {
+            let temp = TempDir::new().unwrap();
+            let spec = format!(
+                r#"openapi: "3.1.0"
+info: {{ title: T, version: "1" }}
+paths:
+  /thing:
+    get:
+      x-barbacane-middlewares: [{chain}]
+      x-barbacane-dispatch:
+        name: mock
+"#
+            );
+            let spec_path = create_test_spec(temp.path(), "test.yaml", &spec);
+            compile(
+                &[spec_path.as_path()],
+                &plugins,
+                &temp.path().join("artifact.bca"),
+                &CompileOptions::default(),
+            )
+            .map(|_| ())
+        };
+        for decision in ["policy", "ip-restriction", "bot-detection"] {
+            let refused = compile_with(&format!("{{name: memo-cache}}, {{name: {decision}}}"));
+            assert!(
+                matches!(refused, Err(CompileError::CacheBeforeAuthentication(_))),
+                "{decision}: {refused:?}"
+            );
+            let admitted = compile_with(&format!("{{name: {decision}}}, {{name: memo-cache}}"));
+            assert!(admitted.is_ok(), "{decision} first: {admitted:?}");
+        }
+        let admitted = compile_with("{name: memo-cache}, {name: rate-limit}");
+        assert!(admitted.is_ok(), "a cache before rate-limit: {admitted:?}");
     }
 
     /// A cache hit ends the chain, so a caching middleware may not run before

@@ -264,7 +264,7 @@ plugins and builds an artifact.
 | E1031 | Extension | Plaintext `http://` or `ws://` URL a dispatcher or middleware calls (`url`, `endpoints[].url`, `endpoint`, `opa_url`, `issuer_url`, `introspection_endpoint`) not allowed (use `--allow-plaintext` to override) |
 | E1032 | Security | An operation runs an authentication middleware that reads none of the schemes its `security` requirement names |
 | E1033 | Security | An operation requires a credential and runs no authentication middleware (warning) |
-| E1034 | Security | A caching middleware runs before an authentication middleware in an operation's chain, so a cached response would answer a request that was never authenticated |
+| E1034 | Security | A caching middleware runs before an authentication middleware, an authorization middleware (`acl`, `cel`, `opa-authz`), `ip-restriction` or `bot-detection` in an operation's chain, so a cached response would answer a request that was never checked |
 | E1040 | Manifest | Plugin used in spec but not declared in `barbacane.yaml` |
 | E1043 | Plugin | A plugin imports a function the gateway does not provide: anything outside the `barbacane` host functions and the supported WASI functions (see the [plugin guide](../contributing/plugins.md#wasi)) |
 | E1044 | Plugin | Limits for a plugin, in its `plugin.toml`, in `barbacane.yaml` or on the control plane, name an unknown key, or a value below 1 or above the gateway's ceiling (see the [plugin guide](../contributing/plugins.md#resource-limits)) |
@@ -277,7 +277,7 @@ plugins and builds an artifact.
 | E1052 | Schema | A request schema holds more than 1024 properties, counting the definitions it references |
 | E1054 | Routing | Invalid path template (unbalanced braces, empty param name, duplicate param, `{param+}` not last segment, multiple wildcards, more than one parameter in a segment), or a path parameter the template does not name |
 | E1055 | Spec validity | Two operations share an `operationId`, in one spec or several |
-| E1056 | Headers | A declared header name is in the reserved `x-auth-*` namespace |
+| E1056 | Headers | A declared header name, or one `request-transformer` writes (`headers.add`, `headers.set`, the new name of `headers.rename`), is in the reserved `x-auth-*` namespace |
 | E1057 | Security | An operation runs an authentication middleware without a `security` requirement |
 | E1058 | Spec validity | Two specs share a file name; the artifact stores each spec by its name |
 | E1059 | Schema | A request schema cannot be enforced: its `$schema` names neither a JSON Schema draft nor an OpenAPI dialect, it refers to a resource outside the spec, or it does not compile (an invalid `pattern`, for one) |
