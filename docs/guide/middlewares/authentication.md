@@ -201,7 +201,7 @@ x-barbacane-middlewares:
 | `issuer_url` | string | **required** | OIDC issuer URL (e.g., `https://accounts.google.com`) |
 | `audience` | string | - | Expected `aud` claim. If set, tokens must match |
 | `required_scopes` | string | - | Space-separated required scopes |
-| `issuer_override` | string | - | Override expected `iss` claim (for split-network setups like Docker). Empty means unset, so an `env://` reference to an empty variable falls back to the discovery issuer |
+| `issuer_override` | string | - | Override expected `iss` claim (for split-network setups like Docker). Empty means unset, so an `env://` reference to an empty variable falls back to the discovery issuer. The discovery document must name this issuer, or `issuer_url` when it is unset, a trailing `/` aside (OpenID Connect Discovery 4.3); a document naming another is not used, and tokens are refused as when discovery fails |
 | `clock_skew_seconds` | integer | `60` | Clock skew tolerance for `exp`/`nbf` validation |
 | `jwks_refresh_seconds` | integer | `300` | How long the discovery document and the JWKS are kept, shared by every request, before they are fetched again (seconds) |
 | `timeout` | float | `5.0` | HTTP timeout for discovery and JWKS calls (seconds), at most 60 |
