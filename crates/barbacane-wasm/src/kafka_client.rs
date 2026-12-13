@@ -29,6 +29,11 @@ const MAX_KAFKA_CONNECTIONS: usize = 256;
 /// Timeout for an individual produce operation.
 const PRODUCE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long one publish may take in all: connecting, reading the topic's
+/// partitions and producing. A broker that accepts a connection and never
+/// answers holds a blocking thread no longer than this.
+const PUBLISH_DEADLINE: Duration = Duration::from_secs(15);
+
 /// How long a topic's partition count is used before it is read again, so
 /// partitions an operator adds are used within it.
 const PARTITIONS_TTL: Duration = Duration::from_secs(60);
@@ -51,6 +56,8 @@ pub struct KafkaPublisher {
     partitions: Mutex<HashMap<(String, String), (usize, Instant)>>,
     /// The next partition a record without a key goes to.
     next_partition: AtomicUsize,
+    /// How long one publish may take in all.
+    deadline: Duration,
 }
 
 impl KafkaPublisher {
@@ -78,6 +85,7 @@ impl KafkaPublisher {
             relay: Mutex::new(None),
             partitions: Mutex::new(HashMap::new()),
             next_partition: AtomicUsize::new(0),
+            deadline: PUBLISH_DEADLINE,
         })
     }
 
@@ -94,8 +102,14 @@ impl KafkaPublisher {
         payload: &[u8],
         headers: BTreeMap<String, String>,
     ) -> Result<PublishResult, BrokerError> {
-        self.runtime()
-            .block_on(self.publish(brokers, tls, topic, key, payload, headers))
+        self.runtime().block_on(async {
+            tokio::time::timeout(
+                self.deadline,
+                self.publish(brokers, tls, topic, key, payload, headers),
+            )
+            .await
+            .map_err(|_| BrokerError::Timeout)?
+        })
     }
 
     /// Publish a message to a Kafka topic (async).
@@ -221,7 +235,8 @@ impl KafkaPublisher {
             });
         }
 
-        // Connect (outside the lock) with a 5s deadline to avoid blocking the host function
+        // Connect outside the lock. The backoff deadline bounds the retries
+        // after failed attempts; PUBLISH_DEADLINE bounds one that never ends.
         let backoff = BackoffConfig {
             deadline: Some(Duration::from_secs(5)),
             ..Default::default()
@@ -632,6 +647,40 @@ mod tests {
             &[0x16, 0x03],
             "a TLS handshake record: {first:?}"
         );
+    }
+
+    /// A broker that accepts connections and never answers fails the publish
+    /// within the deadline, rather than holding the calling thread.
+    #[test]
+    fn a_silent_broker_fails_the_publish_within_its_deadline() {
+        let broker = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = broker.local_addr().expect("addr");
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in broker.incoming().flatten() {
+                held.push(stream);
+            }
+        });
+
+        let mut publisher = KafkaPublisher::with_permit(None).expect("kafka publisher");
+        publisher.deadline = Duration::from_secs(1);
+        let (sent, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = publisher.publish_blocking(
+                &address.to_string(),
+                false,
+                "test-topic",
+                None,
+                b"hello",
+                BTreeMap::new(),
+            );
+            let _ = sent.send(result.map(|_| ()));
+        });
+
+        let result = received
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the publish returned within ten seconds");
+        assert!(matches!(result, Err(BrokerError::Timeout)), "{result:?}");
     }
 
     #[test]
