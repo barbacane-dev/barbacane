@@ -3304,8 +3304,10 @@ fn spec_relative_path(spec_dir: Option<&Path>, declared: &str) -> Result<PathBuf
     }
 }
 
-/// The root-level `x-barbacane-waf` of the first spec that sets one. An
-/// unknown key, or a value of the wrong type or out of range, is E1080.
+/// The root-level `x-barbacane-waf` the specs set. The policy is the
+/// artifact's, so specs that set different ones are refused rather than the
+/// first governing the others. An unknown key, or a value of the wrong type or
+/// out of range, is E1080.
 fn extract_root_waf_config(specs: &[(ApiSpec, String, String)]) -> Result<WafConfig, CompileError> {
     const KEYS: &[&str] = &[
         "enabled",
@@ -3317,13 +3319,20 @@ fn extract_root_waf_config(specs: &[(ApiSpec, String, String)]) -> Result<WafCon
         "audit",
         "unsupported_rules",
     ];
-    let Some(value) = specs
-        .iter()
-        .find_map(|(spec, _, _)| spec.extensions.get("x-barbacane-waf"))
-    else {
+    let mut declared = specs.iter().filter_map(|(spec, _, _)| {
+        let file = spec.filename.as_deref().unwrap_or("a spec");
+        Some((spec.extensions.get("x-barbacane-waf")?, file))
+    });
+    let Some((value, first_file)) = declared.next() else {
         return Ok(WafConfig::default());
     };
     let invalid = |reason: String| CompileError::WafRuleset(reason);
+    if let Some((_, other_file)) = declared.find(|(other, _)| *other != value) {
+        return Err(invalid(format!(
+            "'{first_file}' and '{other_file}' set different policies; the WAF policy is the \
+             artifact's, so set it in one spec, or the same in each"
+        )));
+    }
     let config = value
         .as_object()
         .ok_or_else(|| invalid("must be an object".into()))?;
@@ -7924,6 +7933,34 @@ mod waf_tests {
         let mut off = base.clone();
         off.enabled = false;
         assert_ne!(baseline, hash_of(&off), "enabled is not bound");
+    }
+
+    /// The WAF policy is the artifact's: specs that set different ones in one
+    /// artifact are refused, rather than the first one governing the others.
+    #[test]
+    fn specs_setting_different_waf_policies_are_refused() {
+        let blocking = serde_json::json!({ "ruleset": "./crs/rules", "mode": "blocking" });
+        let detection = serde_json::json!({ "ruleset": "./crs/rules", "mode": "detection-only" });
+        let mut without = spec_with_waf(serde_json::json!({}));
+        without.0.extensions.clear();
+
+        let refused = extract_root_waf_config(&[
+            spec_with_waf(detection.clone()),
+            spec_with_waf(blocking.clone()),
+        ]);
+        assert!(
+            matches!(refused, Err(CompileError::WafRuleset(_))),
+            "{refused:?}"
+        );
+
+        let same = extract_root_waf_config(&[
+            spec_with_waf(blocking.clone()),
+            spec_with_waf(blocking.clone()),
+        ])
+        .expect("the same policy twice");
+        assert_eq!(same.mode, WafMode::Blocking);
+        let one = extract_root_waf_config(&[without, spec_with_waf(blocking)]).expect("one policy");
+        assert_eq!(one.mode, WafMode::Blocking);
     }
 
     #[test]
