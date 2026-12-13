@@ -603,6 +603,7 @@ impl OidcAuth {
 
         let doc: DiscoveryResponse = serde_json::from_slice(&body)
             .map_err(|e| OidcError::DiscoveryFailed(format!("invalid JSON: {}", e)))?;
+        self.check_discovered_issuer(&doc.issuer)?;
 
         let doc = DiscoveryDoc {
             issuer: doc.issuer,
@@ -612,6 +613,21 @@ impl OidcAuth {
         self.discovery = Some(doc);
 
         Ok(())
+    }
+
+    /// A discovery document names the issuer it was fetched for (OpenID Connect
+    /// Discovery 4.3): `issuer_override` when set, else `issuer_url`, a
+    /// trailing `/` aside. Otherwise its `jwks_uri` and the tokens it vouches
+    /// for are another issuer's.
+    fn check_discovered_issuer(&self, discovered: &str) -> Result<(), OidcError> {
+        let expected = self.issuer_override.as_deref().unwrap_or(&self.issuer_url);
+        if discovered.trim_end_matches('/') == expected.trim_end_matches('/') {
+            Ok(())
+        } else {
+            Err(OidcError::DiscoveryFailed(format!(
+                "the discovery document names issuer {discovered:?}, not {expected:?}"
+            )))
+        }
     }
 
     /// Host cache key of the discovery document.
@@ -1180,6 +1196,31 @@ mod tests {
         late.ensure_discovery()
             .expect("discovery from the host cache");
         assert!(late.ensure_jwks().is_err(), "a stale JWKS triggers a fetch");
+    }
+
+    #[test]
+    fn a_discovery_document_naming_another_issuer_is_refused() {
+        let mut config = create_test_config();
+        assert!(config
+            .check_discovered_issuer("https://auth.example.com")
+            .is_ok());
+        assert!(config
+            .check_discovered_issuer("https://auth.example.com/")
+            .is_ok());
+        assert!(config
+            .check_discovered_issuer("https://evil.example.com")
+            .is_err());
+        assert!(config
+            .check_discovered_issuer("https://auth.example.com/other")
+            .is_err());
+
+        config.issuer_override = Some("http://localhost:8080/realms/x".to_string());
+        assert!(config
+            .check_discovered_issuer("http://localhost:8080/realms/x")
+            .is_ok());
+        assert!(config
+            .check_discovered_issuer("https://auth.example.com")
+            .is_err());
     }
 
     fn create_test_config() -> OidcAuth {
