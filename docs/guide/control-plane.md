@@ -226,7 +226,7 @@ The link carries the data plane's API key, so it uses `wss://`: the control plan
 
 The certificate of the `wss://` link, and of the artifact downloads, is checked against the public CAs (Mozilla's list). A control plane whose certificate a private CA issued takes `--control-plane-ca <PEM file>` (`BARBACANE_CONTROL_PLANE_CA`): its CAs are trusted in place of the public ones.
 
-The data plane reaches the API beside the WebSocket: with `--control-plane wss://gw.example.com/barbacane/ws/data-plane`, it fetches the deployment and downloads artifacts under `https://gw.example.com/barbacane`. A WebSocket URL that does not end in `/ws/data-plane` puts the API at the root of its host.
+The data plane reaches the API beside the WebSocket: with `--control-plane wss://gw.example.com/barbacane/ws/data-plane`, it fetches the deployment and downloads artifacts under `https://gw.example.com/barbacane`. A WebSocket URL that does not end in `/ws/data-plane` puts the API at the root of its host. The data plane's key goes only to that origin (scheme, host and port): an artifact whose download URL names another host is fetched without it, its checksum and signature checked as any other.
 
 ### Create API Key for Data Plane
 

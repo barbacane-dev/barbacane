@@ -140,6 +140,22 @@ pub async fn apply_latest<N, P, F, FF, A, AF>(
     }
 }
 
+/// `key` when `download_url` has the origin (scheme, host and port) of the
+/// control plane's API at `control_plane_base`: the data plane's key is that
+/// control plane's credential and is sent to no other host. A download from
+/// another origin, such as storage the control plane points to, goes without it.
+pub fn credential_for<'a>(
+    download_url: &str,
+    control_plane_base: &str,
+    key: &'a str,
+) -> Option<&'a str> {
+    let origin = |url: &str| reqwest::Url::parse(url).ok().map(|url| url.origin());
+    match (origin(download_url), origin(control_plane_base)) {
+        (Some(download), Some(control_plane)) if download == control_plane => Some(key),
+        _ => None,
+    }
+}
+
 /// Download an artifact from the control plane and verify its checksum.
 ///
 /// # Arguments
@@ -549,6 +565,29 @@ mod tests {
             }
         });
         (addr, handle)
+    }
+
+    /// The data plane's key is the control plane's credential: it goes with a
+    /// download from the control plane's origin, and nowhere else.
+    #[test]
+    fn the_key_goes_only_to_the_control_planes_origin() {
+        let base = "https://control.example:9443/cp";
+        let key = "dp-key";
+        for url in [
+            "https://control.example:9443/cp/artifacts/1/download",
+            "https://CONTROL.example:9443/other/path",
+        ] {
+            assert_eq!(credential_for(url, base, key), Some(key), "{url}");
+        }
+        for url in [
+            "https://artifacts-cdn.example/cp/artifacts/1/download",
+            "http://control.example:9443/cp/artifacts/1/download",
+            "https://control.example/cp/artifacts/1/download",
+            "https://control.example:9443@evil.example/x",
+            "not a url",
+        ] {
+            assert_eq!(credential_for(url, base, key), None, "{url}");
+        }
     }
 
     #[tokio::test]
