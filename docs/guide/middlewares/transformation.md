@@ -96,7 +96,7 @@ JSON body transformations use [JSON Pointer (RFC 6901)](https://tools.ietf.org/h
 | `remove` | array | `[]` | Remove JSON fields by JSON Pointer path |
 | `rename` | object | `{}` | Rename JSON fields (old-pointer to new-pointer) |
 
-Body transformations only apply to requests with `application/json` content type. Non-JSON bodies pass through unchanged.
+Body transformations apply to requests whose content type is JSON (`application/json` or a `+json` type), parsed after a leading UTF-8 byte order mark. With `remove` or `rename` set, a request whose non-empty body is not JSON, by its content type or because it does not parse (more than 128 levels of nesting included), answers `400` (`urn:barbacane:error:bad-request`): forwarded unchanged, it would carry the fields the rules remove or rename. With only `add`, such a body passes through unchanged.
 
 ### Variable interpolation
 
