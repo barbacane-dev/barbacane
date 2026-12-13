@@ -20,6 +20,7 @@ use tokio::net::TcpListener;
 use barbacane_compiler::Manifest;
 use barbacane_telemetry::MetricsRegistry;
 
+use crate::idle;
 use crate::validator::RequestLimits;
 
 /// Shared state for the admin server.
@@ -132,15 +133,37 @@ pub async fn start_admin_server(
         tokio::spawn(async move {
             // Held for the connection's lifetime; released on drop.
             let _permit = permit;
+            let activity = idle::Activity::new();
+            let service_activity = Arc::clone(&activity);
             let service = service_fn(move |req| {
                 let state = state.clone();
-                async move { handle_request(req, &state) }
+                let request = service_activity.request();
+                async move {
+                    let response = handle_request(req, &state);
+                    drop(request);
+                    response
+                }
             });
             let mut builder = auto::Builder::new(TokioExecutor::new());
             configure_conn_builder(&mut builder, ADMIN_KEEPALIVE, &RequestLimits::default());
-            let _ = builder
-                .serve_connection(TokioIo::new(stream), service)
-                .await;
+            let io = TokioIo::new(idle::FirstByteDeadline::new(stream, ADMIN_KEEPALIVE));
+            let conn = builder.serve_connection(io, service);
+            tokio::pin!(conn);
+            // A connection with no request for the keep-alive timeout is
+            // closed, so idle ones do not hold the listener's few slots.
+            let mut idle_check = tokio::time::interval(idle::check_period(ADMIN_KEEPALIVE));
+            let mut closing = false;
+            loop {
+                tokio::select! {
+                    _ = conn.as_mut() => break,
+                    _ = idle_check.tick(), if !closing => {
+                        if activity.idle_for().is_some_and(|idle| idle >= ADMIN_KEEPALIVE) {
+                            closing = true;
+                            conn.as_mut().graceful_shutdown();
+                        }
+                    }
+                }
+            }
         });
     }
 }

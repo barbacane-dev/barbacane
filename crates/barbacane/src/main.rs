@@ -5,6 +5,7 @@
 mod waf;
 
 use barbacane_lib::client_ip::{resolve_forwarded, Arrival, ClientIpHeader, TrustedProxies};
+use barbacane_lib::idle;
 use barbacane_lib::lifecycle::background;
 use barbacane_lib::metered_body::MeteredBody;
 use barbacane_lib::tls::{self, TlsSettings};
@@ -5326,7 +5327,7 @@ async fn run_dev(
                         }
                     });
 
-                    let io = TokioIo::new(stream);
+                    let io = TokioIo::new(idle::FirstByteDeadline::new(stream, DEFAULT_KEEPALIVE));
                     let mut builder = auto::Builder::new(TokioExecutor::new());
                     admin::configure_conn_builder(&mut builder, DEFAULT_KEEPALIVE, &conn_limits);
                     let conn = builder.serve_connection_with_upgrades(io, service);
@@ -6034,17 +6035,26 @@ async fn run_serve(
                     let permit = ConnectionPermit {
                         _permit: Arc::new(permit),
                     };
+                    let activity = idle::Activity::new();
+                    let service_activity = Arc::clone(&activity);
                     let service = service_fn(move |mut req: Request<hyper::body::Incoming>| {
                         req.extensions_mut().insert(permit.clone());
+                        let request = service_activity.request();
                         let gateway = gateway_swap.load_full();
                         let client_addr = client_addr;
                         let trusted_proxies = Arc::clone(&conn_trusted_proxies);
                         async move {
-                            gateway
+                            let response = gateway
                                 .handle_request(req, client_addr, &trusted_proxies, conn_tls)
-                                .await
+                                .await;
+                            drop(request);
+                            response
                         }
                     });
+                    // A connection with no request for the keep-alive timeout
+                    // is closed, after any response it is sending.
+                    let mut idle_check = tokio::time::interval(idle::check_period(conn_keepalive));
+                    let mut closing = false;
 
                     if let Some(acceptor) = tls_acceptor {
                         // TLS connection - uses auto protocol detection (HTTP/1.1 or HTTP/2 via ALPN).
@@ -6073,7 +6083,7 @@ async fn run_serve(
                                 }
                             };
                         if let Some(tls_stream) = accepted {
-                                let io = TokioIo::new(tls_stream);
+                                let io = TokioIo::new(idle::FirstByteDeadline::new(tls_stream, conn_keepalive));
                                 let mut builder = auto::Builder::new(TokioExecutor::new());
                                 admin::configure_conn_builder(&mut builder, conn_keepalive, &conn_limits);
                                 let conn = builder.serve_connection_with_upgrades(io, service);
@@ -6097,13 +6107,19 @@ async fn run_serve(
                                                 conn.as_mut().graceful_shutdown();
                                             }
                                         }
+                                        _ = idle_check.tick(), if !closing => {
+                                            if activity.idle_for().is_some_and(|idle| idle >= conn_keepalive) {
+                                                closing = true;
+                                                conn.as_mut().graceful_shutdown();
+                                            }
+                                        }
                                     }
                                 }
                         }
                     } else {
                         // Plain TCP connection - uses auto protocol detection
                         // Supports both HTTP/1.1 and HTTP/2 prior knowledge (h2c)
-                        let io = TokioIo::new(stream);
+                        let io = TokioIo::new(idle::FirstByteDeadline::new(stream, conn_keepalive));
                         let mut builder = auto::Builder::new(TokioExecutor::new());
                         admin::configure_conn_builder(&mut builder, conn_keepalive, &conn_limits);
                         let conn = builder.serve_connection_with_upgrades(io, service);
@@ -6124,6 +6140,12 @@ async fn run_serve(
                                 _ = conn_shutdown_rx.changed() => {
                                     if *conn_shutdown_rx.borrow() {
                                         // Graceful shutdown - let current request complete
+                                        conn.as_mut().graceful_shutdown();
+                                    }
+                                }
+                                _ = idle_check.tick(), if !closing => {
+                                    if activity.idle_for().is_some_and(|idle| idle >= conn_keepalive) {
+                                        closing = true;
                                         conn.as_mut().graceful_shutdown();
                                     }
                                 }
