@@ -259,7 +259,7 @@ This deletes the data plane's record and ends its session. The data plane keeps 
 barbacane control data-planes list --project-id <PROJECT_ID>
 ```
 
-Each data plane reports its `status` (`online`, `deploying` or `offline`) and the `artifact_id` it runs. It is `deploying` from the moment it is sent the project's deployment until it reports loading it, or failing to: `deploy_error` then says why, and is cleared once it loads an artifact. `drift_detected` is set when the artifact it reports is not the project's deployment.
+Each data plane reports its `status` (`online`, `deploying` or `offline`) and the `artifact_id` it runs. It is `deploying` from the moment it is sent the project's deployment until it reports loading it, or failing to: `deploy_error` then says why, and is cleared once it loads an artifact. `drift_detected` is set when the artifact it reports is not the project's deployment. Each registration is a record: a project keeps its 256 most recent offline records, and an offline record goes after 24 hours.
 
 ## Deploy
 
