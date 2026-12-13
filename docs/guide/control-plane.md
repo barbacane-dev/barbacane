@@ -212,11 +212,13 @@ Data planes connect via WebSocket to receive artifacts and configuration:
 ```bash
 # Start a data plane connected to the control plane
 BARBACANE_TRUSTED_PUBKEY=<public key of the control plane's signing key> \
+BARBACANE_CONTROL_API_KEY=dp_key_abc123 \
 barbacane serve \
   --control-plane wss://control.example.com/ws/data-plane \
-  --project-id 880e8400-e29b-41d4-a716-446655440003 \
-  --api-key dp_key_abc123
+  --project-id 880e8400-e29b-41d4-a716-446655440003
 ```
+
+The key goes in `BARBACANE_CONTROL_API_KEY` rather than `--api-key`, where other users of the host read it in the process list.
 
 Started without `--artifact`, the data plane fetches the project's deployment (`GET /projects/{id}/deployment` with its key), downloads it and serves it; it refuses to start when the project has none yet. Started with `--artifact`, it serves that file until the control plane sends the deployment, which it does when the data plane registers without it. Deployed artifacts are kept in the artifact directory, `--artifact-dir` (`BARBACANE_ARTIFACT_DIR`, `/var/lib/barbacane` in the image), else the directory of `--artifact`: the artifact as `current.bca` and its id as `current.id`. A data plane started again loads `current.bca` and registers as running it. When `current.bca` does not load (the signing key was rotated, or it was compiled by an earlier release candidate), the data plane says so and starts from `--artifact`, else from the project's deployment, as if it had kept nothing. A deployment fetched at start is kept only once it loads. The directory must be writable by the user the data plane runs as, uid 65532 in the image: a named volume mounted at `/var/lib/barbacane` is; a host directory bind-mounted there needs `chown 65532`.
 
@@ -468,9 +470,9 @@ services:
       --control-plane ws://control-plane:9090/ws/data-plane
       --allow-plaintext-control-plane
       --project-id ${PROJECT_ID}
-      --api-key ${DATA_PLANE_API_KEY}
     environment:
       BARBACANE_TRUSTED_PUBKEY: ${BARBACANE_TRUSTED_PUBKEY}
+      BARBACANE_CONTROL_API_KEY: ${DATA_PLANE_API_KEY}
     volumes:
       - artifacts:/var/lib/barbacane
     ports:
