@@ -38,7 +38,7 @@ barbacane dev
 ```
 barbacane dev: loaded barbacane.yaml (1 spec(s), 2 plugin(s))
 barbacane dev: compiled 4 route(s) in 63ms
-barbacane dev: listening on http://0.0.0.0:8080
+barbacane dev: listening on http://127.0.0.1:8080
 barbacane dev: admin API on http://127.0.0.1:8081
 barbacane dev: watching /path/to/my-api/barbacane.yaml, ./specs, ./plugins/mock.wasm, ./plugins/http-upstream.wasm
 ```
