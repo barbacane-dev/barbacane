@@ -315,9 +315,121 @@ async fn next_tick(ticker: &mut Option<tokio::time::Interval>) {
     }
 }
 
+/// The HTTP/2 connection preface (RFC 9113 3.4).
+const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+
+/// A TLS stream whose first bytes must fit the protocol ALPN negotiated: the
+/// HTTP/2 preface after `h2`, anything else after `http/1.1` or no protocol.
+/// The connection's protocol is otherwise told by its first bytes, so a client
+/// could speak one protocol to the gateway and announce another to an
+/// intermediary that reads ALPN. A read that shows the mismatch fails, which
+/// closes the connection; the bytes read pass through unchanged.
+pub struct PrefaceGate<T> {
+    inner: T,
+    h2: bool,
+    /// Bytes of the preface matched so far; `None` once the protocol is settled.
+    matched: Option<usize>,
+}
+
+impl<T> PrefaceGate<T> {
+    pub fn new(inner: T, h2: bool) -> Self {
+        Self {
+            inner,
+            h2,
+            matched: Some(0),
+        }
+    }
+}
+
+impl<T: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for PrefaceGate<T> {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        let before = buf.filled().len();
+        let result = std::pin::Pin::new(&mut this.inner).poll_read(cx, buf);
+        if let (std::task::Poll::Ready(Ok(())), Some(matched)) = (&result, this.matched) {
+            let read = &buf.filled()[before..];
+            let expected = &H2_PREFACE[matched..];
+            let n = read.len().min(expected.len());
+            let is_preface = read[..n] == expected[..n];
+            let mismatch = if !is_preface {
+                this.matched = None;
+                this.h2
+            } else if matched + n == H2_PREFACE.len() {
+                this.matched = None;
+                !this.h2
+            } else {
+                this.matched = Some(matched + n);
+                false
+            };
+            if mismatch {
+                buf.set_filled(before);
+                return std::task::Poll::Ready(Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "the connection does not speak the protocol ALPN negotiated",
+                )));
+            }
+        }
+        result
+    }
+}
+
+impl<T: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for PrefaceGate<T> {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn through_gate(h2: bool, sent: &[u8]) -> std::io::Result<Vec<u8>> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut client, server) = tokio::io::duplex(256);
+        client.write_all(sent).await.expect("write");
+        drop(client);
+        let mut gate = PrefaceGate::new(server, h2);
+        let mut out = Vec::new();
+        gate.read_to_end(&mut out).await.map(|_| out)
+    }
+
+    #[tokio::test]
+    async fn a_connection_must_speak_the_protocol_alpn_negotiated() {
+        let preface = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04";
+        let request = b"GET / HTTP/1.1\r\nHost: x\r\n\r\n";
+        assert!(through_gate(false, preface).await.is_err());
+        assert!(through_gate(true, request).await.is_err());
+        assert_eq!(through_gate(true, preface).await.expect("h2"), preface);
+        assert_eq!(
+            through_gate(false, request).await.expect("http/1.1"),
+            request
+        );
+        // A method that starts like the preface is HTTP/1.1.
+        let pri = b"PRIX / HTTP/1.1\r\n\r\n";
+        assert_eq!(through_gate(false, pri).await.expect("http/1.1"), pri);
+    }
 
     fn settings(dir: &Path, client_ca: bool) -> TlsSettings {
         let rcgen::CertifiedKey { cert, key_pair } =

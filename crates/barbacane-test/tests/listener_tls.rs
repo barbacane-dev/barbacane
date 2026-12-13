@@ -267,6 +267,84 @@ fn wait_for_count(process: &LoggedChild, line: &str, count: usize, limit: Durati
 const RELOADED: &str = "TLS configuration reloaded";
 const NOT_RELOADED: &str = "TLS configuration not reloaded";
 
+/// Sends `bytes` over TLS after offering `alpn`, trusting `root`; returns the
+/// protocol negotiated and what the server sent within two seconds.
+fn exchange(
+    port: u16,
+    root: &CertificateDer<'static>,
+    alpn: &[&[u8]],
+    bytes: &[u8],
+) -> (Option<Vec<u8>>, Vec<u8>) {
+    let mut store = rustls::RootCertStore::empty();
+    store.add(root.clone()).expect("root");
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_root_certificates(store)
+        .with_no_client_auth();
+    config.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+    let mut conn =
+        rustls::ClientConnection::new(Arc::new(config), "localhost".try_into().expect("name"))
+            .expect("client");
+    let mut socket = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    socket
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("timeout");
+    let mut stream = rustls::Stream::new(&mut conn, &mut socket);
+    stream.write_all(bytes).expect("send");
+    let mut received = Vec::new();
+    let mut buf = [0u8; 4096];
+    while let Ok(n) = stream.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        received.extend_from_slice(&buf[..n]);
+    }
+    (conn.alpn_protocol().map(<[u8]>::to_vec), received)
+}
+
+/// A connection speaks the protocol ALPN negotiated (RFC 7301, RFC 9113 3.2):
+/// one that negotiated http/1.1, or nothing, is not served HTTP/2, and one that
+/// negotiated h2 is not served HTTP/1.1, so an intermediary that parses by
+/// ALPN reads what the gateway reads.
+#[test]
+fn a_connection_speaks_the_protocol_alpn_negotiated() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let artifact = artifact(dir.path());
+    let files = Files::new(dir.path());
+    let server = server_cert();
+    files.serve(&server);
+    let (mut process, port) = spawn(&artifact, &files, &[]);
+
+    let preface = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04\x00\x00\x00\x00\x00";
+    let settings = |received: &[u8]| received.len() >= 9 && received[3] == 0x04;
+    for alpn in [&[b"http/1.1".as_slice()][..], &[]] {
+        let (negotiated, received) = exchange(port, &server.der, alpn, preface);
+        assert!(
+            !settings(&received),
+            "negotiated {negotiated:?} and was answered in HTTP/2"
+        );
+    }
+    let (negotiated, received) = exchange(port, &server.der, &[b"h2"], preface);
+    assert_eq!(negotiated.as_deref(), Some(b"h2".as_slice()));
+    assert!(settings(&received), "h2 was negotiated and not spoken");
+
+    let request = b"GET /ping HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    let (_, received) = exchange(port, &server.der, &[b"h2"], request);
+    assert!(
+        !received.starts_with(b"HTTP/1.1 200"),
+        "h2 was negotiated and HTTP/1.1 served"
+    );
+    let (_, received) = exchange(port, &server.der, &[b"http/1.1"], request);
+    assert!(
+        received.starts_with(b"HTTP/1.1 200"),
+        "{}",
+        String::from_utf8_lossy(&received)
+    );
+    process.kill_and_reap();
+}
+
 #[test]
 fn with_a_client_ca_every_client_presents_a_certificate_from_it() {
     let dir = tempfile::tempdir().expect("temp dir");

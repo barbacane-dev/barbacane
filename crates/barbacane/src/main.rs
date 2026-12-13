@@ -6088,7 +6088,8 @@ async fn run_serve(
                                         tls::version_label(session.protocol_version()),
                                         tls::key_exchange_label(session.negotiated_key_exchange_group()),
                                     );
-                                    Some(tls_stream)
+                                    let h2 = session.alpn_protocol() == Some(b"h2".as_slice());
+                                    Some((tls_stream, h2))
                                 }
                                 Ok(Err(e)) => {
                                     tracing::debug!(error = %e, "TLS handshake failed");
@@ -6101,8 +6102,13 @@ async fn run_serve(
                                     None
                                 }
                             };
-                        if let Some(tls_stream) = accepted {
-                                let io = TokioIo::new(idle::FirstByteDeadline::new(tls_stream, conn_keepalive));
+                        if let Some((tls_stream, h2)) = accepted {
+                                // The protocol ALPN negotiated, not the one the
+                                // first bytes look like (RFC 7301, RFC 9113 3.2).
+                                let io = TokioIo::new(idle::FirstByteDeadline::new(
+                                    tls::PrefaceGate::new(tls_stream, h2),
+                                    conn_keepalive,
+                                ));
                                 let mut builder = auto::Builder::new(TokioExecutor::new());
                                 admin::configure_conn_builder(&mut builder, conn_keepalive, &conn_limits);
                                 let conn = builder.serve_connection_with_upgrades(io, service);
