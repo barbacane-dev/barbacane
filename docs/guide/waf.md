@@ -38,8 +38,10 @@ controls per-transaction audit logging (see [Audit logging](#audit-logging)).
 All of these are covered by `artifact_hash`. Each is checked: an unknown key
 (`paranoia: 2`), or a value of the wrong type or out of range
 (`paranoia_level: "3"`, `paranoia_level: 9`), fails compilation with `E1080`.
-The block applies to the whole spec; on a path item or an operation it fails
-compilation with `E1017`.
+The block applies to every operation of the artifact, those of other specs
+compiled with it included; on a path item or an operation it fails compilation
+with `E1017`. Specs compiled together that set different blocks fail
+compilation with `E1080`: set it in one spec, or the same in each.
 
 `ruleset` is resolved relative to the spec. Point it at a directory containing
 the `.conf` files and, for CRS, the setup file:
