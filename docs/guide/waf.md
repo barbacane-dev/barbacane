@@ -47,7 +47,9 @@ compilation with `E1080`: set it in one spec, or the same in each.
 the `.conf` files and, for CRS, the setup file:
 
 ```bash
-curl -sL https://github.com/coreruleset/coreruleset/archive/refs/tags/v4.9.0.tar.gz | tar xz
+curl -sSfL -o crs-4.9.0.tar.gz https://github.com/coreruleset/coreruleset/archive/refs/tags/v4.9.0.tar.gz
+echo "99b06ab656a01ac8e52e6120488b9cc860967bb402197ed28cd3d7d0d508dd9f  crs-4.9.0.tar.gz" | sha256sum -c -
+tar xzf crs-4.9.0.tar.gz
 mkdir -p crs-4.9.0/rules
 cp coreruleset-4.9.0/rules/*.conf coreruleset-4.9.0/rules/*.data crs-4.9.0/rules/
 cp coreruleset-4.9.0/crs-setup.conf.example crs-4.9.0/rules/000-crs-setup.conf
@@ -56,6 +58,11 @@ cp coreruleset-4.9.0/crs-setup.conf.example crs-4.9.0/rules/000-crs-setup.conf
 The setup file is not optional. Without it CRS blocks every request at rule
 901001, which exists precisely to stop a half-configured deployment from
 looking like it works.
+
+Check what you download, as above: the compiler seals the rule set into the
+artifact and the signing key vouches for it, whatever it holds. Another
+version's digest comes from its own verified download, or from the release's
+signed assets.
 
 Pin the CRS version. A floating reference makes two builds of the same spec
 enforce different rules, and the rule set is covered by the artifact hash and
