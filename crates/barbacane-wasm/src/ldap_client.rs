@@ -318,27 +318,29 @@ impl LdapClient {
         // SSRF guard: resolve once and refuse internal/metadata targets unless the
         // operator has opted into internal egress. The connection is opened to
         // one of the vetted addresses.
+        // The resolution counts against the connect timeout.
         let (host, port) = crate::broker::split_host_port(url, default_port);
-        let addrs = match crate::http_client::resolve_permitted_addrs(
-            &host,
-            port,
-            self.allow_internal_egress,
-        )
-        .await
-        {
-            Ok(a) => a,
-            Err(crate::http_client::HostGuardError::Blocked(h)) => {
-                return Err(LdapError::Blocked(h));
-            }
-            Err(crate::http_client::HostGuardError::Resolve(m)) => {
-                return Err(LdapError::ConnectionFailed(m));
-            }
+        let connecting = async {
+            let addrs = match crate::http_client::resolve_permitted_addrs(
+                &host,
+                port,
+                self.allow_internal_egress,
+            )
+            .await
+            {
+                Ok(a) => a,
+                Err(crate::http_client::HostGuardError::Blocked(h)) => {
+                    return Err(LdapError::Blocked(h));
+                }
+                Err(crate::http_client::HostGuardError::Resolve(m)) => {
+                    return Err(LdapError::ConnectionFailed(m));
+                }
+            };
+            connect_pinned(&addrs, url, conn.starttls).await
         };
-
-        let (driver, ldap) =
-            tokio::time::timeout(CONNECT_TIMEOUT, connect_pinned(&addrs, url, conn.starttls))
-                .await
-                .map_err(|_| LdapError::Timeout)??;
+        let (driver, ldap) = tokio::time::timeout(CONNECT_TIMEOUT, connecting)
+            .await
+            .map_err(|_| LdapError::Timeout)??;
         ldap3::drive!(driver);
 
         tracing::info!(url = %url, "established LDAP connection");
