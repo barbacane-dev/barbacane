@@ -312,15 +312,23 @@ impl HttpClient {
             return Err(HttpClientError::PlaintextNotAllowed);
         }
 
-        // SSRF guard: reject internal/loopback/link-local/metadata targets.
-        ssrf_guard(&url, self.base_config.allow_internal_egress).await?;
+        let timeout = request.timeout.unwrap_or(self.default_timeout);
+        let started = std::time::Instant::now();
+
+        // SSRF guard: reject internal/loopback/link-local/metadata targets. Its
+        // name resolution counts against the request's timeout.
+        tokio::time::timeout(
+            timeout,
+            ssrf_guard(&url, self.base_config.allow_internal_egress),
+        )
+        .await
+        .map_err(|_| HttpClientError::Timeout)??;
+        let timeout = timeout.saturating_sub(started.elapsed());
 
         let method = request
             .method
             .parse::<reqwest::Method>()
             .map_err(|e| HttpClientError::InvalidMethod(e.to_string()))?;
-
-        let timeout = request.timeout.unwrap_or(self.default_timeout);
 
         let client = match tls_config {
             Some(tls) if tls.is_configured() => self.get_or_create_tls_client(tls)?,
@@ -513,13 +521,20 @@ impl HttpClient {
         }
 
         // SSRF guard: reject internal/loopback/link-local/metadata targets. A
-        // name that does not resolve was never reached.
-        ssrf_guard(&url, self.base_config.allow_internal_egress)
-            .await
-            .map_err(|e| match e {
-                HttpClientError::ConnectionFailed(_) => (e, AttemptFailure::Unreached),
-                e => refused(e),
-            })?;
+        // name that does not resolve, or not within the timeout, was never
+        // reached; the resolution counts against the timeout.
+        let started = std::time::Instant::now();
+        tokio::time::timeout(
+            timeout,
+            ssrf_guard(&url, self.base_config.allow_internal_egress),
+        )
+        .await
+        .map_err(|_| (HttpClientError::Timeout, AttemptFailure::Unreached))?
+        .map_err(|e| match e {
+            HttpClientError::ConnectionFailed(_) => (e, AttemptFailure::Unreached),
+            e => refused(e),
+        })?;
+        let timeout = timeout.saturating_sub(started.elapsed());
 
         // Get the appropriate client (default or TLS-configured)
         let client = match tls_config {
@@ -685,9 +700,9 @@ pub(crate) enum HostGuardError {
 /// DNS resolution. A name is rejected if *any* resolved address is internal,
 /// defending against a public name that points at an internal IP.
 ///
-/// Note: a separate connect-time resolution still occurs inside the client, so a
-/// rebinding attacker could in theory return a different address; pinning the
-/// vetted IP via a custom resolver is tracked as follow-up hardening.
+/// The client resolves the name again when it connects, through
+/// [`GuardedResolver`], which applies the same check to the addresses it
+/// connects to.
 pub(crate) async fn guard_external_host(
     host: &str,
     port: u16,

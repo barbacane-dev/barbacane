@@ -92,17 +92,7 @@ pub async fn connect_upstream(
         .host_str()
         .ok_or_else(|| format!("WebSocket URL '{}' has no host", req.url))?;
     let port = parsed.port_or_known_default().unwrap_or(0);
-    let addrs = crate::http_client::resolve_permitted_addrs(host, port, allow_internal_egress)
-        .await
-        .map_err(|e| match e {
-            crate::http_client::HostGuardError::Blocked(h) => format!(
-                "WebSocket target '{h}' is an internal address; set \
-                 BARBACANE_ALLOW_INTERNAL_EGRESS to allow"
-            ),
-            crate::http_client::HostGuardError::Resolve(m) => {
-                format!("WebSocket target resolution failed: {m}")
-            }
-        })?;
+    let host = host.to_string();
 
     // Build the request with custom headers. The request carries the original
     // host, so TLS SNI and the Host header stay correct even though we connect
@@ -134,8 +124,20 @@ pub async fn connect_upstream(
 
     let timeout = connect_timeout(req.connect_timeout_ms);
     let connect_future = async move {
-        // Connect the TCP socket to a vetted address, then run the WebSocket/TLS
-        // handshake over that pinned stream.
+        // Resolve within the connect timeout, connect the TCP socket to a
+        // vetted address, then run the WebSocket/TLS handshake over that
+        // pinned stream.
+        let addrs = crate::http_client::resolve_permitted_addrs(&host, port, allow_internal_egress)
+            .await
+            .map_err(|e| match e {
+                crate::http_client::HostGuardError::Blocked(h) => format!(
+                    "WebSocket target '{h}' is an internal address; set \
+                     BARBACANE_ALLOW_INTERNAL_EGRESS to allow"
+                ),
+                crate::http_client::HostGuardError::Resolve(m) => {
+                    format!("WebSocket target resolution failed: {m}")
+                }
+            })?;
         let tcp = crate::http_client::connect_pinned_tcp(&addrs)
             .await
             .map_err(|e| format!("WebSocket connection failed: {e}"))?;
