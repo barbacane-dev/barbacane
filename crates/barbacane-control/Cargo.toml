@@ -31,6 +31,8 @@ parking_lot = { workspace = true }
 
 # Web framework
 axum = { workspace = true, features = ["ws"] }
+hyper = { workspace = true }
+hyper-util = { workspace = true, features = ["service"] }
 tower-http = { workspace = true }
 futures-util = { workspace = true }
 

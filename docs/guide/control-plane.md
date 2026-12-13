@@ -364,6 +364,10 @@ Migrations run on startup; `--migrate=false` skips them.
 
 To rotate the admin token: start the control plane with the new token in `BARBACANE_CONTROL_ADMIN_TOKEN` and the old one in `BARBACANE_CONTROL_ADMIN_TOKEN_PREVIOUS`, move every client to the new token, then restart without the previous one.
 
+### Connections
+
+The control plane serves at most 4,096 connections at once; one past that is closed as soon as it is accepted. A connection's first byte, and each request's headers, must arrive within 30 seconds, and an HTTP/1.1 connection waiting for its next request is closed after 30 seconds, so a client that sends nothing, or sends headers slowly, does not hold a socket. A data plane's WebSocket session is not bound by this: it ends after three heartbeat intervals without a message.
+
 ### PostgreSQL over TLS
 
 `DATABASE_URL` takes libpq's TLS parameters:

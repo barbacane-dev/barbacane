@@ -106,7 +106,6 @@ pub async fn run(config: ServerConfig) -> anyhow::Result<()> {
 
     // At the signal: no new connection, the data planes' sessions end (they
     // reconnect), and the worker takes no further compilation.
-    let (signalled_tx, signalled) = tokio::sync::oneshot::channel::<()>();
     let shutdown = async move {
         wait_for_shutdown_signal().await;
         tracing::info!("Shutting down");
@@ -115,22 +114,15 @@ pub async fn run(config: ServerConfig) -> anyhow::Result<()> {
             tracing::info!(count = closed, "Closed data plane sessions");
         }
         let _ = stop_worker.send(true);
-        let _ = signalled_tx.send(());
     };
-    let serve = axum::serve(listener, app).with_graceful_shutdown(shutdown);
-    let grace_expired = async {
-        if signalled.await.is_ok() {
-            tokio::time::sleep(SHUTDOWN_GRACE).await;
-        } else {
-            std::future::pending::<()>().await;
-        }
-    };
-    tokio::select! {
-        served = serve => served?,
-        () = grace_expired => {
-            tracing::warn!("Connections still open after the shutdown grace period; stopping");
-        }
-    }
+    crate::listener::serve(
+        listener,
+        app,
+        crate::listener::Limits::default(),
+        shutdown,
+        SHUTDOWN_GRACE,
+    )
+    .await;
 
     // The compilation in progress finishes, within the same grace period.
     if tokio::time::timeout(SHUTDOWN_GRACE, worker).await.is_err() {
