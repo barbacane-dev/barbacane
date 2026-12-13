@@ -19,6 +19,8 @@ pub mod dev;
 #[doc(hidden)]
 pub mod hot_reload;
 #[doc(hidden)]
+pub mod idle;
+#[doc(hidden)]
 pub mod lifecycle;
 #[doc(hidden)]
 pub mod metered_body;

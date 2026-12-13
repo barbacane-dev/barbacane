@@ -661,7 +661,7 @@ The examples below assume the key is set.
 | `--tls-policy` | No | `prefer-post-quantum` | Key exchange and cipher suites the listener accepts: `prefer-post-quantum`, `post-quantum` or `cnsa2`. Requires `--tls-cert`. See [TLS policy](#tls-policy) |
 | `--tls-client-ca` | No | - | CA certificates (PEM) that client certificates must chain to; every client then presents one (mutual TLS). Requires `--tls-cert`. See [Client certificates](#client-certificates) |
 | `--tls-reload-interval` | No | `60` | Seconds between checks of the certificate, key and client CA files; changed files are loaded without a restart. `0` turns the check off; `SIGHUP` reloads at any time. Requires `--tls-cert`. See [Reloading certificates](#reloading-certificates) |
-| `--keepalive-timeout` | No | `60` | HTTP/1.1 keep-alive idle timeout in seconds; also the deadline for a request's headers (HTTP/1.1) and for its body (both protocols), answered 408 when missed. On HTTP/2 the gateway pings the client every 20 seconds and closes the connection when a ping goes unanswered for this long; an idle HTTP/2 connection whose client answers stays open |
+| `--keepalive-timeout` | No | `60` | How long a connection may go without a request, in seconds: a connection that sends nothing, an HTTP/1.1 connection between requests and an HTTP/2 connection with no request in flight are closed after it (an HTTP/2 one with `GOAWAY`, after the responses it is sending). Also the deadline for a request's headers (HTTP/1.1) and for its body (both protocols), answered 408 when missed. On HTTP/2 the gateway pings the client every 20 seconds and closes the connection when a ping goes unanswered for this long |
 | `--shutdown-timeout` | No | `30` | Graceful shutdown timeout in seconds |
 | `--max-connections` | No | `10000` | Maximum number of concurrently served connections, from 1; a connection past it is closed at once. Also set by `BARBACANE_MAX_CONNECTIONS`, the flag taking precedence. See [Connection cap](#connection-cap) |
 | `--plugin-instance-pool` | No | `1000` | Plugin instances alive at once that the gateway keeps memory set up for; `0` turns the pool off. Also set by `BARBACANE_PLUGIN_INSTANCE_POOL`, the flag taking precedence. See [Plugin instance pool](#plugin-instance-pool) |
@@ -813,7 +813,7 @@ To replace a certificate and key, write both and then send `SIGHUP`, or let the 
 
 ### Connection cap
 
-The gateway serves at most `--max-connections` connections at once (default 10000); a connection past the cap is closed as soon as it is accepted, and `connection limit reached; dropping connection` is logged. At start, the gateway logs the cap and the process's open-file limit:
+The gateway serves at most `--max-connections` connections at once (default 10000); a connection past the cap is closed as soon as it is accepted, and `connection limit reached; dropping connection` is logged. A connection holds its place until it closes: one with no request for `--keepalive-timeout` is closed, so idle connections give their places back. The admin listener serves at most 64 connections and closes one with no request after 60 seconds. At start, the gateway logs the cap and the process's open-file limit:
 
 ```
 serving at most 10000 concurrent connections; open-file limit 1048576
