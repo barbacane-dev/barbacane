@@ -1221,6 +1221,14 @@ fn compile_inner(
             let route_method = routed_method(&op.method);
             for served in served_paths(&op.base_paths, &op.path) {
                 let route_path = routed_path(&served);
+                // The gateway's built-in endpoints answer /__barbacane/*.
+                if route_path.split('/').nth(1) == Some(RESERVED_PATH_SEGMENT) {
+                    return Err(CompileError::RoutingConflict(format!(
+                        "{} {served} in '{spec_file}' is under /{RESERVED_PATH_SEGMENT}/, which \
+                         the gateway's own endpoints answer",
+                        op.method
+                    )));
+                }
                 let key = (route_path.clone(), route_method.to_string());
                 if let Some((other_method, other_path, other_spec)) = seen_routes.get(&key) {
                     return Err(CompileError::RoutingConflict(format!(
@@ -2682,6 +2690,9 @@ const AUTHENTICATION_CATEGORY: &str = "authentication";
 
 /// The family of a plugin that can answer a request from stored responses.
 const CACHING_CATEGORY: &str = "caching";
+
+/// The first path segment of the gateway's built-in endpoints.
+const RESERVED_PATH_SEGMENT: &str = "__barbacane";
 
 /// The plugin family whose members decide whether a client may have an answer.
 const AUTHORIZATION_CATEGORY: &str = "authorization";
@@ -5151,6 +5162,47 @@ paths:
         );
 
         assert!(matches!(result, Err(CompileError::RoutingConflict(_))));
+    }
+
+    /// The gateway's built-in endpoints answer `/__barbacane/*`, so an
+    /// operation there would never run (E1010).
+    #[test]
+    fn an_operation_under_the_reserved_prefix_is_refused() {
+        let compile_path = |path: &str| {
+            let temp = TempDir::new().unwrap();
+            let spec = format!(
+                r#"openapi: "3.1.0"
+info: {{ title: T, version: "1" }}
+paths:
+  {path}:
+    get:
+      x-barbacane-dispatch:
+        name: mock
+"#
+            );
+            let spec_path = create_test_spec(temp.path(), "test.yaml", &spec);
+            compile(
+                &[spec_path.as_path()],
+                &[],
+                &temp.path().join("artifact.bca"),
+                &CompileOptions::default(),
+            )
+            .map(|_| ())
+        };
+        for path in [
+            "/__barbacane/health",
+            "/__barbacane",
+            "/__barbacane/specs/{name}",
+        ] {
+            let refused = compile_path(path);
+            assert!(
+                matches!(refused, Err(CompileError::RoutingConflict(_))),
+                "{path}: {refused:?}"
+            );
+        }
+        for path in ["/__barbacanex/health", "/api/__barbacane"] {
+            assert!(compile_path(path).is_ok(), "{path}");
+        }
     }
 
     #[test]

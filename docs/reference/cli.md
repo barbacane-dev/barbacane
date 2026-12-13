@@ -248,7 +248,7 @@ plugins and builds an artifact.
 | E1002 | Spec validity | YAML/JSON parse error |
 | E1003 | Spec validity | Unresolved `$ref` reference |
 | E1004 | Spec validity | Schema validation error (missing info, etc.) |
-| E1010 | Extension | Routing conflict: two operations the router files as one route, in one spec or several. Paths compare by their non-empty segments, under their servers' base paths (`/users/` is `/users`), and an AsyncAPI `send` is a `POST`, a `receive` a `GET` |
+| E1010 | Extension | Routing conflict: two operations the router files as one route, in one spec or several, or an operation under `/__barbacane/`, which the built-in endpoints answer. Paths compare by their non-empty segments, under their servers' base paths (`/users/` is `/users`), and an AsyncAPI `send` is a `POST`, a `receive` a `GET` |
 | E1011 | Extension | `x-barbacane-middlewares` is not a list, or an entry is not an object of `name` (string, required), `config` and `enabled` (boolean) |
 | E1012 | Extension | Middleware entry sets `enabled: false` and a `config` |
 | E1013 | Extension | Operation middleware entry sets `enabled: false` but matches no global entry |
@@ -334,7 +334,7 @@ no artifact, so it reports only the codes that need neither.
 | E1018 | Extension | An operation's `x-sunset` or `x-deprecation` is not an HTTP-date, an RFC 3339 date-time or a date, or its sunset is earlier than its deprecation |
 | E1019 | Extension | `x-barbacane-dispatch` is not an object of `name` (string, required) and `config` |
 | E1021 | Extension | `x-barbacane-allow-encoded-slashes` is not `true` or `false` |
-| E1010 | Extension | Routing conflict: two operations the router files as one route |
+| E1010 | Extension | Routing conflict: two operations the router files as one route, or an operation under `/__barbacane/` |
 | E1020 | Extension | Operation missing `x-barbacane-dispatch` (a warning here; `compile` refuses it) |
 
 Every other code is reported by `barbacane compile`, whose table lists them all.
