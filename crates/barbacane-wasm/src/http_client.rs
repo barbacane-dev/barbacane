@@ -663,6 +663,7 @@ pub(crate) fn ip_is_internal(ip: &IpAddr) -> bool {
                 || v6.is_multicast()
                 || (seg[0] & 0xfe00) == 0xfc00 // fc00::/7 unique-local
                 || (seg[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
+                || (seg[0] & 0xffc0) == 0xfec0 // fec0::/10 site-local (deprecated, still routed)
                 || (seg[0] == 0x64 && seg[1] == 0xff9b && seg[2] == 1) // 64:ff9b:1::/48 local-use NAT64
                 || (seg[0] == 0x2001 && seg[1] == 0) // 2001::/32 Teredo
                 || seg[..4] == [0x100, 0, 0, 0] // 100::/64 discard-only
@@ -671,8 +672,9 @@ pub(crate) fn ip_is_internal(ip: &IpAddr) -> bool {
 }
 
 /// The IPv4 address a translator reaches for this IPv6 address: IPv4-mapped and
-/// IPv4-compatible (`::ffff:a.b.c.d`, `::a.b.c.d`), NAT64 (`64:ff9b::/96`) and
-/// 6to4 (`2002:aabb:ccdd::/48`).
+/// IPv4-compatible (`::ffff:a.b.c.d`, `::a.b.c.d`), IPv4-translated
+/// (`::ffff:0:a.b.c.d`, RFC 2765), NAT64 (`64:ff9b::/96`) and 6to4
+/// (`2002:aabb:ccdd::/48`).
 fn embedded_ipv4(v6: &Ipv6Addr) -> Option<Ipv4Addr> {
     if let Some(v4) = v6.to_ipv4() {
         return Some(v4);
@@ -680,6 +682,7 @@ fn embedded_ipv4(v6: &Ipv6Addr) -> Option<Ipv4Addr> {
     let v4 = |hi: u16, lo: u16| Ipv4Addr::from((u32::from(hi) << 16) | u32::from(lo));
     match v6.segments() {
         [0x64, 0xff9b, 0, 0, 0, 0, hi, lo] => Some(v4(hi, lo)),
+        [0, 0, 0, 0, 0xffff, 0, hi, lo] => Some(v4(hi, lo)),
         [0x2002, hi, lo, ..] => Some(v4(hi, lo)),
         _ => None,
     }
@@ -1328,6 +1331,9 @@ mod tests {
             "2002:7f00:1::",                        // 6to4 of 127.0.0.1
             "2001:0:4136:e378:8000:63bf:f5ff:fffa", // Teredo, client 10.0.0.5
             "100::1",                               // discard-only
+            "::ffff:0:a00:5",                       // IPv4-translated 10.0.0.5
+            "::ffff:0:7f00:1",                      // IPv4-translated 127.0.0.1
+            "fec0::1",                              // site-local (deprecated)
         ];
         for s in blocked {
             let ip: IpAddr = s.parse().unwrap();
@@ -1342,6 +1348,7 @@ mod tests {
             "198.20.0.1",
             "64:ff9b::808:808", // NAT64 of 8.8.8.8
             "2002:808:808::1",  // 6to4 of 8.8.8.8
+            "::ffff:0:808:808", // IPv4-translated 8.8.8.8
         ];
         for s in allowed {
             let ip: IpAddr = s.parse().unwrap();
