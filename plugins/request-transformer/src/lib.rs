@@ -160,8 +160,25 @@ impl RequestTransformer {
         }
 
         if let Some(body_config) = &self.body {
-            if is_json(original.headers.get("content-type").map(String::as_str)) {
-                req.body = transform_body(&req.body, body_config, &original, self.skip_if_empty);
+            // A field to remove or rename that reaches the upstream in a body
+            // the rules could not read would defeat them, so such a body is
+            // refused; one with only fields to add passes unchanged.
+            let strict = !body_config.remove.is_empty() || !body_config.rename.is_empty();
+            let has_body = req.body.as_ref().is_some_and(|body| !body.is_empty());
+            if has_body && !is_json(original.headers.get("content-type").map(String::as_str)) {
+                if strict {
+                    return Action::ShortCircuit(untransformable_body(
+                        "the body rules apply to JSON, and the request's content type is not JSON",
+                    ));
+                }
+            } else {
+                match transform_body(&req.body, body_config, &original, self.skip_if_empty) {
+                    Ok(body) => req.body = body,
+                    Err(reason) if strict => {
+                        return Action::ShortCircuit(untransformable_body(&reason))
+                    }
+                    Err(_) => {}
+                }
             }
         }
 
@@ -523,26 +540,31 @@ fn is_json(content_type: Option<&str>) -> bool {
 
 /// Transform JSON body. Order: remove → rename → add.
 ///
-/// Non-JSON bodies are returned unchanged.
+/// A body that does not parse as JSON, after a leading UTF-8 byte order mark,
+/// is an error: forwarded unchanged, it would carry the fields the rules
+/// remove or rename to an upstream that parses it leniently.
 fn transform_body(
     body: &Option<Vec<u8>>,
     config: &BodyConfig,
     original: &Request,
     skip_if_empty: bool,
-) -> Option<Vec<u8>> {
+) -> Result<Option<Vec<u8>>, String> {
     let body_bytes = match body {
         Some(b) if !b.is_empty() => b,
-        _ => return body.clone(),
+        _ => return Ok(body.clone()),
     };
+    let body_bytes = body_bytes
+        .strip_prefix(b"\xef\xbb\xbf".as_slice())
+        .unwrap_or(body_bytes);
 
     let mut json: Value = match serde_json::from_slice(body_bytes) {
         Ok(v) => v,
-        Err(_) => {
+        Err(e) => {
             log_message(
                 Level::Warn,
-                "Body is not valid JSON, skipping body transformations",
+                &format!("Body is not valid JSON, refusing the request: {e}"),
             );
-            return body.clone();
+            return Err(format!("the body is not valid JSON: {e}"));
         }
     };
 
@@ -637,15 +659,35 @@ fn transform_body(
     }
 
     match serde_json::to_vec(&json) {
-        Ok(v) => Some(v),
+        Ok(v) => Ok(Some(v)),
         Err(e) => {
             log_message(
                 Level::Error,
                 &format!("Failed to serialize JSON after transformation: {}", e),
             );
-            body.clone()
+            Err(format!("the transformed body could not be written: {e}"))
         }
     }
+}
+
+/// The answer to a request whose body the body rules cannot apply to.
+fn untransformable_body(reason: &str) -> Response {
+    let mut resp = Response::new(400);
+    resp.headers.insert(
+        "content-type".to_string(),
+        vec!["application/problem+json".to_string()],
+    );
+    resp.body = Some(
+        serde_json::json!({
+            "type": "urn:barbacane:error:bad-request",
+            "title": "Bad Request",
+            "status": 400,
+            "detail": reason,
+        })
+        .to_string()
+        .into_bytes(),
+    );
+    resp
 }
 
 /// Check if a template string contains a variable reference.
@@ -1327,7 +1369,8 @@ mod tests {
             .add
             .insert("/gateway".to_string(), "barbacane".to_string());
 
-        let result = transform_body(&body, &config, &req, false);
+        let result =
+            transform_body(&body, &config, &req, false).expect("a body the rules apply to");
         let json: Value =
             serde_json::from_slice(&result.expect("should have body")).expect("valid json");
 
@@ -1348,7 +1391,8 @@ mod tests {
             .add
             .insert("/metadata/version".to_string(), "1.0".to_string());
 
-        let result = transform_body(&body, &config, &req, false);
+        let result =
+            transform_body(&body, &config, &req, false).expect("a body the rules apply to");
         let json: Value =
             serde_json::from_slice(&result.expect("should have body")).expect("valid json");
 
@@ -1373,7 +1417,8 @@ mod tests {
             .add
             .insert("/page".to_string(), "$query.page".to_string());
 
-        let result = transform_body(&body, &config, &req, false);
+        let result =
+            transform_body(&body, &config, &req, false).expect("a body the rules apply to");
         let json: Value =
             serde_json::from_slice(&result.expect("should have body")).expect("valid json");
 
@@ -1391,7 +1436,8 @@ mod tests {
         let mut config = BodyConfig::default();
         config.remove.push("/password".to_string());
 
-        let result = transform_body(&body, &config, &req, false);
+        let result =
+            transform_body(&body, &config, &req, false).expect("a body the rules apply to");
         let json: Value =
             serde_json::from_slice(&result.expect("should have body")).expect("valid json");
 
@@ -1408,7 +1454,8 @@ mod tests {
         let mut config = BodyConfig::default();
         config.remove.push("/metadata/internal".to_string());
 
-        let result = transform_body(&body, &config, &req, false);
+        let result =
+            transform_body(&body, &config, &req, false).expect("a body the rules apply to");
         let json: Value =
             serde_json::from_slice(&result.expect("should have body")).expect("valid json");
 
@@ -1427,7 +1474,8 @@ mod tests {
             .rename
             .insert("/userName".to_string(), "/user_name".to_string());
 
-        let result = transform_body(&body, &config, &req, false);
+        let result =
+            transform_body(&body, &config, &req, false).expect("a body the rules apply to");
         let json: Value =
             serde_json::from_slice(&result.expect("should have body")).expect("valid json");
 
@@ -1447,7 +1495,8 @@ mod tests {
             "/metadata/newName".to_string(),
         );
 
-        let result = transform_body(&body, &config, &req, false);
+        let result =
+            transform_body(&body, &config, &req, false).expect("a body the rules apply to");
         let json: Value =
             serde_json::from_slice(&result.expect("should have body")).expect("valid json");
 
@@ -1465,7 +1514,8 @@ mod tests {
             .rename
             .insert("/field".to_string(), "/field".to_string());
 
-        let result = transform_body(&body, &config, &req, false);
+        let result =
+            transform_body(&body, &config, &req, false).expect("a body the rules apply to");
         let json: Value =
             serde_json::from_slice(&result.expect("should have body")).expect("valid json");
 
@@ -1484,7 +1534,8 @@ mod tests {
             .rename
             .insert("/items/0/oldKey".to_string(), "/items/0/newKey".to_string());
 
-        let result = transform_body(&body, &config, &req, false);
+        let result =
+            transform_body(&body, &config, &req, false).expect("a body the rules apply to");
         let json: Value =
             serde_json::from_slice(&result.expect("should have body")).expect("valid json");
 
@@ -1509,7 +1560,8 @@ mod tests {
             .insert("/toOverwrite".to_string(), "new".to_string());
         config.add.insert("/added".to_string(), "value".to_string());
 
-        let result = transform_body(&body, &config, &req, false);
+        let result =
+            transform_body(&body, &config, &req, false).expect("a body the rules apply to");
         let json: Value =
             serde_json::from_slice(&result.expect("should have body")).expect("valid json");
 
@@ -1527,8 +1579,7 @@ mod tests {
         let mut config = BodyConfig::default();
         config.add.insert("/field".to_string(), "value".to_string());
 
-        let result = transform_body(&body, &config, &req, false);
-        assert_eq!(result, Some(b"not json".to_vec()));
+        assert!(transform_body(&body, &config, &req, false).is_err());
     }
 
     #[test]
@@ -1539,7 +1590,8 @@ mod tests {
         let mut config = BodyConfig::default();
         config.add.insert("/field".to_string(), "value".to_string());
 
-        let result = transform_body(&body, &config, &req, false);
+        let result =
+            transform_body(&body, &config, &req, false).expect("a body the rules apply to");
         assert_eq!(result, None);
     }
 
@@ -1551,7 +1603,8 @@ mod tests {
         let mut config = BodyConfig::default();
         config.remove.push("/nonexistent/deeply/nested".to_string());
 
-        let result = transform_body(&body, &config, &req, false);
+        let result =
+            transform_body(&body, &config, &req, false).expect("a body the rules apply to");
         assert!(result.is_some());
     }
 
@@ -1565,7 +1618,8 @@ mod tests {
             .add
             .insert("/items/0/gateway".to_string(), "barbacane".to_string());
 
-        let result = transform_body(&body, &config, &req, false);
+        let result =
+            transform_body(&body, &config, &req, false).expect("a body the rules apply to");
         let json: Value =
             serde_json::from_slice(&result.expect("should have body")).expect("valid json");
 
@@ -1620,7 +1674,8 @@ mod tests {
             .add
             .insert("/tags".to_string(), "$query.tags".to_string());
 
-        let result = transform_body(&body, &config, &req, false);
+        let result =
+            transform_body(&body, &config, &req, false).expect("a body the rules apply to");
         let json: Value =
             serde_json::from_slice(&result.expect("should have body")).expect("valid json");
 
@@ -1676,6 +1731,71 @@ mod tests {
         }
     }
 
+    /// A field the body rules remove must not reach the upstream in a body the
+    /// plugin could not read: one it cannot parse, one under another media
+    /// type, one after a byte order mark.
+    #[test]
+    fn a_removed_field_never_passes_in_a_body_the_rules_cannot_read() {
+        let mut plugin: RequestTransformer =
+            serde_json::from_str(r#"{"body": {"remove": ["/role"]}}"#).expect("valid");
+        let deep = format!(
+            "{{\"role\":\"admin\",\"x\":{}{}}}",
+            "[".repeat(200),
+            "]".repeat(200)
+        );
+        for (content_type, body) in [
+            (
+                Some("application/json"),
+                b"\xef\xbb\xbf{\"role\":\"admin\"}".to_vec(),
+            ),
+            (Some("text/plain"), br#"{"role":"admin"}"#.to_vec()),
+            (None, br#"{"role":"admin"}"#.to_vec()),
+            (Some("application/json"), deep.into_bytes()),
+            (Some("application/json"), br#"{"role":"admin""#.to_vec()),
+        ] {
+            let mut req = Request::new("POST", "/items")
+                .with_body(body.clone())
+                .with_client_ip("127.0.0.1");
+            if let Some(content_type) = content_type {
+                req = req.with_header("content-type", content_type);
+            }
+            match plugin.on_request(req) {
+                Action::ShortCircuit(response) => assert_eq!(response.status, 400),
+                other => {
+                    let Action::Continue(modified) = other else {
+                        panic!("neither continued nor refused");
+                    };
+                    let forwarded = modified.body.unwrap_or_default();
+                    assert!(
+                        !String::from_utf8_lossy(&forwarded).contains("role"),
+                        "{content_type:?} {}: forwarded {}",
+                        String::from_utf8_lossy(&body),
+                        String::from_utf8_lossy(&forwarded)
+                    );
+                }
+            }
+        }
+
+        let req = Request::new("POST", "/items")
+            .with_header("content-type", "application/json")
+            .with_body(br#"{"role":"admin","name":"n"}"#.to_vec())
+            .with_client_ip("127.0.0.1");
+        match plugin.on_request(req) {
+            Action::Continue(modified) => {
+                let json: Value =
+                    serde_json::from_slice(&modified.body.expect("a body")).expect("valid json");
+                assert_eq!(json, serde_json::json!({"name": "n"}));
+            }
+            Action::ShortCircuit(response) => panic!("refused a JSON body: {}", response.status),
+            _ => panic!("neither continued nor refused"),
+        }
+        let req = Request::new("POST", "/items").with_client_ip("127.0.0.1");
+        assert!(
+            matches!(plugin.on_request(req), Action::Continue(_)),
+            "refused a request without a body"
+        );
+    }
+
     /// An invalid `path.replace` pattern fails `init`, where the configuration
     /// is read.
     #[test]
@@ -1701,8 +1821,8 @@ mod tests {
         }
     }
 
-    /// Body transforms apply to a JSON body only, as the content type says;
-    /// another body passes unchanged even when it parses as JSON.
+    /// Body transforms apply to a JSON body, as the content type says; another
+    /// body passes unchanged when the rules only add fields.
     #[test]
     fn body_transforms_follow_the_content_type() {
         let mut plugin: RequestTransformer =
@@ -1715,7 +1835,8 @@ mod tests {
                 .with_body(br#"{"a":1}"#.to_vec());
             match plugin.on_request(req) {
                 Action::Continue(modified) => modified.body_string().unwrap_or_default(),
-                _ => panic!("Expected Action::Continue"),
+                Action::ShortCircuit(response) => format!("refused {}", response.status),
+                _ => panic!("Expected Action::Continue or a refusal"),
             }
         };
         assert!(send(&mut plugin, "application/json; charset=utf-8").contains("added"));
@@ -2138,14 +2259,18 @@ mod tests {
             ..Default::default()
         };
 
-        let skipped = transform_body(&body, &config, &req, true).expect("body");
+        let skipped = transform_body(&body, &config, &req, true)
+            .expect("body")
+            .expect("a body the rules apply to");
         let json: Value = serde_json::from_slice(&skipped).expect("json");
         assert_eq!(json["user"], "kept", "the existing field is untouched");
         assert!(json.get("missing").is_none());
         assert_eq!(json["page"], 3);
         assert_eq!(json["source"], "gateway");
 
-        let written = transform_body(&body, &config, &req, false).expect("body");
+        let written = transform_body(&body, &config, &req, false)
+            .expect("body")
+            .expect("a body the rules apply to");
         let json: Value = serde_json::from_slice(&written).expect("json");
         assert_eq!(json["user"], "");
         assert_eq!(json["missing"], "");
@@ -2159,7 +2284,9 @@ mod tests {
             add: [("/auth".to_string(), "Bearer $cookie.sso_token".to_string())].into(),
             ..Default::default()
         };
-        let skipped = transform_body(&body, &config, &req, true).expect("body");
+        let skipped = transform_body(&body, &config, &req, true)
+            .expect("body")
+            .expect("a body the rules apply to");
         assert_eq!(skipped, b"{}");
     }
 
