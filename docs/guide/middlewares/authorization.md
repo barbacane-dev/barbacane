@@ -248,8 +248,8 @@ The expression has access to a `request` object with these fields:
 | `request.path` | string | Request path (e.g., `/api/users`) |
 | `request.query` | string | Query string (empty string if none) |
 | `request.headers` | map | Request headers (e.g., `request.headers.authorization`) |
-| `request.body` | string | Request body (empty string if none) |
-| `request.body_json` | map | Request body parsed as JSON when `Content-Type` is `application/json` or `application/*+json`; empty map otherwise. A malformed body is logged and yields an empty map (a CEL plugin that 500'd on every malformed body would let an attacker take down every downstream policy with one bad byte). Use `has(...)` to test field presence safely |
+| `request.body` | string | Request body as text (empty string if none); a byte sequence that is not UTF-8 reads as U+FFFD, so the rest of the body is still there to match |
+| `request.body_json` | map | Request body parsed as JSON when `Content-Type` is `application/json` or `application/*+json`, after a UTF-8 byte order mark if it starts with one, as `request.body` reads it; empty map otherwise. A malformed body is logged and yields an empty map (a CEL plugin that 500'd on every malformed body would let an attacker take down every downstream policy with one bad byte). Use `has(...)` to test field presence safely |
 | `request.client_ip` | string | Client IP address |
 | `request.path_params` | map | Path parameters (e.g., `request.path_params.id`) |
 | `request.consumer` | string | Consumer identity from `x-auth-consumer` header (empty if absent) |
