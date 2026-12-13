@@ -173,7 +173,7 @@ impl CelPolicy {
             "query".to_string(),
             str_val(req.query.as_deref().unwrap_or("")),
         );
-        request_map.insert("body".to_string(), str_val(req.body_str().unwrap_or("")));
+        request_map.insert("body".to_string(), str_val(&body_text(req)));
         request_map.insert("body_json".to_string(), parse_body_json(req));
         request_map.insert("client_ip".to_string(), str_val(&req.client_ip));
 
@@ -297,10 +297,11 @@ fn parse_body_json(req: &Request) -> cel::Value {
     if !is_json {
         return empty_cel_map();
     }
-    let body = match req.body_str() {
-        Some(s) if !s.is_empty() => s,
-        _ => return empty_cel_map(),
-    };
+    let text = body_text(req);
+    let body = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    if body.is_empty() {
+        return empty_cel_map();
+    }
     match serde_json::from_str::<serde_json::Value>(body) {
         Ok(v) => json_to_cel(v),
         Err(e) => {
@@ -311,6 +312,15 @@ fn parse_body_json(req: &Request) -> cel::Value {
             empty_cel_map()
         }
     }
+}
+
+/// The body as text, each sequence that is not UTF-8 replaced with U+FFFD, so
+/// a policy reads the bytes around it as an application decoding the body
+/// leniently does.
+fn body_text(req: &Request) -> std::borrow::Cow<'_, str> {
+    req.body
+        .as_deref()
+        .map_or(std::borrow::Cow::Borrowed(""), String::from_utf8_lossy)
 }
 
 /// Convert a serde_json::Value to a CEL value.
@@ -1203,6 +1213,42 @@ mod tests {
         let req = create_request(); // body is None
         if let Action::ShortCircuit(resp) = config.on_request(req) {
             panic!("expected continue, got status {}", resp.status);
+        }
+    }
+
+    /// A policy reads the body an application decoding it leniently reads:
+    /// one byte that is not UTF-8, or a byte order mark before JSON, does not
+    /// hide the rest of the body from it.
+    #[test]
+    fn a_body_rule_reads_a_body_that_is_not_utf8() {
+        for (content_type, body) in [
+            ("text/plain", &b"role=admin&x=\xff"[..]),
+            ("text/plain; charset=iso-8859-1", b"role=admin&name=Ren\xe9"),
+        ] {
+            let mut config = create_config("!request.body.contains('admin')");
+            let mut req = create_request();
+            req.headers
+                .insert("content-type".to_string(), content_type.to_string());
+            req.body = Some(body.to_vec());
+            assert!(
+                matches!(config.on_request(req), Action::ShortCircuit(_)),
+                "{} passed a rule refusing admin",
+                String::from_utf8_lossy(body)
+            );
+        }
+        for body in [
+            &b"{\"role\":\"admin\",\"x\":\"\xff\"}"[..],
+            b"\xef\xbb\xbf{\"role\":\"admin\"}",
+        ] {
+            let mut config =
+                create_config("!has(request.body_json.role) || request.body_json.role != 'admin'");
+            let mut req = create_request();
+            req.body = Some(body.to_vec());
+            assert!(
+                matches!(config.on_request(req), Action::ShortCircuit(_)),
+                "{} passed a rule refusing role admin",
+                String::from_utf8_lossy(body)
+            );
         }
     }
 
