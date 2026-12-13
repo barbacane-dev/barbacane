@@ -224,7 +224,7 @@ x-barbacane-middlewares:
 |----------|------|---------|-------------|
 | `deny` | array | `[]` | User-Agent substrings to block (case-insensitive substring match) |
 | `allow` | array | `[]` | User-Agent substrings that override the deny list (trusted crawlers) |
-| `block_empty_ua` | boolean | `false` | Block requests with no `User-Agent` header |
+| `block_empty_ua` | boolean | `false` | Block requests with no `User-Agent` header, or one that is empty or blank |
 | `message` | string | `Access denied` | Custom error message for blocked requests |
 | `status` | integer | `403` | HTTP status code for blocked requests |
 
