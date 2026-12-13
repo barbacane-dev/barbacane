@@ -751,6 +751,124 @@ paths:
     }
 }
 
+/// An upstream that compresses whatever the request accepted: a deflate body
+/// is read by the outbound rules as the client reads it, and a body in an
+/// encoding the gateway cannot read is counted as skipped.
+#[tokio::test]
+async fn a_response_compressed_unasked_is_inspected_or_counted() {
+    use std::io::Write;
+    let leak = format!(
+        r#"{{"status": "{}"}}"#,
+        "SECRET_TOKEN leaked in the body; ".repeat(40)
+    )
+    .into_bytes();
+    let zlib = {
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&leak).expect("compress");
+        encoder.finish().expect("compress")
+    };
+    let raw = {
+        let mut encoder =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&leak).expect("compress");
+        encoder.finish().expect("compress")
+    };
+    let upstream = wiremock::MockServer::start().await;
+    for (path, encoding, body) in [
+        ("/forced/zlib", "deflate", zlib),
+        ("/forced/raw", "deflate", raw),
+        ("/forced/opaque", "br", b"\x0b\x02\x80opaque".to_vec()),
+    ] {
+        wiremock::Mock::given(wiremock::matchers::path(path))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .insert_header("content-type", "application/json")
+                    .insert_header("content-encoding", encoding)
+                    .set_body_bytes(body),
+            )
+            .mount(&upstream)
+            .await;
+    }
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let spec = format!(
+        r#"openapi: "3.1.0"
+info:
+  title: WAF behind an upstream compressing unasked
+  version: "1.0.0"
+x-barbacane-waf:
+  ruleset: {rules}
+  paranoia_level: 1
+  mode: blocking
+  thresholds:
+    inbound: 5
+    outbound: 4
+paths:
+  /forced/{{name}}:
+    get:
+      operationId: forced
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      x-barbacane-dispatch:
+        name: http-upstream
+        config:
+          url: "{url}"
+          timeout: 10.0
+      responses:
+        "200":
+          description: OK
+"#,
+        rules = fixture("waf-rules"),
+        url = upstream.uri()
+    );
+    let path = temp.path().join("waf-forced.yaml");
+    std::fs::write(&path, spec).expect("write spec");
+    let http_upstream = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../plugins/http-upstream/http-upstream.wasm");
+    std::fs::write(
+        temp.path().join("barbacane.yaml"),
+        format!(
+            "plugins:\n  http-upstream:\n    path: {}\n",
+            http_upstream.display()
+        ),
+    )
+    .expect("write manifest");
+    let gateway = TestGateway::from_spec(path.to_str().expect("path"))
+        .await
+        .expect("gateway");
+
+    let resp = gateway.get("/forced/zlib").await.expect("request");
+    assert_eq!(assert_blocked(resp, 403).await, OUTBOUND_ANOMALY_RULE);
+    // A raw deflate stream is not HTTP's deflate (RFC 9110 8.4.1.2): it is
+    // refused, and the leak does not reach the client either way.
+    let resp = gateway.get("/forced/raw").await.expect("request");
+    let status = resp.status().as_u16();
+    let body = resp.bytes().await.expect("body");
+    assert!(
+        status >= 400 && !body.windows(12).any(|w| w == b"SECRET_TOKEN"),
+        "raw deflate sent unasked answered {status}"
+    );
+    let resp = gateway.get("/forced/opaque").await.expect("request");
+    assert_eq!(resp.status(), 200);
+    let metrics = gateway
+        .admin_get("/metrics")
+        .await
+        .expect("metrics")
+        .text()
+        .await
+        .expect("metrics body");
+    assert!(
+        metrics.lines().any(
+            |l| l.starts_with("barbacane_waf_response_body_skipped_total") && !l.ends_with(" 0")
+        ),
+        "a body in an encoding the gateway cannot read was not counted as skipped"
+    );
+}
+
 /// A gateway with the fixture rule set in blocking mode in front of one
 /// operation taking form, multipart and XML bodies, which the gateway does
 /// not parse for this operation (no schema), so only the WAF reads them.

@@ -3564,13 +3564,21 @@ impl Gateway {
             .collect();
 
         // A buffered body reports an exact upper size hint; a streamed one
-        // reports none. Only a buffered body within the cap is collected.
+        // reports none. Only a buffered body within the cap is collected. The
+        // plugin HTTP client decodes gzip and deflate; a body still encoded
+        // otherwise is bytes the rules cannot read, skipped and counted as a
+        // body over the cap is.
         let cap = self.waf.as_ref().map_or(0, |s| s.response_body_cap());
-        let within_cap = response
-            .body()
-            .size_hint()
-            .upper()
-            .is_some_and(|n| n as usize <= cap);
+        let readable = response
+            .headers()
+            .get(hyper::header::CONTENT_ENCODING)
+            .is_none_or(|encoding| encoding.as_bytes().eq_ignore_ascii_case(b"identity"));
+        let within_cap = readable
+            && response
+                .body()
+                .size_hint()
+                .upper()
+                .is_some_and(|n| n as usize <= cap);
 
         let (decision, response) = if within_cap {
             let (parts, body) = response.into_parts();
