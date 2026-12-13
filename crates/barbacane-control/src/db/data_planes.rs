@@ -7,6 +7,9 @@ use uuid::Uuid;
 
 use super::models::{DataPlane, NewDataPlane};
 
+/// The offline data-plane records a project keeps, the most recent first.
+pub const MAX_OFFLINE_PER_PROJECT: i64 = 256;
+
 /// Repository for data plane CRUD operations.
 #[derive(Clone)]
 pub struct DataPlanesRepository {
@@ -20,9 +23,23 @@ impl DataPlanesRepository {
     }
 
     /// Create a new data plane record (used when a data plane connects).
+    ///
+    /// The project keeps its [`MAX_OFFLINE_PER_PROJECT`] most recent offline
+    /// records and no more: each registration stores a record, so a key holder
+    /// registering in a loop would otherwise grow the table until the 24-hour
+    /// retention sweep. Online records are bounded by the project's sessions.
     pub async fn create(&self, data_plane: NewDataPlane) -> Result<DataPlane, sqlx::Error> {
         sqlx::query_as::<_, DataPlane>(
             r#"
+            WITH pruned AS (
+                DELETE FROM data_planes
+                WHERE id IN (
+                    SELECT id FROM data_planes
+                    WHERE project_id = $1 AND status = 'offline'
+                    ORDER BY COALESCE(last_seen, connected_at, created_at) DESC
+                    OFFSET $5
+                )
+            )
             INSERT INTO data_planes (project_id, name, artifact_id, status, connected_at, metadata)
             VALUES ($1, $2, $3, 'online', NOW(), $4)
             RETURNING *
@@ -32,6 +49,7 @@ impl DataPlanesRepository {
         .bind(&data_plane.name)
         .bind(data_plane.artifact_id)
         .bind(&data_plane.metadata)
+        .bind(MAX_OFFLINE_PER_PROJECT)
         .fetch_one(&self.pool)
         .await
     }
@@ -287,6 +305,47 @@ impl DataPlanesRepository {
 mod tests {
     use super::*;
     use crate::db::{NewProject, ProjectsRepository};
+
+    /// A key registering in a loop does not grow the project's records past
+    /// the offline ones it keeps and those online.
+    #[tokio::test]
+    async fn a_project_keeps_a_bounded_number_of_offline_records() {
+        let Some(pool) = crate::api::test_pool().await else {
+            eprintln!("skip: no database");
+            return;
+        };
+        let project = ProjectsRepository::new(pool.clone())
+            .create(NewProject {
+                name: format!("records-{}", Uuid::new_v4().simple()),
+                description: None,
+            })
+            .await
+            .expect("project");
+        let repo = DataPlanesRepository::new(pool.clone());
+        let registrations = MAX_OFFLINE_PER_PROJECT + 40;
+        for i in 0..registrations {
+            let record = repo
+                .create(NewDataPlane {
+                    project_id: project.id,
+                    name: Some(format!("flood-{i}")),
+                    artifact_id: None,
+                    metadata: serde_json::json!({}),
+                })
+                .await
+                .expect("data plane");
+            repo.mark_offline(record.id).await.expect("offline");
+        }
+        let (stored,): (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM data_planes WHERE project_id = $1")
+                .bind(project.id)
+                .fetch_one(&pool)
+                .await
+                .expect("count");
+        assert!(
+            stored <= MAX_OFFLINE_PER_PROJECT + 1,
+            "{registrations} registrations left {stored} records"
+        );
+    }
 
     /// A data plane left `deploying` when the control plane stopped is not
     /// connected any more: the start-up and stale sweeps take it offline, as
