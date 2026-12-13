@@ -53,7 +53,12 @@ fn default_status() -> u16 {
 impl BotDetection {
     /// Inspect the incoming request and block known bots.
     pub fn on_request(&mut self, req: Request) -> Action<Request> {
-        let ua = req.headers.get("user-agent").cloned();
+        // A blank User-Agent counts as none.
+        let ua = req
+            .headers
+            .get("user-agent")
+            .filter(|value| !value.trim().is_empty())
+            .cloned();
 
         match ua {
             None if self.block_empty_ua => {
@@ -173,6 +178,22 @@ mod tests {
         match plugin.on_request(make_request(None)) {
             Action::ShortCircuit(r) => assert_eq!(r.status, 403),
             _ => panic!("expected ShortCircuit"),
+        }
+    }
+
+    /// An empty or blank User-Agent is as empty as a missing one.
+    #[test]
+    fn block_empty_ua_refuses_a_blank_value() {
+        for value in ["", "   ", "\t"] {
+            let mut plugin: BotDetection =
+                serde_json::from_value(serde_json::json!({ "block_empty_ua": true })).unwrap();
+            assert!(
+                matches!(
+                    plugin.on_request(make_request(Some(value))),
+                    Action::ShortCircuit(_)
+                ),
+                "{value:?} passed"
+            );
         }
     }
 

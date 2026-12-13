@@ -52,19 +52,35 @@ fn default_include_in_response() -> bool {
     true
 }
 
+/// Longest incoming correlation id kept, as the gateway keeps a request id.
+const MAX_ID_BYTES: usize = 128;
+
+/// Whether an incoming id is at most [`MAX_ID_BYTES`] of visible ASCII: it is
+/// written into upstream logs and the response as is.
+fn is_identifier(id: &str) -> bool {
+    !id.is_empty() && id.len() <= MAX_ID_BYTES && id.bytes().all(|b| (0x21..=0x7e).contains(&b))
+}
+
 impl CorrelationId {
     /// Handle incoming request - propagate or generate correlation ID.
     pub fn on_request(&mut self, req: Request) -> Action<Request> {
         let mut modified_req = req;
         let header_name_lower = self.header_name.to_lowercase();
 
-        // An untrusted client value goes, whether or not one is generated.
+        // An untrusted client value goes, whether or not one is generated, and
+        // so does a trusted one that is not an identifier.
         let existing_id = if self.trust_incoming {
-            modified_req.headers.get(&header_name_lower).cloned()
+            modified_req
+                .headers
+                .get(&header_name_lower)
+                .filter(|id| is_identifier(id))
+                .cloned()
         } else {
-            modified_req.headers.remove(&header_name_lower);
             None
         };
+        if existing_id.is_none() {
+            modified_req.headers.remove(&header_name_lower);
+        }
 
         // Determine the correlation ID to use
         let correlation_id = match existing_id {
@@ -193,6 +209,40 @@ mod tests {
                 assert!(!forwarded.headers.contains_key("x-correlation-id"))
             }
             _ => panic!("expected Continue"),
+        }
+    }
+
+    /// A trusted incoming id is kept only when it is at most 128 visible ASCII
+    /// characters, as the gateway's own request id is: it reaches upstream
+    /// logs and the response as is.
+    #[test]
+    fn a_malformed_incoming_id_is_replaced() {
+        for value in [
+            "a".repeat(129),
+            "id with spaces".to_string(),
+            "id-1, id-2".to_string(),
+            "caf\u{e9}".to_string(),
+        ] {
+            mock_host::reset();
+            let mut config: CorrelationId = serde_json::from_str("{}").unwrap();
+            let mut req = create_test_request();
+            req.headers
+                .insert("x-correlation-id".to_string(), value.clone());
+            match config.on_request(req) {
+                Action::Continue(forwarded) => {
+                    let sent = forwarded
+                        .headers
+                        .get("x-correlation-id")
+                        .cloned()
+                        .unwrap_or_default();
+                    assert_ne!(sent, value, "{value} was kept");
+                    assert!(
+                        sent.len() <= 128 && sent.bytes().all(|b| (0x21..=0x7e).contains(&b)),
+                        "{value} became {sent}"
+                    );
+                }
+                _ => panic!("expected Continue"),
+            }
         }
     }
 
