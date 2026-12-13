@@ -18,6 +18,20 @@ paths:
         "200":
           description: The client address
 
+  /forwarded-host:
+    get:
+      operationId: forwardedHost
+      summary: Answers with the X-Forwarded-Host plugins receive
+      x-barbacane-dispatch:
+        name: mock
+        config:
+          status: 200
+          body: "{{headers.x-forwarded-host}}"
+          content_type: text/plain
+      responses:
+        "200":
+          description: The forwarded host
+
   /denied:
     get:
       operationId: denied

@@ -162,6 +162,74 @@ async fn the_forwarded_header_is_read_when_configured() {
     assert_eq!(client_ip(&gateway, &[SPOOFED]).await, "127.0.0.1");
 }
 
+/// The X-Forwarded-Host plugins receive, for a request carrying `headers`.
+async fn forwarded_host(gateway: &TestGateway, headers: &[(&str, &str)]) -> String {
+    let mut request = gateway.request_builder(reqwest::Method::GET, "/forwarded-host");
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let response = request.send().await.expect("request");
+    assert_eq!(response.status(), 200);
+    response.text().await.expect("body")
+}
+
+/// Behind a trusted proxy reporting in X-Forwarded-*, a reported host is kept
+/// when it is a host and port; otherwise the request's own host is.
+#[tokio::test]
+async fn a_reported_host_is_kept_only_when_it_is_a_host() {
+    let gateway = TestGateway::from_spec_with_args(
+        &fixture("client-ip.yaml"),
+        &["--trusted-proxies", "127.0.0.1"],
+    )
+    .await
+    .expect("gateway");
+    let own = format!("127.0.0.1:{}", gateway.port());
+    assert_eq!(
+        forwarded_host(&gateway, &[("x-forwarded-host", "public.example")]).await,
+        "public.example"
+    );
+    for reported in [
+        "evil.example/reset",
+        "user@evil.example",
+        "evil example",
+        "evil.example:99999",
+    ] {
+        assert_eq!(
+            forwarded_host(&gateway, &[("x-forwarded-host", reported)]).await,
+            own,
+            "{reported}"
+        );
+    }
+}
+
+/// A gateway reading the client from `Forwarded` does not take X-Forwarded-*
+/// from the proxy, which reports in `Forwarded`.
+#[tokio::test]
+async fn a_gateway_reading_forwarded_ignores_x_forwarded_host() {
+    let gateway = TestGateway::from_spec_with_args(
+        &fixture("client-ip.yaml"),
+        &[
+            "--trusted-proxies",
+            "127.0.0.1",
+            "--client-ip-header",
+            "forwarded",
+        ],
+    )
+    .await
+    .expect("gateway");
+    assert_eq!(
+        forwarded_host(
+            &gateway,
+            &[
+                ("x-forwarded-host", "public.example"),
+                ("forwarded", "for=192.0.2.60")
+            ]
+        )
+        .await,
+        format!("127.0.0.1:{}", gateway.port())
+    );
+}
+
 /// The WAF's `REMOTE_ADDR` and its audit record carry the reported client.
 #[tokio::test]
 async fn the_waf_audit_record_names_the_reported_client() {
