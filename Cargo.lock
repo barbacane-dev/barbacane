@@ -484,6 +484,8 @@ dependencies = [
  "futures-util",
  "hex",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "jsonschema",
  "parking_lot",
  "prometheus-client",

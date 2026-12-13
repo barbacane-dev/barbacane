@@ -27,6 +27,7 @@ mod api;
 mod compiler;
 mod db;
 mod error;
+mod listener;
 mod metrics;
 mod server;
 
