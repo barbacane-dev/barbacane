@@ -108,7 +108,7 @@ wasmparser = "0.254"
 jsonschema = { version = "0.26", default-features = false }
 
 # SecLang/CRS engine (ADR-0031), published as `barbacane-waf`.
-parapet = { package = "barbacane-waf", version = "0.1.1", features = ["serde"] }
+parapet = { package = "barbacane-waf", version = "0.1.2", features = ["serde"] }
 
 # WASM runtime
 wasmtime = { version = "48", features = ["cranelift", "pooling-allocator"] }

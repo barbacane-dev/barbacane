@@ -55,7 +55,13 @@ An artifact compiled without a manifest, with `barbacane_compiler::compile` from
 - A request over `--max-headers` or `--max-header-size` is answered `431` (`urn:barbacane:error:header-fields-too-large`), on HTTP/1.1 and HTTP/2 alike, where it was `400`.
 - The request body must arrive within `--keepalive-timeout` seconds (60 by default), the deadline its headers already had; a body still incomplete at the deadline is answered `408` and the connection closed.
 - `http-upstream`, `ws-upstream`, `lambda` and `fire-and-forget` send `X-Forwarded-For` and `X-Real-IP` set to the client the gateway resolved, and drop the client's own `X-Forwarded-For`, `X-Real-IP` and `Forwarded`. A backend behind a load balancer that wrote the chain sees the load balancer's address unless it is listed in `--trusted-proxies`.
+- With the WAF blocking (`x-barbacane-waf` with `mode: blocking`), the Core Rule Set's content type, charset and file extension policies (rules 920420, 920480 and 920440) apply, so a body type or charset outside `tx.allowed_request_content_type` and `tx.allowed_request_content_type_charset`, or a path ending in a restricted extension, is refused. A request body the WAF cannot parse (malformed JSON, a byte order mark, `NaN`, nesting deeper than 128 levels, a multipart part with two `Content-Disposition` lines, XML with a document type declaration) and a request holding more than 1,000 arguments answer `400`, reported under rule id 200002. Tune the CRS policies in its setup file, and send bodies an application parser and the WAF read alike.
+- With the WAF on, the gateway asks the upstream for gzip rather than passing the client's `Accept-Encoding`, so responses reach clients uncompressed.
 - An IPv4 client of a dual-stack listener is reported as its IPv4 address (`10.0.0.1`, not `::ffff:10.0.0.1`) to plugins, the WAF and logs. In `ip-restriction`, a rule like `::/0` no longer covers IPv4 clients; write `0.0.0.0/0`, and write `10.0.0.0/8` for what was `::ffff:10.0.0.0/104`.
+
+### Secrets
+
+An `env://` reference may not name the data plane's own settings (`BARBACANE_*`); the data plane refuses to load a configuration that does. Put the value in another variable and name that one.
 
 ### TLS 1.3 by default
 
@@ -179,6 +185,8 @@ Rebuild every plugin against `barbacane-plugin-sdk` 1.0 and check these.
 - An authentication middleware that admits a request removes the `x-auth-*` headers and the context identity an earlier one set: in a chain of two, policies see the identity of the last one only, where they saw one plugin's consumer with the other's groups.
 - `apikey-auth` removes the header or query parameter holding the key before the request goes upstream; an upstream that checks the key itself needs `forward_key: true`. `oidc-auth` with `allow_query_token` removes `access_token` from the query sent upstream.
 - `http-log` with `include_headers` logs `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie` and `X-API-Key` as `[REDACTED]`; `redact_headers` sets the list.
+- `http-log` also redacts any header or query parameter whose name contains `key`, `token`, `secret`, `password` or `signature` (other than the gateway's `x-auth-*` headers), whatever `redact_headers` says; `redact_query_params` names more query parameters to redact.
+- `nats` with the plugin egress guard on connects a `tls://`, `ws://` or `wss://` server at the addresses the guard checked, and sends no server name (SNI) in a TLS handshake. A server behind a proxy that routes on SNI is reached only with internal egress allowed (`BARBACANE_ALLOW_INTERNAL_EGRESS`).
 - `cors` matches an origin pattern without a scheme, `*.example.com`, against `https://` origins only, where it admitted `http://` ones too. `https://*.example.com` is accepted; list `http://*.example.com` to admit plaintext subdomains.
 - `s3` forwards a client's query parameters only when its `query_params` lists them, and drops the others. A route whose clients send `versionId`, `response-content-type` or another S3 query parameter lists it. A bucket taken from a path parameter must follow S3's naming rules, and a key with a `.` or `..` segment answers `400`.
 
