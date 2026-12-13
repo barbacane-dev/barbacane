@@ -46,6 +46,26 @@ pub fn current_artifact_id(artifact_dir: &Path) -> Option<Uuid> {
         .and_then(|id| id.trim().parse().ok())
 }
 
+/// Write `contents` to `path` and to disk.
+async fn write_synced(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let mut file = tokio::fs::File::create(path).await?;
+    file.write_all(contents).await?;
+    file.sync_all().await
+}
+
+/// Write the directory's entries to disk, so the renames into it survive a
+/// crash. A failure is logged: the files are in place either way.
+async fn sync_dir(dir: &Path) {
+    let synced = match tokio::fs::File::open(dir).await {
+        Ok(handle) => handle.sync_all().await,
+        Err(e) => Err(e),
+    };
+    if let Err(e) = synced {
+        tracing::warn!(dir = %dir.display(), error = %e, "cannot sync the artifact directory");
+    }
+}
+
 /// Make the downloaded artifact the current one, record `artifact_id` as its
 /// id, and remove what earlier downloads left (`artifact-<uuid>.bca`, stale
 /// `.next` files).
@@ -57,12 +77,13 @@ pub async fn promote(artifact_dir: &Path, artifact_id: Uuid) -> Result<PathBuf, 
         .map_err(|e| format!("cannot replace {}: {e}", current.display()))?;
     let id_next = artifact_dir.join(format!("{CURRENT_ARTIFACT_ID}.next"));
     let id_path = artifact_dir.join(CURRENT_ARTIFACT_ID);
-    tokio::fs::write(&id_next, artifact_id.to_string())
+    write_synced(&id_next, artifact_id.to_string().as_bytes())
         .await
         .map_err(|e| format!("cannot write {}: {e}", id_next.display()))?;
     tokio::fs::rename(&id_next, &id_path)
         .await
         .map_err(|e| format!("cannot replace {}: {e}", id_path.display()))?;
+    sync_dir(artifact_dir).await;
     if let Ok(mut entries) = tokio::fs::read_dir(artifact_dir).await {
         while let Ok(Some(entry)) = entries.next_entry().await {
             let name = entry.file_name().to_string_lossy().to_string();
@@ -230,6 +251,11 @@ pub async fn download_artifact(
     file.flush()
         .await
         .map_err(|e| format!("flush error: {}", e))?;
+    // On disk before it is renamed: a rename can reach the disk before the
+    // data does, leaving an empty file under the new name after a crash.
+    file.sync_all()
+        .await
+        .map_err(|e| format!("sync error: {}", e))?;
     drop(file);
 
     // Verify checksum
