@@ -110,7 +110,7 @@ time a phase-4 rule could act on it. Each skip is counted in
 rule set that promises outbound body inspection can be checked against what the
 gateway actually inspects. A WebSocket upgrade has no response phases.
 
-Phase 4 reads a body uncompressed or gzip-compressed, so with the WAF on, the gateway does not pass the client's `Accept-Encoding` to the upstream: the upstream is asked for gzip, which the gateway inflates, and the response reaches the client uncompressed.
+Phase 4 reads a body uncompressed, or gzip- or deflate-compressed, which the gateway inflates. With the WAF on, the gateway does not pass the client's `Accept-Encoding` to the upstream: the upstream is asked for gzip, and the response reaches the client uncompressed. A body an upstream sends in another encoding all the same (`br`, `zstd`) is not inspected: its headers are, and `barbacane_waf_response_body_skipped_total` counts it.
 
 ## Audit logging
 
