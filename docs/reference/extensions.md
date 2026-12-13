@@ -354,7 +354,7 @@ Every key is checked: an unknown key, or a value of the wrong type or out of ran
 
 ## x-barbacane-allow-encoded-slashes
 
-Lets a path parameter hold an encoded slash (`%2F`) or backslash (`%5C`), in either case. Without it, a request whose path parameter holds one answers `400` (`urn:barbacane:error:bad-request`).
+Lets a path parameter hold an encoded slash (`%2F`) or backslash (`%5C`), in either case, or a raw backslash, which reaches the upstream as `%5C`. Without it, a request whose path parameter holds one answers `400` (`urn:barbacane:error:bad-request`).
 
 The router splits a path on `/` only, so `/orders/export%2Fq4.csv` matches `/orders/{id}` with `id` = `export/q4.csv`. An upstream that decodes `%2F` before it routes (nginx, WSGI servers such as Flask and Django) reads `/orders/export/q4.csv` and can serve another operation's path, past that operation's middlewares. Set this only for an operation whose upstream reads `%2F` as data, such as an npm registry (`/@scope%2Fname`).
 

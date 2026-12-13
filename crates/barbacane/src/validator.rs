@@ -777,7 +777,9 @@ pub fn percent_decode_path(input: &str) -> String {
 /// upstream: no empty segment, no trailing `/`, and each escape of a character
 /// a segment may hold unescaped (RFC 3986 `pchar`), `;` excepted, decoded.
 /// Other escapes stay, in upper-case hex: `%2F` stays inside its segment, and
-/// `%3B` stays distinct from a `;` parameter.
+/// `%3B` stays distinct from a `;` parameter. A raw byte a segment may not hold
+/// unescaped is escaped, `;` and `%` excepted: a raw `\`, which a URL parser
+/// reads as `/`, is `%5C` like its escape.
 pub fn canonical_path(path: &str) -> String {
     let mut out = Vec::with_capacity(path.len() + 1);
     for segment in path.split('/').filter(|segment| !segment.is_empty()) {
@@ -799,7 +801,16 @@ pub fn canonical_path(path: &str) -> String {
                     i += 3;
                 }
                 None => {
-                    out.push(bytes[i]);
+                    let byte = bytes[i];
+                    if stands_for_itself(byte) || byte == b';' || byte == b'%' {
+                        out.push(byte);
+                    } else {
+                        out.extend_from_slice(&[
+                            b'%',
+                            HEX[usize::from(byte >> 4)],
+                            HEX[usize::from(byte & 0x0f)],
+                        ]);
+                    }
                     i += 1;
                 }
             }
@@ -917,6 +928,11 @@ mod tests {
             ("/a%zzb", "/a%zzb"),
             ("/a%4", "/a%4"),
             ("/a%", "/a%"),
+            ("/a\\b", "/a%5Cb"),
+            ("/a%5cb", "/a%5Cb"),
+            ("/caf\u{e9}", "/caf%C3%A9"),
+            ("/a\"<>|", "/a%22%3C%3E%7C"),
+            ("/a^`{}", "/a%5E%60%7B%7D"),
         ] {
             assert_eq!(canonical_path(path), canonical, "{path}");
         }
