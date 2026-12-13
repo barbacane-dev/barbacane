@@ -343,6 +343,35 @@ fn refuse_bracketed_aliases(
     errors
 }
 
+/// Refuse a form field whose name is a property's name followed by `[`
+/// (`role[]=admin` beside `role`): the body reaches the dispatcher as sent, and
+/// a parser that merges brackets (qs, PHP, Rack) would read into the property
+/// a value the schema never saw.
+fn refuse_bracketed_fields(
+    pairs: &[(String, String)],
+    fields: &HashMap<String, coercion::Coercion>,
+) -> Result<(), Vec<ValidationError2>> {
+    let errors: Vec<ValidationError2> = pairs
+        .iter()
+        .filter(|(key, _)| !fields.contains_key(key))
+        .filter(|(key, _)| {
+            key.split_once('[')
+                .is_some_and(|(name, _)| fields.contains_key(name))
+        })
+        .map(|(key, _)| {
+            ValidationError2::InvalidBody(format!(
+                "form field `{key}` is not allowed: form parsers such as qs, PHP and Rack read \
+                 it into a property"
+            ))
+        })
+        .collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
 /// `errors` followed by those of `result`.
 fn joined(
     mut errors: Vec<ValidationError2>,
@@ -691,10 +720,15 @@ impl OperationValidator {
                 }
             }
         } else if base_ct.eq_ignore_ascii_case("application/x-www-form-urlencoded") {
-            coercion::form_object(coercion::urlencoded_pairs(body), &schema.fields)
+            let pairs = coercion::urlencoded_pairs(body);
+            refuse_bracketed_fields(&pairs, &schema.fields)?;
+            coercion::form_object(pairs, &schema.fields)
         } else if base_ct.eq_ignore_ascii_case("multipart/form-data") {
             match coercion::multipart_pairs(ct, body) {
-                Ok(pairs) => coercion::form_object(pairs, &schema.fields),
+                Ok(pairs) => {
+                    refuse_bracketed_fields(&pairs, &schema.fields)?;
+                    coercion::form_object(pairs, &schema.fields)
+                }
                 Err(e) => {
                     return Err(vec![ValidationError2::InvalidBody(format!(
                         "invalid multipart body: {e}"
@@ -1535,6 +1569,66 @@ mod tests {
             br#"{"role":"user","x":{"role":"user"},"y":[{"a":1},{"a":2}]}"#,
         ] {
             let result = validator.validate_body(Some("application/json"), body);
+            assert!(
+                result.is_ok(),
+                "{} was refused: {result:?}",
+                String::from_utf8_lossy(body)
+            );
+        }
+    }
+
+    /// qs (Express's extended parser), PHP and Rack read `role[]`, `role[0]`
+    /// and `role[x]` into `role`, as they do in a query.
+    #[test]
+    fn a_form_field_spelled_as_a_bracketed_property_is_refused() {
+        use barbacane_compiler::ContentSchema;
+        use std::collections::BTreeMap;
+
+        let schema = serde_json::json!({
+            "type": "object",
+            "required": ["role"],
+            "properties": { "role": { "enum": ["user"] }, "name": { "type": "string" } }
+        });
+        let mut content = BTreeMap::new();
+        for media_type in ["application/x-www-form-urlencoded", "multipart/form-data"] {
+            content.insert(
+                media_type.to_string(),
+                ContentSchema {
+                    schema: Some(schema.clone()),
+                },
+            );
+        }
+        let request_body = RequestBody {
+            required: true,
+            content,
+        };
+        let validator = OperationValidator::new(&[], Some(&request_body)).unwrap();
+        let form = Some("application/x-www-form-urlencoded");
+
+        for body in [
+            &b"role=user&role[]=admin"[..],
+            b"role=user&role[0]=admin",
+            b"role=user&role[x]=admin",
+            b"role=user&role%5B%5D=admin",
+        ] {
+            let result = validator.validate_body(form, body);
+            assert!(
+                result.is_err(),
+                "{} was admitted",
+                String::from_utf8_lossy(body)
+            );
+        }
+        let multipart = b"--b\r\nContent-Disposition: form-data; name=\"role\"\r\n\r\nuser\r\n\
+--b\r\nContent-Disposition: form-data; name=\"role[]\"\r\n\r\nadmin\r\n--b--\r\n";
+        let result = validator.validate_body(Some("multipart/form-data; boundary=b"), multipart);
+        assert!(result.is_err(), "a multipart role[] was admitted");
+
+        for body in [
+            &b"role=user"[..],
+            b"role=user&name=n",
+            b"role=user&other[]=x",
+        ] {
+            let result = validator.validate_body(form, body);
             assert!(
                 result.is_ok(),
                 "{} was refused: {result:?}",
