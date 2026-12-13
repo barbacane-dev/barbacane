@@ -367,9 +367,9 @@ dependencies = [
 
 [[package]]
 name = "barbacane-libinjection"
-version = "0.1.2"
+version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2817349b50dd33d04ac10e04e46073989f945d3113fafd6c47e03c0c38e2c553"
+checksum = "d5beb370e39e185fdbd9715c6419717330160fbd5d20c305067b2a17ce1ec496"
 dependencies = [
  "bitflags 2.11.0",
  "serde_json",
@@ -415,9 +415,9 @@ dependencies = [
 
 [[package]]
 name = "barbacane-waf"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "da037d22b11789d2fbc73239b0d83f5fa7b5c1866ff6e876d55a9c8c34361471"
+checksum = "551020d50834bf1cc9c7913e29805f67da72c9c6b910cd8fd29c33ff701bd58e"
 dependencies = [
  "aho-corasick",
  "barbacane-libinjection",
