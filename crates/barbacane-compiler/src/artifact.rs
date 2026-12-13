@@ -1279,17 +1279,23 @@ fn compile_inner(
 
             let mut middlewares = resolve_middlewares(&spec.global_middlewares, &op.middlewares);
 
-            // Plaintext HTTP and WebSocket URLs the dispatcher or a middleware
-            // calls (E1031)
+            // Plaintext HTTP, WebSocket and NATS URLs the dispatcher or a
+            // middleware calls, and Kafka brokers without TLS (E1031)
             if !options.allow_plaintext {
-                let configs = std::iter::once(&dispatch.config)
-                    .chain(middlewares.iter().map(|mw| &mw.config));
-                for config in configs {
+                let plugins = std::iter::once((&dispatch.name, &dispatch.config))
+                    .chain(middlewares.iter().map(|mw| (&mw.name, &mw.config)));
+                for (name, config) in plugins {
                     let urls = extract_upstream_urls(config);
                     if let Some(url) = urls.iter().find(|u| is_plaintext_url(u)) {
                         return Err(CompileError::PlaintextUpstream(format!(
                             "{} {} in '{}' - upstream URL: {}",
                             op.method, op.path, spec_file, url
+                        )));
+                    }
+                    if let Some(brokers) = plaintext_kafka_brokers(name, config) {
+                        return Err(CompileError::PlaintextUpstream(format!(
+                            "{} {} in '{}' - Kafka brokers {brokers} without `tls: true`",
+                            op.method, op.path, spec_file
                         )));
                     }
                 }
@@ -2246,7 +2252,22 @@ fn scan_plaintext_secrets(
 /// Whether a URL's scheme is `http` or `ws`, in any case.
 fn is_plaintext_url(url: &str) -> bool {
     let url = url.trim_start().to_ascii_lowercase();
-    url.starts_with("http://") || url.starts_with("ws://")
+    url.starts_with("http://") || url.starts_with("ws://") || url.starts_with("nats://")
+}
+
+/// The brokers of a `kafka` configuration that reaches them in plaintext,
+/// without `tls: true`.
+fn plaintext_kafka_brokers<'a>(name: &str, config: &'a serde_json::Value) -> Option<&'a str> {
+    if crate::manifest::normalize_plugin_name(name) != "kafka" {
+        return None;
+    }
+    let tls = config
+        .get("tls")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    (!tls)
+        .then(|| config.get("brokers").and_then(serde_json::Value::as_str))
+        .flatten()
 }
 
 /// The config fields that name a URL the gateway calls: dispatcher upstreams,
@@ -5309,6 +5330,58 @@ paths:
                 }
                 other => panic!("{url}: expected E1031, got {other:?}"),
             }
+        }
+    }
+
+    /// E1031 covers brokers reached in plaintext: a `kafka` dispatcher without
+    /// `tls: true`, and a `nats://` server.
+    #[test]
+    fn compile_rejects_plaintext_brokers() {
+        let compile_dispatch = |dispatch: &str, allow_plaintext: bool| {
+            let temp = TempDir::new().unwrap();
+            let spec = format!(
+                r#"openapi: "3.1.0"
+info: {{ title: T, version: "1" }}
+paths:
+  /publish:
+    post:
+      x-barbacane-dispatch: {dispatch}
+"#
+            );
+            let spec_path = create_test_spec(temp.path(), "test.yaml", &spec);
+            compile(
+                &[spec_path.as_path()],
+                &[],
+                &temp.path().join("artifact.bca"),
+                &CompileOptions {
+                    allow_plaintext,
+                    ..CompileOptions::default()
+                },
+            )
+            .map(|_| ())
+        };
+        for dispatch in [
+            r#"{ name: kafka, config: { brokers: "kafka.internal:9092", topic: t } }"#,
+            r#"{ name: kafka, config: { brokers: "kafka.internal:9092", topic: t, tls: false } }"#,
+            r#"{ name: nats, config: { url: "nats://nats.internal:4222", subject: s } }"#,
+            r#"{ name: nats, config: { url: "NATS://nats.internal:4222", subject: s } }"#,
+        ] {
+            let refused = compile_dispatch(dispatch, false);
+            assert!(
+                matches!(refused, Err(CompileError::PlaintextUpstream(_))),
+                "{dispatch}: {refused:?}"
+            );
+            assert!(
+                compile_dispatch(dispatch, true).is_ok(),
+                "{dispatch} with --allow-plaintext"
+            );
+        }
+        for dispatch in [
+            r#"{ name: kafka, config: { brokers: "kafka.internal:9093", topic: t, tls: true } }"#,
+            r#"{ name: nats, config: { url: "tls://nats.internal:4222", subject: s } }"#,
+        ] {
+            let admitted = compile_dispatch(dispatch, false);
+            assert!(admitted.is_ok(), "{dispatch}: {admitted:?}");
         }
     }
 

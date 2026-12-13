@@ -261,7 +261,7 @@ plugins and builds an artifact.
 | E1021 | Extension | `x-barbacane-allow-encoded-slashes` is not `true` or `false` |
 | E1020 | Extension | Operation missing `x-barbacane-dispatch` |
 | E1023 | Plugin | A plugin's configuration does not satisfy the JSON Schema the plugin publishes for it |
-| E1031 | Extension | Plaintext `http://` or `ws://` URL a dispatcher or middleware calls (`url`, `endpoints[].url`, `endpoint`, `opa_url`, `issuer_url`, `introspection_endpoint`) not allowed (use `--allow-plaintext` to override) |
+| E1031 | Extension | Plaintext `http://`, `ws://` or `nats://` URL a dispatcher or middleware calls (`url`, `endpoints[].url`, `endpoint`, `opa_url`, `issuer_url`, `introspection_endpoint`), or `kafka` brokers without `tls: true`, not allowed (use `--allow-plaintext` to override) |
 | E1032 | Security | An operation runs an authentication middleware that reads none of the schemes its `security` requirement names |
 | E1033 | Security | An operation requires a credential and runs no authentication middleware (warning) |
 | E1034 | Security | A caching middleware runs before an authentication middleware, an authorization middleware (`acl`, `cel`, `opa-authz`), `ip-restriction` or `bot-detection` in an operation's chain, so a cached response would answer a request that was never checked |
