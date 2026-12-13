@@ -257,6 +257,9 @@ pub fn multipart_pairs(content_type: &str, body: &[u8]) -> Result<Vec<(String, S
     use futures_util::FutureExt;
 
     let boundary = multer::parse_boundary(content_type).map_err(|e| e.to_string())?;
+    if let Some(reason) = ambiguous_part(body, &boundary) {
+        return Err(reason.to_string());
+    }
     let data = bytes::Bytes::copy_from_slice(body);
     let stream = futures_util::stream::once(async move { Ok::<_, std::convert::Infallible>(data) });
     let mut multipart = multer::Multipart::new(stream, boundary);
@@ -275,6 +278,67 @@ pub fn multipart_pairs(content_type: &str, body: &[u8]) -> Result<Vec<(String, S
     // The body is in memory, so parsing never waits.
     .now_or_never()
     .unwrap_or_else(|| Err("the multipart body is incomplete".to_string()))
+}
+
+/// Why a multipart body is refused before it is read, if it is: a part whose
+/// headers another parser ends or names otherwise than multer, which ends them
+/// at CRLF CRLF. Werkzeug ends them at LF LF too, and names a part by its first
+/// `Content-Disposition`, so a header line ended by a bare LF and a second
+/// `Content-Disposition` are refused: RFC 2046 lines end in CRLF and RFC 7578
+/// gives a part one `Content-Disposition`.
+fn ambiguous_part(body: &[u8], boundary: &str) -> Option<&'static str> {
+    let delimiter = [b"--".as_slice(), boundary.as_bytes()].concat();
+    let mut at = 0;
+    while let Some(found) = find(&body[at..], &delimiter) {
+        let start = at + found;
+        let after = start + delimiter.len();
+        at = after;
+        // A delimiter starts a line and has only transport padding after it.
+        if start > 0 && body[start - 1] != b'\n' {
+            continue;
+        }
+        if body[after..].starts_with(b"--") {
+            return None;
+        }
+        let line_end = find(&body[after..], b"\n")?;
+        let padding = &body[after..after + line_end];
+        if !padding
+            .iter()
+            .all(|byte| matches!(byte, b' ' | b'\t' | b'\r'))
+        {
+            continue;
+        }
+        let headers_start = after + line_end + 1;
+        let headers_end =
+            find(&body[headers_start..], b"\r\n\r\n").map_or(body.len(), |i| headers_start + i);
+        let headers = &body[headers_start..headers_end];
+        let bare_lf = headers
+            .iter()
+            .enumerate()
+            .any(|(i, byte)| *byte == b'\n' && (i == 0 || headers[i - 1] != b'\r'));
+        if bare_lf {
+            return Some("a part's header line ends in a bare LF");
+        }
+        let dispositions = headers
+            .split(|byte| *byte == b'\n')
+            .filter(|line| {
+                line.get(..20)
+                    .is_some_and(|name| name.eq_ignore_ascii_case(b"content-disposition:"))
+            })
+            .count();
+        if dispositions > 1 {
+            return Some("a part has more than one Content-Disposition");
+        }
+        at = headers_end;
+    }
+    None
+}
+
+/// The position of `needle` in `haystack`.
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
 }
 
 /// The name-value pairs of a `Cookie` header (RFC 6265 §5.4): pairs split on
@@ -299,6 +363,32 @@ pub fn cookie_pairs(header: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Werkzeug ends a part's headers at LF LF and names a part by its first
+    /// `Content-Disposition`; a body a parser could read otherwise is refused.
+    #[test]
+    fn a_multipart_body_parsers_read_differently_is_refused() {
+        let content_type = "multipart/form-data; boundary=b";
+        for body in [
+            &b"--b\r\nContent-Disposition: form-data; name=\"role\"\n\nadmin\r\n\
+--b\r\nContent-Disposition: form-data; name=\"role\"\r\n\r\nuser\r\n--b--\r\n"[..],
+            b"--b\r\nContent-Disposition: form-data; name=\"role\"\r\n\
+Content-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\n\r\nadmin\r\n\
+--b\r\nContent-Disposition: form-data; name=\"role\"\r\n\r\nuser\r\n--b--\r\n",
+        ] {
+            assert!(
+                multipart_pairs(content_type, body).is_err(),
+                "{}",
+                String::from_utf8_lossy(body)
+            );
+        }
+        let plain = b"--b\r\nContent-Disposition: form-data; name=\"role\"\r\n\
+Content-Type: text/plain\r\n\r\nuser\nwith a line\r\n--b--\r\n";
+        assert_eq!(
+            multipart_pairs(content_type, plain).expect("a plain body"),
+            [("role".to_string(), "user\nwith a line".to_string())]
+        );
+    }
     use serde_json::json;
 
     #[test]
