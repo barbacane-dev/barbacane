@@ -50,8 +50,9 @@ These defaults are deliberate. Adopt them as follows:
    `::ffff:0:0/96`, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`) is judged by the IPv4
    address. If
    a plugin legitimately reaches an internal upstream or broker, set
-   `BARBACANE_ALLOW_INTERNAL_EGRESS=1` (or prefer an explicit allowlist when one
-   is available).
+   `BARBACANE_ALLOW_INTERNAL_EGRESS=1`, which turns the guard off for every
+   plugin and every client at once: there is no list of internal addresses to
+   allow one by one.
 
 4. **The data plane serves only signed artifacts.** `barbacane serve` refuses
    to start until `BARBACANE_TRUSTED_PUBKEY` pins the key your artifacts are
