@@ -4587,8 +4587,12 @@ struct Reloader {
     allow_plaintext_upstream: bool,
     metrics: Arc<MetricsRegistry>,
     trust: ArtifactTrust,
-    /// The data plane's API key, which downloads present.
+    /// The data plane's API key, which downloads from the control plane's
+    /// origin present.
     download_token: Option<String>,
+    /// The control plane's API base, whose origin a download must have to be
+    /// sent the key.
+    control_plane_base: Option<String>,
     download_trust: control_plane::ControlPlaneTrust,
     responses: tokio::sync::mpsc::Sender<control_plane::ArtifactDownloadedResponse>,
     artifact_hash_tx: watch::Sender<Option<String>>,
@@ -4608,10 +4612,17 @@ impl Reloader {
             "Starting hot-reload"
         );
         let client = hot_reload::download_client(&self.download_trust)?;
+        let credential = self
+            .download_token
+            .as_deref()
+            .zip(self.control_plane_base.as_deref())
+            .and_then(|(key, base)| {
+                hot_reload::credential_for(&notification.download_url, base, key)
+            });
         hot_reload::download_artifact(
             &client,
             &notification.download_url,
-            self.download_token.as_deref(),
+            credential,
             &notification.sha256,
             &self.artifact_dir,
             barbacane_compiler::MAX_ARTIFACT_BYTES,
@@ -4791,7 +4802,7 @@ async fn bootstrap_deployment(
     hot_reload::download_artifact(
         &client,
         &download_url,
-        Some(&config.api_key),
+        hot_reload::credential_for(&download_url, &base, &config.api_key),
         &deployment.sha256,
         artifact_dir,
         barbacane_compiler::MAX_ARTIFACT_BYTES,
@@ -5907,6 +5918,7 @@ async fn run_serve(
                 metrics: metrics.clone(),
                 trust: trust.clone(),
                 download_token: download_token.clone(),
+                control_plane_base: control_plane_http_base.clone(),
                 download_trust: download_trust.clone(),
                 responses,
                 artifact_hash_tx: artifact_hash_tx.clone(),
@@ -7797,6 +7809,67 @@ mod tests {
             assert!(resp.headers().get(name).is_none(), "{name} was forwarded");
         }
         assert_eq!(resp.headers().get("content-type").unwrap(), "text/plain");
+    }
+
+    /// A deployment whose download URL is on another origin than the control
+    /// plane's is fetched without the data plane's key.
+    #[tokio::test]
+    async fn bootstrap_sends_the_key_only_to_the_control_plane() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let other_addr = other.local_addr().unwrap();
+        let (head_tx, head_rx) = tokio::sync::oneshot::channel::<String>();
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = other.accept().await {
+                let mut buf = [0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let _ = head_tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+            }
+        });
+
+        let control_plane = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let control_plane_addr = control_plane.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = control_plane.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let body = serde_json::json!({
+                    "artifact_id": uuid::Uuid::new_v4(),
+                    "sha256": "0".repeat(64),
+                    "download_url": format!("http://{other_addr}/artifact.bca"),
+                })
+                .to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+
+        let config = ConnectedModeConfig {
+            control_plane_url: format!("ws://{control_plane_addr}/ws/data-plane"),
+            project_id: uuid::Uuid::new_v4(),
+            api_key: "dp-secret-key-0123".to_string(),
+            data_plane_name: None,
+            trust: Default::default(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let _ = bootstrap_deployment(&config, dir.path()).await;
+        let head = tokio::time::timeout(Duration::from_secs(5), head_rx)
+            .await
+            .expect("the download reached the other host")
+            .unwrap();
+        assert!(
+            !head.contains("dp-secret-key-0123"),
+            "the key went to another origin: {head}"
+        );
     }
 
     #[test]
