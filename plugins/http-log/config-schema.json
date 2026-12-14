@@ -41,18 +41,12 @@
     },
     "redact_headers": {
       "type": "array",
-      "description": "Headers logged as [REDACTED] when include_headers is set, matched without case, besides any header whose name contains key, token, secret, password or signature (other than x-auth-*), which is always redacted. Replaces the default list.",
+      "description": "Headers logged as [REDACTED] when include_headers is set, matched without case, besides authorization, proxy-authorization, cookie, set-cookie and x-api-key, and any header whose name contains key, token, secret, password or signature (other than x-auth-*), which are always redacted.",
       "items": {
         "type": "string",
         "format": "header-name"
       },
-      "default": [
-        "authorization",
-        "proxy-authorization",
-        "cookie",
-        "set-cookie",
-        "x-api-key"
-      ]
+      "default": []
     },
     "redact_query_params": {
       "type": "array",

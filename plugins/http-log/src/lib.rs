@@ -40,9 +40,9 @@ pub struct HttpLog {
     #[serde(default)]
     include_headers: bool,
 
-    /// Headers logged as `[REDACTED]`, matched without case, besides those
-    /// whose name marks a credential. Default: the credential headers.
-    #[serde(default = "default_redact_headers")]
+    /// Headers logged as `[REDACTED]`, matched without case, besides
+    /// [`ALWAYS_REDACTED`] and those whose name marks a credential.
+    #[serde(default)]
     redact_headers: Vec<String>,
 
     /// Query parameters whose value is logged as `[REDACTED]`, matched without
@@ -67,17 +67,15 @@ fn default_timeout_ms() -> u64 {
     2000
 }
 
-fn default_redact_headers() -> Vec<String> {
-    [
-        "authorization",
-        "proxy-authorization",
-        "cookie",
-        "set-cookie",
-        "x-api-key",
-    ]
-    .map(String::from)
-    .to_vec()
-}
+/// Headers that carry credentials whatever their name says: always logged
+/// as `[REDACTED]`, whatever `redact_headers` lists.
+const ALWAYS_REDACTED: [&str; 5] = [
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "set-cookie",
+    "x-api-key",
+];
 
 /// Value logged in place of a redacted header or query parameter.
 const REDACTED: &str = "[REDACTED]";
@@ -282,6 +280,9 @@ impl HttpLog {
     /// The value logged for a header: its own, or `[REDACTED]`.
     fn logged_value<'a>(&self, name: &str, value: &'a str) -> &'a str {
         if names_a_credential(name)
+            || ALWAYS_REDACTED
+                .iter()
+                .any(|redacted| redacted.eq_ignore_ascii_case(name))
             || self
                 .redact_headers
                 .iter()
@@ -494,7 +495,7 @@ mod tests {
             timeout_ms: default_timeout_ms(),
             content_type: default_content_type(),
             include_headers: false,
-            redact_headers: default_redact_headers(),
+            redact_headers: Vec::new(),
             redact_query_params: Vec::new(),
             include_body: false,
             custom_fields: BTreeMap::new(),
@@ -724,8 +725,8 @@ mod tests {
         assert_eq!(entry["duration_ms"], 50);
     }
 
-    /// Credential headers are logged as `[REDACTED]` unless `redact_headers`
-    /// leaves them out.
+    /// Credential headers are logged as `[REDACTED]` whatever `redact_headers`
+    /// lists; the headers it lists are redacted too.
     #[test]
     fn credential_headers_are_redacted() {
         let entry_of = |plugin: &mut HttpLog| {
@@ -734,6 +735,7 @@ mod tests {
             req.headers
                 .insert("authorization".into(), "Bearer t".into());
             req.headers.insert("x-api-key".into(), "sk".into());
+            req.headers.insert("x-session".into(), "s1".into());
             plugin.on_request(req);
             plugin.on_response(test_response().with_header("Set-Cookie", "sid=1"));
             let entry: serde_json::Value =
@@ -752,14 +754,15 @@ mod tests {
         );
         assert_eq!(entry["response"]["headers"]["set-cookie"], REDACTED);
 
-        plugin.redact_headers = vec![];
+        assert_eq!(entry["request"]["headers"]["x-session"], "s1");
+
+        // Listing a header adds it; the credential headers stay redacted.
+        plugin.redact_headers = vec!["X-Session".to_string()];
         let entry = entry_of(&mut plugin);
-        assert_eq!(entry["request"]["headers"]["authorization"], "Bearer t");
-        assert_eq!(
-            entry["request"]["headers"]["x-api-key"], REDACTED,
-            "a credential name is redacted whatever the list says"
-        );
-        assert_eq!(entry["response"]["headers"]["set-cookie"], "sid=1");
+        assert_eq!(entry["request"]["headers"]["x-session"], REDACTED);
+        assert_eq!(entry["request"]["headers"]["authorization"], REDACTED);
+        assert_eq!(entry["request"]["headers"]["x-api-key"], REDACTED);
+        assert_eq!(entry["response"]["headers"]["set-cookie"], REDACTED);
     }
 
     /// A header or query parameter whose name marks a credential is redacted,
