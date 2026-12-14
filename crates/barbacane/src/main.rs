@@ -744,9 +744,18 @@ enum Commands {
         otlp_protocol: barbacane_telemetry::OtlpProtocol,
 
         /// Share of the traces a request starts that are recorded, from 0.0 to
-        /// 1.0. A request whose `traceparent` says sampled or not keeps that.
+        /// 1.0. A request that continues a trace keeps its `traceparent`'s
+        /// sampled flag.
         #[arg(long, default_value = "1.0", value_parser = parse_sampling_rate)]
         trace_sampling: f64,
+
+        /// Continue the trace any client's `traceparent` names, with its trace
+        /// id and sampled flag. Without it, only a request from a
+        /// --trusted-proxies peer continues one; any other starts its own
+        /// trace, linked to the client's, and the client's `traceparent` and
+        /// `tracestate` reach no plugin or upstream.
+        #[arg(long)]
+        trust_client_trace_context: bool,
 
         /// Maximum request body size in bytes (default: 1048576 = 1MB).
         #[arg(long, default_value = "1048576")]
@@ -941,6 +950,11 @@ type SharedGateway = Arc<ArcSwap<Gateway>>;
 /// The names `barbacane dev` answers for besides IP addresses and
 /// `localhost`, set once when it starts. Unset: every name (`serve`).
 static DEV_ALLOWED_HOSTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// Whether a client's `traceparent` is continued from any peer
+/// (`--trust-client-trace-context`), not only from a trusted proxy.
+static TRUST_CLIENT_TRACE_CONTEXT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// Whether `/__barbacane/specs*` serves the embedded specs. Off with
 /// `--no-introspection`, for the life of the process.
@@ -1570,10 +1584,13 @@ impl Gateway {
         tls: bool,
     ) -> Result<Response<AnyBody>, Infallible> {
         let start_time = Instant::now();
+        let peer_trusted = client_addr.is_some_and(|peer| trusted_proxies.trusts(peer.ip()));
         let arrival = Arrival {
             tls,
             via_trusted_proxy: trusted_proxies.header() == ClientIpHeader::XForwardedFor
-                && client_addr.is_some_and(|peer| trusted_proxies.trusts(peer.ip())),
+                && peer_trusted,
+            trace_context_trusted: peer_trusted
+                || TRUST_CLIENT_TRACE_CONTEXT.load(std::sync::atomic::Ordering::Relaxed),
         };
         let client_ip = client_addr.map(|peer| {
             trusted_proxies.client_ip_of_values(
@@ -1596,15 +1613,25 @@ impl Gateway {
             .and_then(client_request_id)
             .unwrap_or_else(|| Uuid::new_v4().to_string());
 
-        // The request's span is the OpenTelemetry server span: the client's
-        // `traceparent` names its parent, and its trace id is the one logged.
-        let trace_context: HashMap<String, String> = barbacane_telemetry::tracing::TRACE_HEADERS
-            .iter()
-            .filter_map(|name| {
-                let value = req.headers().get(*name)?.to_str().ok()?;
-                Some((name.to_string(), value.to_string()))
-            })
-            .collect();
+        // The request's span is the OpenTelemetry server span. A trusted
+        // proxy's `traceparent` names its parent; any other client's only
+        // links to it (W3C Trace Context 8.1), so a client neither chooses the
+        // trace id the request is recorded under nor its sampling.
+        let client_trace_context: HashMap<String, String> =
+            barbacane_telemetry::tracing::TRACE_HEADERS
+                .iter()
+                .filter_map(|name| {
+                    let value = req.headers().get(*name)?.to_str().ok()?;
+                    Some((name.to_string(), value.to_string()))
+                })
+                .collect();
+        let trace_context_trusted = arrival.trace_context_trusted;
+        let untrusted = HashMap::new();
+        let trace_context = if trace_context_trusted {
+            &client_trace_context
+        } else {
+            &untrusted
+        };
         let span = tracing::error_span!(
             "request",
             otel.name = %req.method(),
@@ -1613,7 +1640,7 @@ impl Gateway {
             trace_id = tracing::field::Empty,
             upstream_endpoint = tracing::field::Empty
         );
-        let trace_id = barbacane_telemetry::tracing::adopt_parent(&span, &trace_context)
+        let trace_id = barbacane_telemetry::tracing::adopt_parent(&span, trace_context)
             .or_else(|| {
                 trace_context
                     .get("traceparent")
@@ -1621,6 +1648,9 @@ impl Gateway {
             })
             .unwrap_or_else(|| Uuid::new_v4().simple().to_string());
         span.record("trace_id", trace_id.as_str());
+        if !trace_context_trusted {
+            barbacane_telemetry::tracing::link_to(&span, &client_trace_context);
+        }
         {
             use barbacane_telemetry::attributes::*;
             use barbacane_telemetry::tracing::set_attribute;
@@ -2314,10 +2344,11 @@ impl Gateway {
 
                 // Plugins and upstreams see the request id the gateway logs
                 // and the trace context of the request's span, in place of
-                // the client's values (validation above read those).
+                // the client's values (validation above read those); an
+                // untrusted client's trace context reaches neither.
                 headers.insert("x-request-id".to_string(), request_id.clone());
                 let trace_headers = barbacane_telemetry::tracing::current_trace_headers();
-                if !trace_headers.is_empty() {
+                if !trace_headers.is_empty() || !arrival.trace_context_trusted {
                     for name in barbacane_telemetry::tracing::TRACE_HEADERS {
                         headers.remove(name);
                     }
@@ -7004,6 +7035,7 @@ async fn run(matches: clap::ArgMatches) -> ExitCode {
             otlp_endpoint,
             otlp_protocol,
             trace_sampling,
+            trust_client_trace_context,
             max_body_size,
             max_headers,
             max_header_size,
@@ -7096,6 +7128,9 @@ async fn run(matches: clap::ArgMatches) -> ExitCode {
                 body_read_timeout: Duration::from_secs(keepalive_timeout.max(1)),
             };
 
+            if trust_client_trace_context {
+                TRUST_CLIENT_TRACE_CONTEXT.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             if no_introspection {
                 INTROSPECTION_ENABLED.store(false, std::sync::atomic::Ordering::Relaxed);
             }

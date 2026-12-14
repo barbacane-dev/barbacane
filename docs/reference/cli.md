@@ -657,7 +657,8 @@ The examples below assume the key is set.
 | `--log-format` | No | `json` | Log format (`json` or `pretty`) |
 | `--otlp-endpoint` | No | - | OTLP collector to export spans to (e.g., `http://localhost:4317` for gRPC, `http://localhost:4318` for HTTP). Also read from `OTEL_EXPORTER_OTLP_ENDPOINT`. Without one, spans are not exported and requests still carry trace context. See [Distributed tracing](../guide/observability.md#distributed-tracing) |
 | `--otlp-protocol` | No | `grpc` | OTLP transport: `grpc` or `http/protobuf` (`http`). Also read from `OTEL_EXPORTER_OTLP_PROTOCOL` |
-| `--trace-sampling` | No | `1.0` | Share of the traces a request starts that are recorded, from 0.0 to 1.0; a request whose `traceparent` says sampled or not keeps that |
+| `--trace-sampling` | No | `1.0` | Share of the traces a request starts that are recorded, from 0.0 to 1.0; a request that continues a trace keeps its `traceparent`'s sampled flag |
+| `--trust-client-trace-context` | No | `false` | Continue the trace any client's `traceparent` names, with its trace id and sampled flag. Without it, only a request from a `--trusted-proxies` peer continues one; any other starts its own trace, linked to the client's, and the client's `traceparent` and `tracestate` reach no plugin or upstream |
 | `--max-body-size` | No | `1048576` | Maximum request body size in bytes (1MB), and maximum WebSocket message size in either direction |
 | `--max-headers` | No | `100` | Maximum number of request headers. See [Request Limits](#request-limits) |
 | `--max-header-size` | No | `8192` | Maximum size of a single header (name and value) in bytes (8KB) |
@@ -951,7 +952,7 @@ Every response includes these standard headers. `X-Request-Id` and `X-Trace-Id` 
 |--------|-------------|
 | `Server` | `barbacane`, with no version |
 | `X-Request-Id` | Request ID: the incoming header when it is at most 128 bytes of visible ASCII, otherwise a generated UUID v4 |
-| `X-Trace-Id` | Trace ID: the trace id of a well-formed W3C `traceparent` header, otherwise generated |
+| `X-Trace-Id` | Trace ID: the trace id of a well-formed W3C `traceparent` header from a trusted proxy (or any client with `--trust-client-trace-context`), otherwise generated |
 | `X-Content-Type-Options` | `nosniff` - prevents MIME sniffing attacks |
 | `X-Frame-Options` | `DENY` - prevents clickjacking via iframes |
 

@@ -74,6 +74,17 @@ pub fn extract(headers: &HashMap<String, String>) -> Context {
     global::get_text_map_propagator(|propagator| propagator.extract(&MapExtractor(headers)))
 }
 
+/// Link `span` to the span `headers` (`traceparent`, `tracestate`, lower-case
+/// names) name, without making it the parent: the request is recorded in a
+/// trace of its own that points at the caller's.
+pub fn link_to(span: &tracing::Span, headers: &HashMap<String, String>) {
+    let cx = extract(headers);
+    let span_context = cx.span().span_context().clone();
+    if span_context.is_valid() {
+        span.add_link(span_context);
+    }
+}
+
 /// The `traceparent` and `tracestate` headers that make `cx`'s span the
 /// parent of the request they are sent with.
 pub fn inject(cx: &Context) -> HashMap<String, String> {

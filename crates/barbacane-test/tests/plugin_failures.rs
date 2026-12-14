@@ -137,12 +137,17 @@ async fn assert_failure_log_carries_callers_ids(env: &[(&str, &str)]) {
         Some(request_id)
     );
 
+    // A client's trace id is not adopted: the log carries the request's.
+    let trace_id = response.headers()["x-trace-id"]
+        .to_str()
+        .expect("ascii")
+        .to_string();
     let log = gateway.log();
     let line = log
         .wait_for_line("request failed inside the gateway", Duration::from_secs(5))
         .unwrap_or_else(|| panic!("the failure is logged: {}", log.text()));
     assert!(line.contains(request_id), "carries the request ID: {line}");
-    assert!(line.contains(trace_id), "carries the trace ID: {line}");
+    assert!(line.contains(&trace_id), "carries the trace ID: {line}");
 }
 
 #[tokio::test]
