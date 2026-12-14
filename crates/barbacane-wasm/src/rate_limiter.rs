@@ -1,7 +1,9 @@
-//! Rate limiter with sliding window algorithm.
+//! Rate limiter with a sliding window.
 //!
-//! This module provides thread-safe rate limiting with a sliding log
-//! algorithm for accurate per-window rate limiting.
+//! Each partition keeps the counts of the current fixed window and of the one
+//! before it, the previous one weighted by how much of it the sliding window
+//! still covers, so its memory and the cost of a check do not grow with the
+//! quota.
 
 use parking_lot::RwLock;
 use std::collections::HashMap;
@@ -13,8 +15,7 @@ use std::time::{Duration, Instant};
 /// of overflow territory (1 year is far beyond any sane window).
 const MAX_WINDOW_SECS: u64 = 366 * 24 * 60 * 60;
 
-/// Upper bound on the plugin-controlled quota. Caps how many timestamps a single
-/// window can retain, bounding per-window memory.
+/// Upper bound on the plugin-controlled quota.
 const MAX_QUOTA: u32 = 1_000_000;
 
 /// Upper bound on the partitions one scope (a configured rate-limit entry)
@@ -57,84 +58,145 @@ pub struct RateLimitResult {
     pub retry_after: Option<u64>,
 }
 
-/// Sliding window entry for a single key.
+/// The counts of one partition: the requests admitted in the current fixed
+/// window and in the one before it. A request is checked against the current
+/// count plus the previous one weighted by the part of the previous window the
+/// sliding window still covers, so a partition holds two counts whatever its
+/// quota, and a check costs the same however many requests it counted.
 struct SlidingWindow {
-    /// Timestamps of requests within the current window.
-    timestamps: Vec<Instant>,
-    /// Window duration.
     window: Duration,
+    /// Start of the current fixed window.
+    start: Instant,
+    current: u32,
+    previous: u32,
+    /// When the partition last counted a request.
+    last: Option<Instant>,
 }
 
 impl SlidingWindow {
-    fn new(window: Duration) -> Self {
+    fn new(window: Duration, now: Instant) -> Self {
         Self {
-            timestamps: Vec::new(),
             window,
+            start: now,
+            current: 0,
+            previous: 0,
+            last: None,
         }
     }
 
-    /// Whether a request recorded in this window still counts at `now`.
-    fn is_live(&self, now: Instant) -> bool {
-        self.timestamps
-            .last()
-            .is_some_and(|&t| now.duration_since(t) < self.window)
+    /// Whole windows from `start` to `now`.
+    fn windows_since_start(&self, now: Instant) -> u128 {
+        now.saturating_duration_since(self.start).as_nanos() / self.window.as_nanos().max(1)
     }
 
-    /// When the window last counted a request.
+    /// Move the fixed windows forward to the one holding `now`.
+    fn advance(&mut self, now: Instant) {
+        match self.windows_since_start(now) {
+            0 => {}
+            1 => {
+                self.previous = self.current;
+                self.current = 0;
+                self.start += self.window;
+            }
+            elapsed => {
+                self.previous = 0;
+                self.current = 0;
+                let skipped = u32::try_from(elapsed).unwrap_or(u32::MAX);
+                self.start = self
+                    .window
+                    .checked_mul(skipped)
+                    .and_then(|d| self.start.checked_add(d))
+                    .unwrap_or(now);
+            }
+        }
+    }
+
+    /// The part of the previous window the sliding window covers at `now`,
+    /// once `advance`d: 1 at the start of the current window, 0 at its end.
+    fn previous_weight(&self, now: Instant) -> f64 {
+        let into = now.saturating_duration_since(self.start).as_secs_f64();
+        (1.0 - into / self.window.as_secs_f64()).clamp(0.0, 1.0)
+    }
+
+    /// Whether a request counted here still weighs at `now`.
+    fn is_live(&self, now: Instant) -> bool {
+        match self.windows_since_start(now) {
+            0 => self.current > 0 || self.previous > 0,
+            1 => self.current > 0,
+            _ => false,
+        }
+    }
+
+    /// When the partition last counted a request.
     fn last_request(&self) -> Option<Instant> {
-        self.timestamps.last().copied()
+        self.last
     }
 
     /// Check if a request is allowed and record it if so.
     fn check_and_record(&mut self, quota: u32) -> RateLimitResult {
-        let now = Instant::now();
+        self.check_and_record_at(quota, Instant::now())
+    }
 
-        // Remove expired timestamps. Compare via `duration_since` (recorded
-        // timestamps are always <= now on the monotonic clock) instead of
-        // `now - window`, which underflow-panics when the window exceeds the
-        // process's monotonic-clock uptime.
-        self.timestamps
-            .retain(|&t| now.duration_since(t) < self.window);
-
-        // Calculate reset time (end of current window from first request).
-        // checked_add guards against `Instant + Duration` overflow.
-        let reset_instant = self
-            .timestamps
-            .first()
-            .copied()
-            .unwrap_or(now)
-            .checked_add(self.window)
-            .unwrap_or(now);
-
-        // Convert to Unix timestamp
-        let reset = std::time::SystemTime::now()
+    /// [`Self::check_and_record`] for a request arriving at `now`.
+    fn check_and_record_at(&mut self, quota: u32, now: Instant) -> RateLimitResult {
+        let unix_now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
-            .unwrap_or(0)
-            .saturating_add(reset_instant.saturating_duration_since(now).as_secs());
+            .unwrap_or(0);
+        let unix_at =
+            |at: Instant| unix_now.saturating_add(at.saturating_duration_since(now).as_secs());
+        // A zero window counts nothing.
+        if self.window.is_zero() {
+            return RateLimitResult {
+                allowed: quota > 0,
+                remaining: quota.saturating_sub(1),
+                reset: unix_now,
+                limit: quota,
+                retry_after: (quota == 0).then_some(1),
+            };
+        }
 
-        let count = self.timestamps.len() as u32;
-
-        if count < quota {
-            // Request allowed
-            self.timestamps.push(now);
-            RateLimitResult {
+        self.advance(now);
+        let window_end = self.start.checked_add(self.window).unwrap_or(now);
+        let counted =
+            f64::from(self.previous) * self.previous_weight(now) + f64::from(self.current);
+        if counted + 1.0 <= f64::from(quota) {
+            self.current = self.current.saturating_add(1);
+            self.last = Some(now);
+            let remaining = (f64::from(quota) - counted - 1.0).floor();
+            return RateLimitResult {
                 allowed: true,
-                remaining: quota - count - 1,
-                reset,
+                remaining: remaining as u32,
+                reset: unix_at(window_end),
                 limit: quota,
                 retry_after: None,
-            }
+            };
+        }
+
+        // When the weighted count leaves room for one more request: within
+        // this window as the previous one weighs less, else in the next,
+        // where this window's count weighs less.
+        let window = self.window.as_secs_f64();
+        let room = f64::from(quota) - 1.0;
+        let admitted_at = if quota == 0 {
+            window_end
+        } else if f64::from(self.current) <= room && self.previous > 0 {
+            let into = window * (1.0 - (room - f64::from(self.current)) / f64::from(self.previous));
+            self.start + Duration::from_secs_f64(into.clamp(0.0, window))
         } else {
-            // Request blocked
-            let retry_after = reset_instant.saturating_duration_since(now).as_secs();
-            RateLimitResult {
-                allowed: false,
-                remaining: 0,
-                reset,
-                limit: quota,
-                retry_after: Some(retry_after.max(1)),
-            }
+            let into = window * (1.0 - room / f64::from(self.current.max(1)));
+            window_end + Duration::from_secs_f64(into.clamp(0.0, window))
+        };
+        let retry_after = admitted_at
+            .saturating_duration_since(now)
+            .as_secs_f64()
+            .ceil() as u64;
+        RateLimitResult {
+            allowed: false,
+            remaining: 0,
+            reset: unix_at(window_end),
+            limit: quota,
+            retry_after: Some(retry_after.max(1)),
         }
     }
 }
@@ -225,8 +287,7 @@ impl RateLimiter {
         // any sane rate-limit window).
         let window_secs = window_secs.min(MAX_WINDOW_SECS);
         let window_duration = Duration::from_secs(window_secs);
-        // Clamp the plugin-controlled quota so a huge value can't grow the
-        // per-window timestamp log without bound.
+        // Clamp the plugin-controlled quota.
         let quota = quota.min(MAX_QUOTA);
 
         // Periodic cleanup
@@ -245,7 +306,7 @@ impl RateLimiter {
         table
             .windows
             .entry(window_key)
-            .or_insert_with(|| SlidingWindow::new(window_duration))
+            .or_insert_with(|| SlidingWindow::new(window_duration, Instant::now()))
             .check_and_record(quota)
     }
 
@@ -292,6 +353,48 @@ pub struct RateLimiterStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A partition keeps counts, not one entry per request, so it holds no
+    /// allocation whatever its quota and traffic.
+    #[test]
+    fn a_partition_holds_no_allocation() {
+        assert!(!std::mem::needs_drop::<SlidingWindow>());
+        let t0 = Instant::now();
+        let mut window = SlidingWindow::new(Duration::from_secs(60), t0);
+        for _ in 0..200_000 {
+            assert!(window.check_and_record_at(MAX_QUOTA, t0).allowed);
+        }
+        assert_eq!(window.current, 200_000);
+    }
+
+    /// The previous window weighs by the part of it the sliding window still
+    /// covers: half a window on, half of a full previous window still counts.
+    #[test]
+    fn the_previous_window_weighs_as_the_sliding_window_covers_it() {
+        let w = Duration::from_secs(60);
+        let t0 = Instant::now();
+        let mut window = SlidingWindow::new(w, t0);
+        for _ in 0..10 {
+            assert!(window.check_and_record_at(10, t0).allowed);
+        }
+        let blocked = window.check_and_record_at(10, t0 + w / 2);
+        assert!(!blocked.allowed);
+        // At the start of the next window the 10 weigh fully; one of them has
+        // left the sliding window a tenth of a window in.
+        assert_eq!(blocked.retry_after, Some(36));
+        assert!(!window.check_and_record_at(10, t0 + w).allowed);
+
+        let half_on = t0 + w + w / 2;
+        let admitted = (0..10)
+            .take_while(|_| window.check_and_record_at(10, half_on).allowed)
+            .count();
+        assert_eq!(admitted, 5);
+        // Two windows on, nothing from the first weighs.
+        let admitted = (0..20)
+            .take_while(|_| window.check_and_record_at(10, t0 + 3 * w).allowed)
+            .count();
+        assert_eq!(admitted, 10);
+    }
 
     fn with_max_partitions(max_partitions: usize) -> RateLimiter {
         RateLimiter {
@@ -365,7 +468,8 @@ mod tests {
         let limiter = with_max_partitions(2);
         assert!(limiter.check("s", "a", 10, 1).allowed);
         assert!(limiter.check("s", "b", 10, 3600).allowed);
-        std::thread::sleep(Duration::from_millis(1100));
+        // A request weighs into the window after its own, so it is gone after two.
+        std::thread::sleep(Duration::from_millis(2100));
         assert!(limiter.check("s", "c", 10, 3600).allowed);
         let table = &limiter.tables.read()["s"];
         let kept: Vec<&str> = table.windows.keys().map(|(k, _)| k.as_str()).collect();
@@ -462,7 +566,7 @@ mod tests {
     fn cleanup_removes_a_window_once_its_requests_expired() {
         let limiter = RateLimiter::with_cleanup_interval(Duration::from_millis(50));
         assert!(limiter.check("scope", "client", 1, 1).allowed);
-        std::thread::sleep(Duration::from_millis(1100));
+        std::thread::sleep(Duration::from_millis(2100));
         limiter.check("scope", "someone-else", 1, 3600);
 
         assert_eq!(limiter.stats().active_keys, 1);
