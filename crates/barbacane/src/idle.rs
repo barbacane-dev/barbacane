@@ -5,7 +5,8 @@
 //! a connection that sends nothing would be held forever. An HTTP/2
 //! connection that only answers pings would be too. [`FirstByteDeadline`]
 //! closes the first, [`Activity`] tells the serving loop when to close the
-//! second.
+//! second. [`HoldingBody`] keeps a request's place under the cap on requests
+//! in flight until its response is sent.
 
 use std::future::Future;
 use std::io;
@@ -139,6 +140,39 @@ impl Drop for RequestGuard {
     }
 }
 
+/// A response body that keeps `held` alive until the body is finished or
+/// dropped, so what a request holds lasts as long as its streamed response.
+pub struct HoldingBody<B, T> {
+    body: B,
+    _held: T,
+}
+
+impl<B, T> HoldingBody<B, T> {
+    pub fn new(body: B, held: T) -> Self {
+        Self { body, _held: held }
+    }
+}
+
+impl<B: hyper::body::Body + Unpin, T: Unpin> hyper::body::Body for HoldingBody<B, T> {
+    type Data = B::Data;
+    type Error = B::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+        Pin::new(&mut self.get_mut().body).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        self.body.size_hint()
+    }
+}
+
 /// How often a serving loop checks a connection against `timeout`.
 pub fn check_period(timeout: Duration) -> Duration {
     (timeout / 4).clamp(Duration::from_millis(100), Duration::from_secs(5))
@@ -148,6 +182,26 @@ pub fn check_period(timeout: Duration) -> Duration {
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// The permit a request is admitted with is given back when its response
+    /// body is done with, not when the response head is.
+    #[tokio::test]
+    async fn a_held_permit_is_released_with_the_body() {
+        use http_body_util::BodyExt;
+
+        let cap = Arc::new(tokio::sync::Semaphore::new(1));
+        let permit = Arc::clone(&cap).try_acquire_owned().expect("a permit");
+        let mut body = HoldingBody::new(
+            http_body_util::Full::new(bytes::Bytes::from_static(b"streamed")),
+            permit,
+        );
+        assert_eq!(cap.available_permits(), 0);
+        let frame = body.frame().await.expect("a frame").expect("data");
+        assert_eq!(frame.into_data().expect("data").as_ref(), b"streamed");
+        assert_eq!(cap.available_permits(), 0, "released before the body ended");
+        drop(body);
+        assert_eq!(cap.available_permits(), 1);
+    }
 
     #[tokio::test]
     async fn a_stream_that_sends_nothing_times_out() {

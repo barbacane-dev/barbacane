@@ -191,6 +191,9 @@ pub struct MetricsRegistry {
     /// Unlabelled on purpose: a header name is attacker-controlled and would
     /// let a caller grow the series set without bound.
     pub request_headers_dropped_total: Counter,
+    /// Requests answered 503 because the cap on requests in flight was
+    /// reached.
+    pub requests_shed_total: Counter,
 
     // Validation metrics
     pub validation_failures_total: Family<ValidationLabels, Counter>,
@@ -331,6 +334,13 @@ impl MetricsRegistry {
             "barbacane_request_headers_dropped",
             "Request headers dropped at ingress because the spec does not admit them",
             request_headers_dropped_total.clone(),
+        );
+
+        let requests_shed_total = Counter::default();
+        registry.register(
+            "barbacane_requests_shed",
+            "Requests answered 503 because the cap on requests in flight was reached",
+            requests_shed_total.clone(),
         );
 
         // Validation metrics
@@ -514,6 +524,7 @@ impl MetricsRegistry {
             tls_handshakes_total,
             tls_handshake_failures_total,
             request_headers_dropped_total,
+            requests_shed_total,
             validation_failures_total,
             waf_blocked_total,
             waf_matched_total,
@@ -628,6 +639,11 @@ impl MetricsRegistry {
         if count > 0 {
             self.request_headers_dropped_total.inc_by(count);
         }
+    }
+
+    /// Count a request answered 503 at the cap on requests in flight.
+    pub fn record_request_shed(&self) {
+        self.requests_shed_total.inc();
     }
 
     /// Record a response whose body phase-4 rules did not inspect.

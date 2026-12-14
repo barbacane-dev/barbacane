@@ -666,6 +666,7 @@ The examples below assume the key is set.
 | `--keepalive-timeout` | No | `60` | How long a connection may go without a request, in seconds: a connection that sends nothing, an HTTP/1.1 connection between requests and an HTTP/2 connection with no request in flight are closed after it (an HTTP/2 one with `GOAWAY`, after the responses it is sending). Also the deadline for a request's headers (HTTP/1.1) and for its body (both protocols), answered 408 when missed. On HTTP/2 the gateway pings the client every 20 seconds and closes the connection when a ping goes unanswered for this long |
 | `--shutdown-timeout` | No | `30` | Graceful shutdown timeout in seconds |
 | `--max-connections` | No | `10000` | Maximum number of concurrently served connections, from 1; a connection past it is closed at once. Also set by `BARBACANE_MAX_CONNECTIONS`, the flag taking precedence. See [Connection cap](#connection-cap) |
+| `--max-requests-in-flight` | No | `1024` | Maximum number of requests handled at once, across every connection and HTTP/2 stream, from 1; a request past it is answered `503` at once. Also set by `BARBACANE_MAX_REQUESTS_IN_FLIGHT`, the flag taking precedence. See [Requests in flight](#requests-in-flight) |
 | `--plugin-instance-pool` | No | `1000` | Plugin instances alive at once that the gateway keeps memory set up for; `0` turns the pool off. Also set by `BARBACANE_PLUGIN_INSTANCE_POOL`, the flag taking precedence. See [Plugin instance pool](#plugin-instance-pool) |
 | `--admin-bind` | No | `127.0.0.1:8081` | Admin API listen address for health, metrics, and provenance endpoints. Set to `off` to disable |
 | `--no-introspection` | No | `false` | Do not serve the embedded specs at `/__barbacane/specs*`; the paths answer 404 |
@@ -822,6 +823,12 @@ serving at most 10000 concurrent connections; open-file limit 1048576
 ```
 
 A WebSocket connection keeps its place while its relay is open. Each connection holds at least one file descriptor; a relayed WebSocket holds two, its own and the upstream's. When the open-file limit is not above the cap, connections fail at accept before the cap sheds them, and the gateway logs a warning. Raise the limit (`ulimit -n`, `LimitNOFILE=` in a systemd unit, `--ulimit nofile=` for a container) or lower `--max-connections`. A systemd service gets a soft limit of 1024 unless its unit sets one.
+
+### Requests in flight
+
+The gateway handles at most `--max-requests-in-flight` requests at once (default 1024), counted across every connection and every HTTP/2 stream, so one client multiplexing streams on few connections cannot exceed it. A request is counted from its arrival until its response is sent, a streamed response until the stream ends. A request past the cap is answered at once with `503`, `Retry-After: 1` and the problem type `urn:barbacane:error:overloaded`, and `barbacane_requests_shed_total` counts it. The gateway keeps a thread for the dispatch of each request it admits, so a request does not wait behind slower upstreams while the cap is not reached.
+
+Each request holds its body, up to `--max-body-size`, and one plugin instance per middleware and dispatcher of its route. Size the cap to the memory those take under your heaviest routes; when the counter climbs under normal load, raise it, or add data planes.
 
 ### Plugin instance pool
 

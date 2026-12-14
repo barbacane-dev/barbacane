@@ -812,6 +812,17 @@ enum Commands {
         )]
         max_connections: usize,
 
+        /// Maximum number of requests handled at once, across every
+        /// connection and HTTP/2 stream; a request past it is answered 503
+        /// at once. The gateway keeps a thread for each request's dispatch.
+        #[arg(
+            long,
+            env = "BARBACANE_MAX_REQUESTS_IN_FLIGHT",
+            default_value_t = DEFAULT_MAX_REQUESTS_IN_FLIGHT,
+            value_parser = parse_max_requests_in_flight,
+        )]
+        max_requests_in_flight: usize,
+
         /// Plugin instances alive at once that the gateway keeps preallocated
         /// memory for. Each reserves about 4 GiB of virtual address space, not
         /// resident memory. Instances past it are allocated per request; 0
@@ -5481,6 +5492,45 @@ fn parse_max_connections(value: &str) -> Result<usize, String> {
         .ok_or_else(|| format!("expected a whole number from 1 to {max}"))
 }
 
+/// Default cap on requests handled at once, across connections. Override
+/// with `--max-requests-in-flight` or `BARBACANE_MAX_REQUESTS_IN_FLIGHT`.
+const DEFAULT_MAX_REQUESTS_IN_FLIGHT: usize = 1024;
+
+/// Blocking threads the runtime keeps beyond one per request in flight, for
+/// `block_in_place` hand-offs, plugin compilation on reload and dropping a
+/// retired gateway.
+const SPARE_BLOCKING_THREADS: usize = 512;
+
+/// `--max-requests-in-flight`: a whole number of at least 1. An empty value is
+/// the default.
+fn parse_max_requests_in_flight(value: &str) -> Result<usize, String> {
+    if value.is_empty() {
+        return Ok(DEFAULT_MAX_REQUESTS_IN_FLIGHT);
+    }
+    let max = tokio::sync::Semaphore::MAX_PERMITS - SPARE_BLOCKING_THREADS;
+    value
+        .parse::<usize>()
+        .ok()
+        .filter(|n| (1..=max).contains(n))
+        .ok_or_else(|| format!("expected a whole number from 1 to {max}"))
+}
+
+/// The 503 a request past `--max-requests-in-flight` is answered with.
+fn overloaded_response() -> Response<AnyBody> {
+    let body = serde_json::json!({
+        "type": "urn:barbacane:error:overloaded",
+        "title": "Service Unavailable",
+        "status": 503,
+        "detail": "The gateway is handling as many requests as it takes; retry later.",
+    });
+    Response::builder()
+        .status(StatusCode::SERVICE_UNAVAILABLE)
+        .header("content-type", "application/problem+json")
+        .header("retry-after", "1")
+        .body(Full::new(Bytes::from(body.to_string())).boxed())
+        .expect("valid response")
+}
+
 /// Default size of the plugin instance pool, in instances alive at once.
 /// Override with `--plugin-instance-pool` or `BARBACANE_PLUGIN_INSTANCE_POOL`.
 const DEFAULT_PLUGIN_INSTANCE_POOL: u32 = 1000;
@@ -5715,6 +5765,7 @@ async fn run_serve(
     keepalive_timeout: u64,
     shutdown_timeout: u64,
     max_connections: usize,
+    max_requests_in_flight: usize,
     plugin_instance_pool: u32,
     connected_mode: Option<ConnectedModeConfig>,
     admin_bind: &str,
@@ -6044,6 +6095,9 @@ async fn run_serve(
 
     // Cap concurrently served connections to bound FD/task growth under a flood.
     let conn_semaphore = Arc::new(tokio::sync::Semaphore::new(max_connections));
+    // Cap the requests handled at once, which HTTP/2 multiplies per
+    // connection: each holds plugin instances, its body and a dispatch thread.
+    let in_flight = Arc::new(tokio::sync::Semaphore::new(max_requests_in_flight));
 
     // Track active connections for graceful shutdown
     let active_connections = Arc::new(AtomicU64::new(0));
@@ -6127,6 +6181,7 @@ async fn run_serve(
                 let conn_trusted_proxies = Arc::clone(&trusted_proxies);
                 let conn_keepalive = keepalive_duration;
                 let conn_limits = limits.clone();
+                let conn_in_flight = Arc::clone(&in_flight);
 
                 tokio::spawn(async move {
                     // Held for the connection's lifetime, and by a WebSocket
@@ -6139,15 +6194,25 @@ async fn run_serve(
                     let service = service_fn(move |mut req: Request<hyper::body::Incoming>| {
                         req.extensions_mut().insert(permit.clone());
                         let request = service_activity.request();
+                        let admitted = Arc::clone(&conn_in_flight).try_acquire_owned().ok();
                         let gateway = gateway_swap.load_full();
                         let client_addr = client_addr;
                         let trusted_proxies = Arc::clone(&conn_trusted_proxies);
                         async move {
+                            let Some(admitted) = admitted else {
+                                gateway.metrics.record_request_shed();
+                                drop(request);
+                                return Ok(overloaded_response());
+                            };
                             let response = gateway
                                 .handle_request(req, client_addr, &trusted_proxies, conn_tls)
                                 .await;
                             drop(request);
-                            response
+                            // Counted until the response body is sent: a
+                            // streamed one keeps its plugin instances.
+                            response.map(|response| {
+                                response.map(|body| idle::HoldingBody::new(body, admitted).boxed())
+                            })
                         }
                     });
                     // A connection with no request for the keep-alive timeout
@@ -6451,8 +6516,7 @@ async fn wait_for_shutdown_signal() {
     }
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     // Install the default crypto provider for rustls (required for TLS operations).
     // This must be done before any TLS operations. Ignore errors if already installed.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -6461,6 +6525,28 @@ async fn main() -> ExitCode {
     let matches = Cli::command()
         .subcommand(barbacane_lib::control::command())
         .get_matches();
+
+    // Each request in flight may hold a blocking thread for its dispatch, so
+    // admitted requests never wait for one behind slower ones.
+    let in_flight = matches
+        .subcommand_matches("serve")
+        .and_then(|serve| serve.get_one::<usize>("max_requests_in_flight").copied())
+        .unwrap_or(DEFAULT_MAX_REQUESTS_IN_FLIGHT);
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .max_blocking_threads(in_flight.saturating_add(SPARE_BLOCKING_THREADS))
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            eprintln!("error: cannot start the runtime: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    runtime.block_on(run(matches))
+}
+
+async fn run(matches: clap::ArgMatches) -> ExitCode {
     if let Some(("control", control)) = matches.subcommand() {
         return barbacane_lib::control::run(control).await;
     }
@@ -6575,6 +6661,7 @@ async fn main() -> ExitCode {
             keepalive_timeout,
             shutdown_timeout,
             max_connections,
+            max_requests_in_flight,
             plugin_instance_pool,
             control_plane,
             project_id,
@@ -6727,6 +6814,7 @@ async fn main() -> ExitCode {
                 keepalive_timeout,
                 shutdown_timeout,
                 max_connections,
+                max_requests_in_flight,
                 plugin_instance_pool,
                 connected_mode,
                 &admin_bind,
