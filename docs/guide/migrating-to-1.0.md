@@ -88,6 +88,7 @@ A field whose value reaches the client, such as a `mock` body, a response header
 - The data plane reads its API key from `BARBACANE_CONTROL_API_KEY` (or `--api-key`). `BARBACANE_API_KEY` is not read.
 - A `ws://` link to a control plane on a host other than loopback is refused at start, since the link carries the API key: use `wss://` behind TLS, or pass `--allow-plaintext-control-plane` on a network you trust.
 - The data plane downloads deployed artifacts with its own API key. Nothing to configure; a 0.12 data plane could not download them at all.
+- A data plane that pins a key loads only a deployment the control plane signed with `BARBACANE_SIGNING_KEY`, for its project, numbered above the one it runs. Once the control plane is upgraded, deploy again: a deployment made before has no signature, and a data plane that pins a key refuses it.
 
 ## Specs and compilation
 

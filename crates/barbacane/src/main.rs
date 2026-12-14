@@ -4688,6 +4688,65 @@ struct Reloader {
     artifact_hash_tx: watch::Sender<Option<String>>,
     artifact_id_tx: watch::Sender<Option<uuid::Uuid>>,
     admin_manifest: Arc<ArcSwap<barbacane_compiler::Manifest>>,
+    /// What a deployment must satisfy, when a key is pinned.
+    deployment_check: Option<Arc<DeploymentCheck>>,
+}
+
+/// What a deployment must satisfy before a data plane that pins a key
+/// downloads it: the control plane's signature, made with the key that signs
+/// artifacts, over this project, the deployment's number and the artifact,
+/// and a number above the one the data plane runs. A deployment replayed from
+/// earlier, or one of another project, is refused.
+struct DeploymentCheck {
+    trusted: String,
+    project_id: uuid::Uuid,
+    running: AtomicU64,
+}
+
+impl DeploymentCheck {
+    fn new(trusted: String, project_id: uuid::Uuid, running: u64) -> Self {
+        Self {
+            trusted,
+            project_id,
+            running: AtomicU64::new(running),
+        }
+    }
+
+    fn admits(
+        &self,
+        artifact_id: uuid::Uuid,
+        sha256: &str,
+        sequence: u64,
+        signature: Option<&str>,
+    ) -> Result<(), String> {
+        let Some(signature) = signature else {
+            return Err(format!(
+                "deployment {sequence} carries no signature; the control plane signs \
+                 deployments with BARBACANE_SIGNING_KEY"
+            ));
+        };
+        let statement = barbacane_compiler::signing::deployment_statement(
+            &self.project_id.to_string(),
+            sequence,
+            &artifact_id.to_string(),
+            sha256,
+        );
+        barbacane_compiler::signing::verify_deployment(&self.trusted, &statement, signature)
+            .map_err(|e| format!("deployment {sequence} of artifact {artifact_id}: {e}"))?;
+        let running = self.running.load(Ordering::SeqCst);
+        if sequence <= running {
+            return Err(format!(
+                "deployment {sequence} is not newer than deployment {running}, which this data \
+                 plane runs"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Record that the gateway runs deployment `sequence`.
+    fn ran(&self, sequence: u64) {
+        self.running.fetch_max(sequence, Ordering::SeqCst);
+    }
 }
 
 impl Reloader {
@@ -4699,8 +4758,19 @@ impl Reloader {
         tracing::info!(
             artifact_id = %notification.artifact_id,
             download_url = %notification.download_url,
+            sequence = notification.sequence,
             "Starting hot-reload"
         );
+        if let Some(check) = &self.deployment_check {
+            check
+                .admits(
+                    notification.artifact_id,
+                    &notification.sha256,
+                    notification.sequence,
+                    notification.signature.as_deref(),
+                )
+                .map_err(|e| format!("refused: {e}"))?;
+        }
         let client = hot_reload::download_client(&self.download_trust)?;
         let credential = self
             .download_token
@@ -4729,7 +4799,7 @@ impl Reloader {
     ) {
         let artifact_id = notification.artifact_id;
         let result = match downloaded {
-            Ok(path) => self.load(&path, artifact_id).await,
+            Ok(path) => self.load(&path, artifact_id, notification.sequence).await,
             Err(e) => {
                 tracing::error!(artifact_id = %artifact_id, error = %e, "Hot-reload download failed");
                 HotReloadResult::Failed {
@@ -4743,7 +4813,7 @@ impl Reloader {
 
     /// Load the artifact at `path` and swap it in, with the state the running
     /// gateway hands over.
-    async fn load(&self, path: &Path, artifact_id: uuid::Uuid) -> HotReloadResult {
+    async fn load(&self, path: &Path, artifact_id: uuid::Uuid, sequence: u64) -> HotReloadResult {
         // Compiling every plugin takes seconds; the runtime hands this
         // worker's other tasks elsewhere.
         let running = self.gateway.load_full();
@@ -4781,7 +4851,10 @@ impl Reloader {
         retire(old_gateway);
 
         // The gateway runs the new artifact: it becomes the one a restart loads.
-        if let Err(e) = hot_reload::promote(&self.artifact_dir, artifact_id).await {
+        if let Some(check) = &self.deployment_check {
+            check.ran(sequence);
+        }
+        if let Err(e) = hot_reload::promote(&self.artifact_dir, artifact_id, sequence).await {
             tracing::warn!(artifact_id = %artifact_id, error = %e, "the deployed artifact could not be kept for a restart");
         }
         HotReloadResult::Success { artifact_id }
@@ -4849,12 +4922,17 @@ async fn run_reloads(
 async fn bootstrap_deployment(
     config: &ConnectedModeConfig,
     artifact_dir: &Path,
-) -> Result<(std::path::PathBuf, uuid::Uuid), String> {
+    check: Option<&DeploymentCheck>,
+) -> Result<(std::path::PathBuf, uuid::Uuid, u64), String> {
     #[derive(serde::Deserialize)]
     struct Deployment {
         artifact_id: uuid::Uuid,
         sha256: String,
         download_url: String,
+        #[serde(default)]
+        sequence: u64,
+        #[serde(default)]
+        signature: Option<String>,
     }
 
     tokio::fs::create_dir_all(artifact_dir)
@@ -4884,6 +4962,14 @@ async fn bootstrap_deployment(
         .json()
         .await
         .map_err(|e| format!("{url} answered an unreadable deployment: {e}"))?;
+    if let Some(check) = check {
+        check.admits(
+            deployment.artifact_id,
+            &deployment.sha256,
+            deployment.sequence,
+            deployment.signature.as_deref(),
+        )?;
+    }
     let download_url = if deployment.download_url.starts_with('/') {
         format!("{base}{}", deployment.download_url)
     } else {
@@ -4898,7 +4984,7 @@ async fn bootstrap_deployment(
         barbacane_compiler::MAX_ARTIFACT_BYTES,
     )
     .await
-    .map(|downloaded| (downloaded, deployment.artifact_id))
+    .map(|downloaded| (downloaded, deployment.artifact_id, deployment.sequence))
 }
 
 /// Run the compile command.
@@ -5806,12 +5892,25 @@ async fn run_serve(
             ExitCode::from(1)
         }
     };
+    // A data plane that pins a key checks each deployment the control plane
+    // names: its signature and its number.
+    let deployment_check = match (&trust, &connected_mode) {
+        (ArtifactTrust::Pinned(key), Some(config)) => Some(Arc::new(DeploymentCheck::new(
+            key.clone(),
+            config.project_id,
+            0,
+        ))),
+        _ => None,
+    };
     let kept = match connected_mode
         .as_ref()
         .and_then(|_| hot_reload::current_artifact(&artifact_dir))
     {
         Some(current) => match load(&current) {
             Ok(gateway) => {
+                if let Some(check) = &deployment_check {
+                    check.ran(hot_reload::current_deployment(&artifact_dir));
+                }
                 if let Some(artifact) = artifact {
                     eprintln!(
                         "barbacane: loaded the last deployed artifact {} in place of {artifact}",
@@ -5853,7 +5952,13 @@ async fn run_serve(
                 "barbacane: no artifact yet; fetching project {}'s deployment from the control plane",
                 config.project_id
             );
-            let (downloaded, id) = match bootstrap_deployment(config, &artifact_dir).await {
+            let (downloaded, id, sequence) = match bootstrap_deployment(
+                config,
+                &artifact_dir,
+                deployment_check.as_deref(),
+            )
+            .await
+            {
                 Ok(fetched) => fetched,
                 Err(e) => {
                     eprintln!("error: {e}");
@@ -5867,7 +5972,10 @@ async fn run_serve(
                     return load_failed(e);
                 }
             };
-            if let Err(e) = hot_reload::promote(&artifact_dir, id).await {
+            if let Some(check) = &deployment_check {
+                check.ran(sequence);
+            }
+            if let Err(e) = hot_reload::promote(&artifact_dir, id, sequence).await {
                 eprintln!("error: {e}");
                 return ExitCode::from(1);
             }
@@ -6043,6 +6151,7 @@ async fn run_serve(
                 artifact_hash_tx: artifact_hash_tx.clone(),
                 artifact_id_tx: artifact_id_tx.clone(),
                 admin_manifest: admin_manifest.clone(),
+                deployment_check: deployment_check.clone(),
             },
         ));
         deployments
@@ -7972,6 +8081,61 @@ mod tests {
         assert_eq!(resp.headers().get("content-type").unwrap(), "text/plain");
     }
 
+    /// A data plane that pins a key loads a deployment only with the control
+    /// plane's signature over its own project, that artifact and a number
+    /// above the one it runs.
+    #[test]
+    fn a_deployment_needs_its_signature_and_a_newer_number() {
+        use barbacane_compiler::signing::{
+            deployment_statement, generate_signing_key, load_signing_key, sign_deployment,
+            SigningAlgorithm,
+        };
+        let key =
+            load_signing_key(&generate_signing_key(SigningAlgorithm::Ed25519).unwrap()).unwrap();
+        let other_key =
+            load_signing_key(&generate_signing_key(SigningAlgorithm::Ed25519).unwrap()).unwrap();
+        let project = uuid::Uuid::new_v4();
+        let artifact = uuid::Uuid::new_v4();
+        let sign = |key: &barbacane_compiler::signing::SigningKey, project: uuid::Uuid, n: u64| {
+            sign_deployment(
+                key,
+                &deployment_statement(&project.to_string(), n, &artifact.to_string(), "ab12"),
+            )
+            .unwrap()
+        };
+        let check = DeploymentCheck::new(key.public_key(), project, 4);
+
+        assert!(check
+            .admits(artifact, "ab12", 5, Some(&sign(&key, project, 5)))
+            .is_ok());
+        for (label, sequence, signature) in [
+            ("unsigned", 5, None),
+            (
+                "another project",
+                5,
+                Some(sign(&key, uuid::Uuid::new_v4(), 5)),
+            ),
+            ("another key", 5, Some(sign(&other_key, project, 5))),
+            ("an older number", 3, Some(sign(&key, project, 3))),
+            ("the running number", 4, Some(sign(&key, project, 4))),
+        ] {
+            assert!(
+                check
+                    .admits(artifact, "ab12", sequence, signature.as_deref())
+                    .is_err(),
+                "{label} was admitted"
+            );
+        }
+        // The signature binds the checksum the download is held to.
+        assert!(check
+            .admits(artifact, "ab13", 5, Some(&sign(&key, project, 5)))
+            .is_err());
+        check.ran(5);
+        assert!(check
+            .admits(artifact, "ab12", 5, Some(&sign(&key, project, 5)))
+            .is_err());
+    }
+
     /// A deployment whose download URL is on another origin than the control
     /// plane's is fetched without the data plane's key.
     #[tokio::test]
@@ -8022,7 +8186,7 @@ mod tests {
             trust: Default::default(),
         };
         let dir = tempfile::tempdir().unwrap();
-        let _ = bootstrap_deployment(&config, dir.path()).await;
+        let _ = bootstrap_deployment(&config, dir.path(), None).await;
         let head = tokio::time::timeout(Duration::from_secs(5), head_rx)
             .await
             .expect("the download reached the other host")

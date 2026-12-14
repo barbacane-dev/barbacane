@@ -54,6 +54,13 @@ pub enum ControlPlaneMessage {
         artifact_id: Uuid,
         download_url: String,
         sha256: String,
+        /// The deployment's number, which rises with each deploy of the
+        /// project.
+        sequence: u64,
+        /// The signature over the project, `sequence`, `artifact_id` and
+        /// `sha256` (hex), when the control plane has a signing key.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signature: Option<String>,
     },
     /// Heartbeat acknowledgment with drift detection status.
     HeartbeatAck { drift_detected: bool },
@@ -168,6 +175,8 @@ mod tests {
                 artifact_id: id,
                 download_url: String::new(),
                 sha256: String::new(),
+                sequence: 1,
+                signature: None,
             }),
             serde_json::to_value(ControlPlaneMessage::HeartbeatAck {
                 drift_detected: false,

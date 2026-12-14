@@ -325,7 +325,7 @@ async fn a_registration_without_the_deployment_is_sent_it() {
     let project_id = project(&pool).await;
     let deployed = artifact(&pool, project_id).await;
     ProjectsRepository::new(pool.clone())
-        .set_deployment(project_id, deployed)
+        .set_deployment(project_id, deployed, |_| Ok(None))
         .await
         .unwrap();
     let api_key = key(&pool, project_id, &["data-plane:connect"]).await;
@@ -404,7 +404,7 @@ async fn a_registration_with_the_deployment_is_sent_nothing() {
     let project_id = project(&pool).await;
     let deployed = artifact(&pool, project_id).await;
     ProjectsRepository::new(pool.clone())
-        .set_deployment(project_id, deployed)
+        .set_deployment(project_id, deployed, |_| Ok(None))
         .await
         .unwrap();
     let api_key = key(&pool, project_id, &["data-plane:connect"]).await;
@@ -445,7 +445,7 @@ async fn drift_is_measured_against_the_deployment() {
         .unwrap()
         .id;
     ProjectsRepository::new(pool.clone())
-        .set_deployment(project_id, deployed)
+        .set_deployment(project_id, deployed, |_| Ok(None))
         .await
         .unwrap();
     let api_key = key(&pool, project_id, &["data-plane:connect"]).await;

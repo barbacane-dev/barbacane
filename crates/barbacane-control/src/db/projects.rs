@@ -101,16 +101,35 @@ impl ProjectsRepository {
         q.fetch_optional(&self.pool).await
     }
 
-    /// Record `artifact_id` as the project's deployment.
-    pub async fn set_deployment(&self, id: Uuid, artifact_id: Uuid) -> Result<(), sqlx::Error> {
+    /// Record `artifact_id` as the project's next deployment: numbered one
+    /// past the last, and signed by `sign`, given that number. Returns the
+    /// number and the signature.
+    pub async fn set_deployment(
+        &self,
+        id: Uuid,
+        artifact_id: Uuid,
+        sign: impl FnOnce(u64) -> Result<Option<String>, String>,
+    ) -> Result<(u64, Option<String>), DeploymentError> {
+        let mut tx = self.pool.begin().await?;
+        let last: i64 =
+            sqlx::query_scalar("SELECT deployment_sequence FROM projects WHERE id = $1 FOR UPDATE")
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
+        let sequence = u64::try_from(last).unwrap_or(0) + 1;
+        let signature = sign(sequence).map_err(DeploymentError::Signing)?;
         sqlx::query(
-            "UPDATE projects SET deployed_artifact_id = $2, deployed_at = NOW() WHERE id = $1",
+            "UPDATE projects SET deployed_artifact_id = $2, deployed_at = NOW(), \
+             deployment_sequence = $3, deployment_signature = $4 WHERE id = $1",
         )
         .bind(id)
         .bind(artifact_id)
-        .execute(&self.pool)
+        .bind(i64::try_from(sequence).unwrap_or(i64::MAX))
+        .bind(&signature)
+        .execute(&mut *tx)
         .await?;
-        Ok(())
+        tx.commit().await?;
+        Ok((sequence, signature))
     }
 
     /// Delete a project and all associated entities (cascade).
@@ -120,5 +139,32 @@ impl ProjectsRepository {
             .execute(&self.pool)
             .await?;
         Ok(result.rows_affected() > 0)
+    }
+}
+
+/// Why a deployment was not recorded.
+#[derive(Debug)]
+pub enum DeploymentError {
+    Database(sqlx::Error),
+    /// The signing key failed to sign the deployment.
+    Signing(String),
+}
+
+impl From<sqlx::Error> for DeploymentError {
+    fn from(e: sqlx::Error) -> Self {
+        Self::Database(e)
+    }
+}
+
+impl From<DeploymentError> for crate::error::ProblemDetails {
+    fn from(e: DeploymentError) -> Self {
+        match e {
+            DeploymentError::Database(e) => e.into(),
+            DeploymentError::Signing(e) => {
+                crate::error::ProblemDetails::internal_error_with_detail(format!(
+                    "the deployment cannot be signed: {e}"
+                ))
+            }
+        }
     }
 }

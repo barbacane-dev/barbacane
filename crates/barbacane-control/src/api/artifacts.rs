@@ -32,6 +32,12 @@ pub struct Deployment {
     pub deployed_at: chrono::DateTime<chrono::Utc>,
     /// Where to download it, relative to the control plane.
     pub download_url: String,
+    /// The deployment's number, which rises with each deploy of the project.
+    pub sequence: u64,
+    /// The signature over the project, `sequence`, `artifact_id` and
+    /// `sha256` (hex), when the control plane has a signing key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
 }
 
 /// GET /projects/:id/deployment - The artifact the project's data planes run
@@ -87,6 +93,8 @@ pub async fn get_deployment(
         sha256: artifact.sha256,
         deployed_at,
         download_url: format!("/artifacts/{artifact_id}/download"),
+        sequence: u64::try_from(project.deployment_sequence).unwrap_or(0),
+        signature: project.deployment_signature,
     }))
 }
 
