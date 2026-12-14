@@ -59,6 +59,112 @@ pub fn background() -> &'static Background {
     &BACKGROUND
 }
 
+/// The WebSocket relays running, each with the fingerprint of the operation
+/// it relays for, so a reload ends those whose operation it removes or
+/// changes: a route taken out, or one that now authenticates, keeps no open
+/// relay.
+#[derive(Default)]
+pub struct Relays {
+    next: std::sync::atomic::AtomicU64,
+    live: parking_lot::Mutex<std::collections::HashMap<u64, (u64, CancellationToken)>>,
+}
+
+/// A relay's place in [`Relays`]: its token ends the relay, and dropping it
+/// takes the relay out.
+pub struct RelayGuard<'a> {
+    relays: &'a Relays,
+    id: u64,
+    token: CancellationToken,
+}
+
+impl RelayGuard<'_> {
+    /// Cancelled at shutdown, or when a reload ends the relay.
+    pub fn token(&self) -> CancellationToken {
+        self.token.clone()
+    }
+}
+
+impl Drop for RelayGuard<'_> {
+    fn drop(&mut self) {
+        self.relays.live.lock().remove(&self.id);
+    }
+}
+
+impl Relays {
+    /// Count a relay for the operation `fingerprint` names, ended when
+    /// `shutdown` is cancelled or by [`Relays::end_unless`].
+    pub fn register(&self, fingerprint: u64, shutdown: &CancellationToken) -> RelayGuard<'_> {
+        let id = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let token = shutdown.child_token();
+        self.live.lock().insert(id, (fingerprint, token.clone()));
+        RelayGuard {
+            relays: self,
+            id,
+            token,
+        }
+    }
+
+    /// End every relay whose operation fingerprint `kept` does not hold;
+    /// returns how many.
+    pub fn end_unless(&self, kept: &std::collections::HashSet<u64>) -> usize {
+        let live = self.live.lock();
+        let mut ended = 0;
+        for (fingerprint, token) in live.values() {
+            if !kept.contains(fingerprint) && !token.is_cancelled() {
+                token.cancel();
+                ended += 1;
+            }
+        }
+        ended
+    }
+
+    /// Relays running.
+    pub fn len(&self) -> usize {
+        self.live.lock().len()
+    }
+
+    /// Whether no relay runs.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// The process's WebSocket relays.
+pub fn relays() -> &'static Relays {
+    static RELAYS: LazyLock<Relays> = LazyLock::new(Relays::default);
+    &RELAYS
+}
+
+#[cfg(test)]
+mod relay_tests {
+    use super::*;
+
+    #[test]
+    fn a_reload_ends_the_relays_of_operations_it_does_not_keep() {
+        let relays = Relays::default();
+        let shutdown = CancellationToken::new();
+        let kept = relays.register(1, &shutdown);
+        let removed = relays.register(2, &shutdown);
+
+        let ended = relays.end_unless(&[1].into_iter().collect());
+
+        assert_eq!(ended, 1);
+        assert!(!kept.token().is_cancelled());
+        assert!(removed.token().is_cancelled());
+    }
+
+    #[test]
+    fn shutdown_ends_every_relay_and_a_finished_relay_is_forgotten() {
+        let relays = Relays::default();
+        let shutdown = CancellationToken::new();
+        let relay = relays.register(1, &shutdown);
+        shutdown.cancel();
+        assert!(relay.token().is_cancelled());
+        drop(relay);
+        assert!(relays.is_empty());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

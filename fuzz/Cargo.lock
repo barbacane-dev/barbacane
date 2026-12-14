@@ -311,6 +311,7 @@ dependencies = [
  "jsonschema",
  "multer",
  "notify",
+ "parking_lot",
  "reqwest 0.12.28",
  "rustix",
  "rustls",

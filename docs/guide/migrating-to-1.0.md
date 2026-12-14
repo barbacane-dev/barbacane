@@ -84,6 +84,7 @@ A field whose value reaches the client, such as a `mock` body, a response header
 - After `SIGTERM` the gateway accepts no new connection while requests in flight finish, and both health endpoints answer `503` `{"status":"draining"}` meanwhile. A probe that treated a 503 during shutdown as a failure should treat it as "going away".
 - In connected mode, the artifact the control plane deployed is kept as `current.bca` in the artifact directory (`--artifact-dir`, `BARBACANE_ARTIFACT_DIR`, `/var/lib/barbacane` in the image, else the directory of `--artifact`), and a restart loads it in place of `--artifact`. The directory must be writable by the data plane's user (uid 65532 in the image): mount a volume there, or deployments are not kept. The start-up log says which file was loaded.
 - A hot reload is observed by the next request on every connection. Clients with keep-alive connections no longer need to reconnect to see a deployment.
+- A hot reload ends the WebSocket relays of an operation it removes or changes; those of an unchanged operation keep running.
 
 ### Connecting to the control plane
 
