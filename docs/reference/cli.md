@@ -134,6 +134,7 @@ barbacane dev [OPTIONS]
 | `--spec`, `-s` | No | - | Override spec files (uses these instead of the manifest's `specs` folder) |
 | `--log-level` | No | `info` | Log level (trace, debug, info, warn, error) |
 | `--admin-bind` | No | `127.0.0.1:8081` | Admin API listen address. Set to `off` to disable |
+| `--introspection-cors-origins` | No | _none_ | Origins whose pages may read `/__barbacane/*` from a browser (Swagger UI or Redoc hosted on another domain), comma-separated `scheme://host[:port]`, or `*` for any. Without it no other origin may, and a preflight answers `405`. Also set by `BARBACANE_INTROSPECTION_CORS_ORIGINS`, the flag taking precedence |
 | `--debounce-ms` | No | `300` | Debounce delay in milliseconds before recompiling after a file change |
 | `--log-format` | No | `pretty` | Log format (`json` or `pretty`) |
 | `--max-body-size` | No | `1048576` | Maximum request body size in bytes, and maximum WebSocket message size in either direction |
@@ -674,6 +675,7 @@ The examples below assume the key is set.
 | `--plugin-instance-pool` | No | `1000` | Plugin instances alive at once that the gateway keeps memory set up for; `0` turns the pool off. Also set by `BARBACANE_PLUGIN_INSTANCE_POOL`, the flag taking precedence. See [Plugin instance pool](#plugin-instance-pool) |
 | `--admin-bind` | No | `127.0.0.1:8081` | Admin API listen address for health, metrics, and provenance endpoints. Set to `off` to disable |
 | `--no-introspection` | No | `false` | Do not serve the embedded specs at `/__barbacane/specs*`; the paths answer 404 |
+| `--introspection-cors-origins` | No | _none_ | Origins whose pages may read `/__barbacane/*` from a browser (Swagger UI or Redoc hosted on another domain), comma-separated `scheme://host[:port]`, or `*` for any. Without it no other origin may, and a preflight answers `405`. Also set by `BARBACANE_INTROSPECTION_CORS_ORIGINS`, the flag taking precedence |
 | `--trusted-proxies` | No | - | Proxies whose connections report the client address: comma-separated addresses or CIDR ranges (`10.0.0.0/8,192.0.2.7`). Also set by `BARBACANE_TRUSTED_PROXIES`. See [Client address](#client-address) |
 | `--client-ip-header` | No | `x-forwarded-for` | The header trusted proxies report the client in: `x-forwarded-for` or `forwarded` (RFC 7239). Also set by `BARBACANE_CLIENT_IP_HEADER` |
 

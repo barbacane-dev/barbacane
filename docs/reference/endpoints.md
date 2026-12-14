@@ -122,6 +122,8 @@ All specs served via these endpoints have internal `x-barbacane-*` extensions st
 ```bash
 # Swagger UI integration (for OpenAPI specs)
 # Point Swagger UI to: http://your-gateway/__barbacane/specs/openapi
+# Swagger UI served from another origin needs that origin listed:
+#   barbacane serve ... --introspection-cors-origins https://docs.example.com
 
 # AsyncAPI Studio integration (for AsyncAPI specs)
 # Point to: http://your-gateway/__barbacane/specs/asyncapi
@@ -278,6 +280,8 @@ curl -s http://localhost:8081/provenance | jq '.drift_detected'
 ## Security Considerations
 
 The `/__barbacane/*` endpoints on the main traffic port (8080) serve **health checks** and **API specs** — both are typically safe to expose publicly. Health checks are standard for load balancers and Kubernetes probes. API specs are designed for API consumers (Swagger UI, client generation).
+
+No other origin may read them from a browser unless `--introspection-cors-origins` lists it: they send no `Access-Control-Allow-Origin` by default, so a page on another site cannot read an internal gateway's specs, or a developer's `barbacane dev`, through a visitor's browser.
 
 Operational endpoints (metrics, provenance) are served on the **admin port** (default `127.0.0.1:8081`), which binds to localhost only by default.
 
