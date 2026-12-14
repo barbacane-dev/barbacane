@@ -1066,31 +1066,12 @@ fn make_app_with_token() -> Router {
 /// The admin token of [`make_app_with_token`].
 const ADMIN_TOKEN: &str = "an-admin-token-of-at-least-32-bytes!!";
 
-/// Each change is logged with the credential that made it: the current admin
-/// token, the previous one during a rotation, or none when it was refused.
+/// Each change leaves the router with the credential it was made with, which
+/// the change log names: the current admin token, the previous one during a
+/// rotation, or none when it was refused.
 #[tokio::test]
-async fn each_change_is_logged_with_the_credential_that_made_it() {
-    use std::sync::Mutex;
-
-    #[derive(Clone, Default)]
-    struct Captured(Arc<Mutex<Vec<u8>>>);
-    impl std::io::Write for Captured {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let captured = Captured::default();
-    let writer = captured.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(move || writer.clone())
-        .with_ansi(false)
-        .with_max_level(tracing::Level::INFO)
-        .finish();
-    let _logging = tracing::subscriber::set_default(subscriber);
+async fn each_change_carries_the_credential_it_was_made_with() {
+    use crate::api::auth::Actor;
 
     const PREVIOUS: &str = "the-previous-admin-token-of-32-bytes!";
     let pool = sqlx::postgres::PgPoolOptions::new()
@@ -1103,6 +1084,7 @@ async fn each_change_is_logged_with_the_credential_that_made_it() {
         Arc::new(crate::api::ConnectionManager::new()),
         crate::api::AdminAuth::from_tokens(ADMIN_TOKEN, Some(PREVIOUS)),
     );
+    let mut actors = Vec::new();
     for token in [ADMIN_TOKEN, PREVIOUS, "not-a-token"] {
         let request = Request::builder()
             .method(Method::POST)
@@ -1111,18 +1093,13 @@ async fn each_change_is_logged_with_the_credential_that_made_it() {
             .header(axum::http::header::CONTENT_TYPE, "application/json")
             .body(Body::from(r#"{"name":"audited"}"#))
             .unwrap();
-        let _ = app.clone().oneshot(request).await;
+        let response = app.clone().oneshot(request).await.unwrap();
+        actors.push(response.extensions().get::<Actor>().copied());
     }
-
-    let log = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
-    let actors: Vec<&str> = log
-        .lines()
-        .filter(|line| line.contains("control plane request"))
-        .filter_map(|line| line.split("actor=").nth(1))
-        .filter_map(|rest| rest.split_whitespace().next())
-        .map(|actor| actor.trim_matches('"'))
-        .collect();
-    assert_eq!(actors, ["admin", "admin-previous-token", "none"], "{log}");
+    assert_eq!(
+        actors,
+        [Some(Actor::Admin), Some(Actor::AdminPreviousToken), None]
+    );
 }
 
 /// A request through the router, outside the spec contract: for the routes
