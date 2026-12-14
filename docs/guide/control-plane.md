@@ -365,7 +365,7 @@ Migrations run on startup; `--migrate=false` skips them.
 | `BARBACANE_CONTROL_MAX_SESSIONS` | Most data-plane sessions served at once, registered or registering, as `--max-sessions` sets it; default 1024 |
 | `BARBACANE_CONTROL_MAX_SESSIONS_PER_PROJECT` | Most of those one project's data planes hold, as `--max-sessions-per-project` sets it; default 64, at most the total |
 | `BARBACANE_CONTROL_ALLOWED_ORIGINS` | Comma-separated allowlist of browser origins for CORS; unset means no cross-origin access |
-| `RUST_LOG` | Log level (trace, debug, info, warn, error); every request that changes something is logged at `info` with its method, path and status |
+| `RUST_LOG` | Log level (trace, debug, info, warn, error); every request that changes something is logged at `info` with its method, path, status and `actor`: `admin` for the admin token, `admin-previous-token` for the token being replaced during a rotation, `none` when it was refused |
 
 To rotate the admin token: start the control plane with the new token in `BARBACANE_CONTROL_ADMIN_TOKEN` and the old one in `BARBACANE_CONTROL_ADMIN_TOKEN_PREVIOUS`, move every client to the new token, then restart without the previous one.
 
