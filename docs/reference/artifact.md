@@ -28,7 +28,7 @@ Metadata about the artifact.
 
 ```json
 {
-  "barbacane_artifact_version": 9,
+  "barbacane_artifact_version": 10,
   "compiled_at": "2026-07-10T10:30:00Z",
   "compiler_version": "1.0.0",
   "source_specs": [
@@ -71,7 +71,7 @@ Metadata about the artifact.
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `barbacane_artifact_version` | integer | Format version (currently `9`). The data plane loads the versions its major release reads (see the [stability policy](stability.md#artifacts)), and refuses an older one with a message to recompile and a newer one with a message to upgrade the data plane. |
+| `barbacane_artifact_version` | integer | Format version (currently `10`). The data plane loads the versions its major release reads (see the [stability policy](stability.md#artifacts)), and refuses an older one with a message to recompile and a newer one with a message to upgrade the data plane. |
 | `compiled_at` | string | ISO 8601 timestamp of compilation |
 | `compiler_version` | string | Version of `barbacane` compiler |
 | `source_specs` | array | List of source specifications |
@@ -79,23 +79,24 @@ Metadata about the artifact.
 | `routes_count` | integer | Number of compiled routes |
 | `checksums` | object | SHA-256 checksums for integrity: `routes.json`, each plugin WASM, and the WAF rule set and phrase lists |
 | `capabilities_enforced` | bool | Whether per-plugin `host_functions` are authoritative and enforced on load (WA-1) |
-| `artifact_hash` | string | Combined SHA-256 fingerprint (see below) |
+| `artifact_hash` | string | SHA-256 of the rest of the manifest (see below) |
 | `signature` | string? | Detached signature over `artifact_hash`, hex: Ed25519 or ML-DSA-87, as the signing key is (present when signed with `BARBACANE_SIGNING_KEY`) |
-| `signing_public_key` | string? | Hex public key the signature was produced with (informational) |
+| `signing_public_key` | string? | The public key of the key that signed the artifact, as `BARBACANE_TRUSTED_PUBKEY` takes it; covered by `artifact_hash`, while verification uses the key the data plane pins |
 | `provenance` | object | Build provenance metadata |
 | `provenance.commit` | string? | Git commit SHA (if provided via `--provenance-commit`) |
 | `provenance.source` | string? | Build source identifier (if provided via `--provenance-source`) |
 
-`artifact_hash` binds not just the spec/route/plugin-WASM checksums but also the
-**capability-enforcement surface** — `capabilities_enforced`, each plugin's
-declared `host_functions` / `body_access` / `limits` / type / version, so a tampered artifact cannot flip the sandbox off while still passing signature
-verification. It also binds the manifest's labels:
-`barbacane_artifact_version`, `compiler_version`, `routes_count` and
-`provenance`, so a signed artifact cannot be relabelled to another build.
-`compiled_at` is not bound, so compiling the same inputs with the same compiler
-gives the same hash; it is the build machine's clock and nothing vouches for it.
-The data plane recomputes and verifies `artifact_hash` on **every**
-load, independent of signing.
+`artifact_hash` is the SHA-256 of the manifest's JSON with `artifact_hash` empty
+and no `signature`, so it covers every other field: the checksums of the specs,
+routes, plugins and WAF rule set, the capability-enforcement surface
+(`capabilities_enforced`, each plugin's `host_functions`, `body_access`,
+`limits`, type and version), the WAF policy, and the labels the admin API shows
+(`compiled_at`, `compiler_version`, `source_specs`, `provenance`,
+`signing_public_key`). A signed artifact cannot be edited, relabelled or have
+its sandbox turned off without its signature failing. Since `compiled_at` is
+covered, two compilations of the same inputs have different hashes. The data
+plane recomputes and verifies `artifact_hash` on **every** load, independent of
+signing.
 
 #### source_specs entry
 

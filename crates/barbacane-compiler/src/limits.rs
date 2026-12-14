@@ -105,17 +105,6 @@ impl DeclaredLimits {
         }
         Ok(())
     }
-
-    /// The form `artifact_hash` covers: each limit, `-` when unset.
-    pub(crate) fn hash_input(&self) -> String {
-        let show = |v: Option<u64>| v.map_or_else(|| "-".to_string(), |v| v.to_string());
-        format!(
-            "memory_mib:{},fuel:{},timeout_ms:{}",
-            show(self.memory_mib),
-            show(self.fuel),
-            show(self.timeout_ms)
-        )
-    }
 }
 
 fn check(key: &str, value: u64, ceiling: u64) -> Result<(), String> {
@@ -249,19 +238,5 @@ mod tests {
             ..Default::default()
         };
         assert!(zero.check().unwrap_err().contains("fuel"));
-    }
-
-    #[test]
-    fn the_hash_input_names_every_limit() {
-        assert_eq!(
-            DeclaredLimits::default().hash_input(),
-            "memory_mib:-,fuel:-,timeout_ms:-"
-        );
-        let some = DeclaredLimits {
-            memory_mib: Some(4),
-            fuel: None,
-            timeout_ms: Some(20),
-        };
-        assert_eq!(some.hash_input(), "memory_mib:4,fuel:-,timeout_ms:20");
     }
 }

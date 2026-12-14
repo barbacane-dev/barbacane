@@ -28,7 +28,7 @@ On the control plane, set `BARBACANE_SIGNING_KEY` so compilations are signed. Fo
 
 ### Recompile every artifact
 
-A 1.0 data plane refuses an artifact built by 0.12 or earlier, with a message saying to recompile. It also refuses the artifacts of 1.0.0-rc.1 to rc.3: rc.1 and rc.2 wrote artifact format 8, and rc.3 bundled plugins built for plugin ABI 1, where 1.0 loads ABI 2. From 1.0.0 on, a 1.x data plane loads every artifact a 1.x compiler up to its own version writes ([stability policy](../reference/stability.md#artifacts)), so this is the last recompilation an upgrade requires.
+A 1.0 data plane refuses an artifact built by 0.12 or earlier, with a message saying to recompile. It also refuses the artifacts of the 1.0.0 release candidates up to rc.9: rc.1 and rc.2 wrote artifact format 8, rc.3 bundled plugins built for plugin ABI 1, where 1.0 loads ABI 2, and rc.4 to rc.9 wrote format 9, whose hash leaves out fields the admin API shows; 1.0 reads format 10. From 1.0.0 on, a 1.x data plane loads every artifact a 1.x compiler up to its own version writes ([stability policy](../reference/stability.md#artifacts)), so this is the last recompilation an upgrade requires.
 
 An artifact compiled without a manifest, with `barbacane_compiler::compile` from your own code, carries no plugin capabilities and is refused: compile with `--manifest barbacane.yaml` or `compile_with_manifest`.
 
