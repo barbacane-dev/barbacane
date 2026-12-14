@@ -613,5 +613,7 @@ async fn deployment_to_send(
         artifact_id: artifact.id,
         download_url: format!("/artifacts/{}/download", artifact.id),
         sha256: artifact.sha256,
+        sequence: u64::try_from(project.deployment_sequence).unwrap_or(0),
+        signature: project.deployment_signature,
     }))
 }

@@ -323,11 +323,15 @@ impl ConnectionManager {
         artifact_id: Uuid,
         download_url: String,
         sha256: String,
+        sequence: u64,
+        signature: Option<String>,
     ) {
         let message = ControlPlaneMessage::ArtifactAvailable {
             artifact_id,
             download_url,
             sha256,
+            sequence,
+            signature,
         };
         self.broadcast_to_project(project_id, message).await;
 

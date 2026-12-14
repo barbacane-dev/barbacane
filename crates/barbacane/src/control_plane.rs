@@ -61,6 +61,14 @@ pub enum ControlPlaneMessage {
         artifact_id: Uuid,
         download_url: String,
         sha256: String,
+        /// The deployment's number, which rises with each deploy of the
+        /// project.
+        #[serde(default)]
+        sequence: u64,
+        /// The control plane's signature over the project, `sequence`,
+        /// `artifact_id` and `sha256` (hex).
+        #[serde(default)]
+        signature: Option<String>,
     },
     /// Heartbeat acknowledgment with drift detection status.
     HeartbeatAck { drift_detected: bool },
@@ -217,6 +225,10 @@ pub struct ArtifactNotification {
     pub artifact_id: Uuid,
     pub download_url: String,
     pub sha256: String,
+    /// The deployment's number.
+    pub sequence: u64,
+    /// The control plane's signature of the deployment (hex).
+    pub signature: Option<String>,
 }
 
 /// Response to send back to the control plane after downloading an artifact.
@@ -632,6 +644,8 @@ impl ControlPlaneClient {
                 artifact_id,
                 download_url,
                 sha256,
+                sequence,
+                signature,
             } => {
                 tracing::info!(
                     artifact_id = %artifact_id,
@@ -645,6 +659,8 @@ impl ControlPlaneClient {
                         artifact_id,
                         download_url,
                         sha256,
+                        sequence,
+                        signature,
                     })
                     .await
                 {
@@ -1062,6 +1078,7 @@ mod tests {
                 artifact_id,
                 download_url,
                 sha256,
+                ..
             } => {
                 assert_eq!(
                     artifact_id,

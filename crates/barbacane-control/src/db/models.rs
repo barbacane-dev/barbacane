@@ -18,6 +18,13 @@ pub struct Project {
     pub deployed_artifact_id: Option<Uuid>,
     /// When it was deployed.
     pub deployed_at: Option<DateTime<Utc>>,
+    /// The number of the last deploy; each deploy takes the next.
+    #[serde(skip_serializing)]
+    pub deployment_sequence: i64,
+    /// The signature data planes check over the project, the number and the
+    /// artifact (hex), when the control plane has a signing key.
+    #[serde(skip_serializing)]
+    pub deployment_signature: Option<String>,
 }
 
 /// Input for creating a new project.

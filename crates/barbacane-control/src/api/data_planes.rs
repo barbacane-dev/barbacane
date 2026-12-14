@@ -87,6 +87,21 @@ pub async fn disconnect_data_plane(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// The key `BARBACANE_SIGNING_KEY` names, which signs artifacts and
+/// deployments; `None` when it is unset or empty.
+pub(crate) fn configured_signing_key(
+) -> Result<Option<barbacane_compiler::signing::SigningKey>, String> {
+    let Some(path) = std::env::var_os("BARBACANE_SIGNING_KEY").filter(|p| !p.is_empty()) else {
+        return Ok(None);
+    };
+    let path = std::path::PathBuf::from(path);
+    let key_file = std::fs::read(&path)
+        .map_err(|e| format!("reading the signing key {}: {e}", path.display()))?;
+    barbacane_compiler::signing::load_signing_key(&key_file)
+        .map(Some)
+        .map_err(|e| format!("the signing key {}: {e}", path.display()))
+}
+
 /// Deploy request body; a request without a body deploys the latest artifact.
 #[derive(Debug, Default, Deserialize)]
 pub struct DeployRequest {
@@ -150,9 +165,27 @@ pub async fn deploy_to_data_planes(
     let _deploying = state.connection_manager.deploy_lock(project_id).await;
 
     // The deployment is the project's: every data plane that registers later
-    // is sent it too.
-    ProjectsRepository::new(state.pool.clone())
-        .set_deployment(project_id, artifact.id)
+    // is sent it too. Its number and signature bind it to this project and
+    // this artifact, so a data plane refuses an older or another project's.
+    let signing_key =
+        configured_signing_key().map_err(ProblemDetails::internal_error_with_detail)?;
+    let (sequence, signature) = ProjectsRepository::new(state.pool.clone())
+        .set_deployment(project_id, artifact.id, |sequence| {
+            signing_key
+                .as_ref()
+                .map(|key| {
+                    barbacane_compiler::signing::sign_deployment(
+                        key,
+                        &barbacane_compiler::signing::deployment_statement(
+                            &project_id.to_string(),
+                            sequence,
+                            &artifact.id.to_string(),
+                            &artifact.sha256,
+                        ),
+                    )
+                })
+                .transpose()
+        })
         .await?;
     DataPlanesRepository::new(state.pool.clone())
         .mark_deploying(project_id)
@@ -171,6 +204,8 @@ pub async fn deploy_to_data_planes(
             artifact.id,
             download_url,
             artifact.sha256.clone(),
+            sequence,
+            signature,
         )
         .await;
 

@@ -1294,7 +1294,7 @@ async fn deleting_a_project_deletes_its_artifacts() {
         .await
         .expect("artifact");
     crate::db::ProjectsRepository::new(pool.clone())
-        .set_deployment(project, artifact.id)
+        .set_deployment(project, artifact.id, |_| Ok(None))
         .await
         .expect("deployed");
 
@@ -1308,6 +1308,81 @@ async fn deleting_a_project_deletes_its_artifacts() {
         artifacts.get(artifact.id).await.expect("query").is_none(),
         "the artifact went with its project, deployed or not"
     );
+}
+
+/// Each deploy of a project takes the next number, and the deployment the
+/// data planes fetch carries it with the signature made for it.
+#[tokio::test]
+async fn each_deployment_takes_the_next_number_and_its_signature() {
+    use barbacane_compiler::signing::{
+        deployment_statement, generate_signing_key, load_signing_key, sign_deployment,
+        verify_deployment, SigningAlgorithm,
+    };
+    let Some((app, pool)) = make_app_with_pool().await else {
+        eprintln!("skip: database not available");
+        return;
+    };
+    let project: Uuid = create_project(app.clone(), &unique_project_name())
+        .await
+        .parse()
+        .expect("project id");
+    let artifacts = crate::db::ArtifactsRepository::new(pool.clone());
+    let key = load_signing_key(&generate_signing_key(SigningAlgorithm::Ed25519).unwrap()).unwrap();
+    let projects = crate::db::ProjectsRepository::new(pool.clone());
+    let mut numbers = Vec::new();
+    let mut last = None;
+    for content in [&b"first"[..], b"second"] {
+        let artifact = artifacts
+            .create(
+                Some(project),
+                json!({}),
+                content.to_vec(),
+                &"0".repeat(64),
+                "test",
+            )
+            .await
+            .expect("artifact");
+        let (sequence, _) = projects
+            .set_deployment(project, artifact.id, |sequence| {
+                sign_deployment(
+                    &key,
+                    &deployment_statement(
+                        &project.to_string(),
+                        sequence,
+                        &artifact.id.to_string(),
+                        &artifact.sha256,
+                    ),
+                )
+                .map(Some)
+            })
+            .await
+            .expect("deployed");
+        numbers.push(sequence);
+        last = Some(artifact);
+    }
+    assert_eq!(numbers, [1, 2]);
+
+    let artifact = last.expect("an artifact");
+    let (status, body) = send(
+        app,
+        empty_req(Method::GET, &format!("/projects/{project}/deployment")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let deployment = json_body(&body);
+    assert_eq!(deployment["sequence"], 2);
+    let signature = deployment["signature"].as_str().expect("a signature");
+    verify_deployment(
+        &key.public_key(),
+        &deployment_statement(
+            &project.to_string(),
+            2,
+            &artifact.id.to_string(),
+            &artifact.sha256,
+        ),
+        signature,
+    )
+    .expect("the signature of deployment 2");
 }
 
 /// The artifact a project deploys cannot be deleted (409): its data planes
@@ -1338,7 +1413,7 @@ async fn the_deployed_artifact_cannot_be_deleted() {
     let older = create().await.expect("artifact");
     let projects = crate::db::ProjectsRepository::new(pool.clone());
     projects
-        .set_deployment(project, deployed.id)
+        .set_deployment(project, deployed.id, |_| Ok(None))
         .await
         .expect("deployed");
 

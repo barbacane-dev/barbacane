@@ -1987,7 +1987,7 @@ components:
     Deployment:
       description: "A project's deployment: the artifact its data planes run"
       type: object
-      required: [artifact_id, sha256, deployed_at, download_url]
+      required: [artifact_id, sha256, deployed_at, download_url, sequence]
       properties:
         artifact_id:
           type: string
@@ -2001,6 +2001,17 @@ components:
         download_url:
           type: string
           description: Where to download it, relative to the control plane
+        sequence:
+          type: integer
+          format: int64
+          minimum: 0
+          description: The deployment's number, which rises with each deploy of the project
+        signature:
+          type: string
+          description: >-
+            Signature, in hex, over the project, `sequence`, `artifact_id` and `sha256`, made
+            with `BARBACANE_SIGNING_KEY`; absent when the control plane has no signing key. A
+            data plane that pins a key refuses a deployment without a valid one
 
     CreateProjectRequest:
       description: A project to create

@@ -153,6 +153,41 @@ impl TrustedKey {
     }
 }
 
+/// What a deployment's signature covers: the project, the deployment's
+/// number, which rises with each deploy of the project, and the artifact by
+/// id and file checksum. A data plane builds it with its own project, so a
+/// signature made for another project, or for another artifact, does not
+/// verify, and it refuses a number not above the one it runs.
+pub fn deployment_statement(
+    project_id: &str,
+    sequence: u64,
+    artifact_id: &str,
+    sha256: &str,
+) -> Vec<u8> {
+    format!(
+        "barbacane-deployment-v1\nproject={project_id:?}\nsequence={sequence}\n\
+         artifact={artifact_id:?}\nsha256={sha256:?}\n"
+    )
+    .into_bytes()
+}
+
+/// Sign a deployment statement; the signature is hex.
+pub fn sign_deployment(key: &SigningKey, statement: &[u8]) -> Result<String, String> {
+    key.sign(statement).map(hex::encode)
+}
+
+/// Check `signature` (hex) over a deployment statement against the key
+/// `BARBACANE_TRUSTED_PUBKEY` pins.
+pub fn verify_deployment(trusted: &str, statement: &[u8], signature: &str) -> Result<(), String> {
+    let key = TrustedKey::parse(trusted)?;
+    let signature = hex::decode(signature.trim()).map_err(|_| "the signature is not hex")?;
+    if key.verifies(statement, &signature) {
+        Ok(())
+    } else {
+        Err("its signature is not made with the key BARBACANE_TRUSTED_PUBKEY pins".to_string())
+    }
+}
+
 /// The DER bytes of a PKCS#8 file: the file itself, or the body of a PEM
 /// `PRIVATE KEY` block.
 fn pkcs8_der(key_file: &[u8]) -> Result<Vec<u8>, String> {
@@ -192,6 +227,56 @@ mod tests {
     const RING_PUBLIC: &str = "73b89a0409b6669ccbd25904bd085846cb2c2dfc15dbfd276ebb4b184b283acb";
     const RING_SIGNATURE: &str = "f647ab555859eedeaaffc97012110681f098c6e2e7080e72bccdeceeebe5bd86e6493023ad4fca450d26a2a578ed8ad56fce954d143458e530ff803460032d09";
     const RING_MESSAGE: &[u8] = b"barbacane signing fixture";
+
+    /// A deployment signature holds only for the project, number, artifact
+    /// and checksum it was made for.
+    #[test]
+    fn a_deployment_signature_binds_project_number_and_artifact() {
+        let project = "6f1c2a7e-0000-4000-8000-000000000001";
+        let artifact = "6f1c2a7e-0000-4000-8000-0000000000a1";
+        for algorithm in [SigningAlgorithm::Ed25519, SigningAlgorithm::MlDsa87] {
+            let key = load_signing_key(&generate_signing_key(algorithm).unwrap()).unwrap();
+            let trusted = key.public_key();
+            let signature =
+                sign_deployment(&key, &deployment_statement(project, 7, artifact, "ab12")).unwrap();
+            assert!(verify_deployment(
+                &trusted,
+                &deployment_statement(project, 7, artifact, "ab12"),
+                &signature
+            )
+            .is_ok());
+            for (label, statement) in [
+                (
+                    "project",
+                    deployment_statement(
+                        "6f1c2a7e-0000-4000-8000-000000000002",
+                        7,
+                        artifact,
+                        "ab12",
+                    ),
+                ),
+                ("number", deployment_statement(project, 6, artifact, "ab12")),
+                (
+                    "artifact",
+                    deployment_statement(
+                        project,
+                        7,
+                        "6f1c2a7e-0000-4000-8000-0000000000a2",
+                        "ab12",
+                    ),
+                ),
+                (
+                    "checksum",
+                    deployment_statement(project, 7, artifact, "ab13"),
+                ),
+            ] {
+                assert!(
+                    verify_deployment(&trusted, &statement, &signature).is_err(),
+                    "{algorithm:?}: another {label} verified"
+                );
+            }
+        }
+    }
 
     #[test]
     fn a_key_ring_generated_loads_and_signs_as_ring_did() {

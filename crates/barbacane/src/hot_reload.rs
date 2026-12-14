@@ -29,6 +29,10 @@ pub const CURRENT_ARTIFACT: &str = "current.bca";
 /// plane reports when it registers.
 pub const CURRENT_ARTIFACT_ID: &str = "current.id";
 
+/// The number of the deployment [`CURRENT_ARTIFACT`] came from. A data plane
+/// that pins a key loads no deployment numbered at or below it.
+pub const CURRENT_DEPLOYMENT: &str = "current.deployment";
+
 /// A downloaded artifact, verified but not yet loaded. Promoted to
 /// [`CURRENT_ARTIFACT`] once the gateway runs it.
 pub const NEXT_ARTIFACT: &str = "current.bca.next";
@@ -66,10 +70,22 @@ async fn sync_dir(dir: &Path) {
     }
 }
 
+/// The number [`CURRENT_DEPLOYMENT`] records; 0 without one.
+pub fn current_deployment(artifact_dir: &Path) -> u64 {
+    std::fs::read_to_string(artifact_dir.join(CURRENT_DEPLOYMENT))
+        .ok()
+        .and_then(|n| n.trim().parse().ok())
+        .unwrap_or(0)
+}
+
 /// Make the downloaded artifact the current one, record `artifact_id` as its
-/// id, and remove what earlier downloads left (`artifact-<uuid>.bca`, stale
-/// `.next` files).
-pub async fn promote(artifact_dir: &Path, artifact_id: Uuid) -> Result<PathBuf, String> {
+/// id and `sequence` as its deployment's number, and remove what earlier
+/// downloads left (`artifact-<uuid>.bca`, stale `.next` files).
+pub async fn promote(
+    artifact_dir: &Path,
+    artifact_id: Uuid,
+    sequence: u64,
+) -> Result<PathBuf, String> {
     let next = artifact_dir.join(NEXT_ARTIFACT);
     let current = artifact_dir.join(CURRENT_ARTIFACT);
     tokio::fs::rename(&next, &current)
@@ -83,6 +99,14 @@ pub async fn promote(artifact_dir: &Path, artifact_id: Uuid) -> Result<PathBuf, 
     tokio::fs::rename(&id_next, &id_path)
         .await
         .map_err(|e| format!("cannot replace {}: {e}", id_path.display()))?;
+    let sequence_next = artifact_dir.join(format!("{CURRENT_DEPLOYMENT}.next"));
+    let sequence_path = artifact_dir.join(CURRENT_DEPLOYMENT);
+    write_synced(&sequence_next, sequence.to_string().as_bytes())
+        .await
+        .map_err(|e| format!("cannot write {}: {e}", sequence_next.display()))?;
+    tokio::fs::rename(&sequence_next, &sequence_path)
+        .await
+        .map_err(|e| format!("cannot replace {}: {e}", sequence_path.display()))?;
     sync_dir(artifact_dir).await;
     if let Ok(mut entries) = tokio::fs::read_dir(artifact_dir).await {
         while let Ok(Some(entry)) = entries.next_entry().await {
@@ -297,7 +321,7 @@ mod file_tests {
         std::fs::write(dir.path().join(NEXT_ARTIFACT), b"new").unwrap();
 
         let id = Uuid::new_v4();
-        let current = promote(dir.path(), id).await.unwrap();
+        let current = promote(dir.path(), id, 3).await.unwrap();
         assert_eq!(current, dir.path().join(CURRENT_ARTIFACT));
         assert_eq!(std::fs::read(&current).unwrap(), b"new");
         let mut names: Vec<String> = std::fs::read_dir(dir.path())
@@ -309,10 +333,12 @@ mod file_tests {
             names,
             vec![
                 CURRENT_ARTIFACT.to_string(),
+                CURRENT_DEPLOYMENT.to_string(),
                 CURRENT_ARTIFACT_ID.to_string()
             ],
             "{names:?}"
         );
+        assert_eq!(current_deployment(dir.path()), 3);
         assert_eq!(current_artifact(dir.path()), Some(current));
         assert_eq!(current_artifact_id(dir.path()), Some(id));
     }
