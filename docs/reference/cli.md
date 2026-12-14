@@ -62,6 +62,10 @@ barbacane init my-api --fetch-plugins
 
 If download fails (e.g., network issues), the project is still created with an empty plugins directory.
 
+### Existing files
+
+`init` creates only the files that do not exist yet, and keeps the rest: run in an existing project, it leaves its `barbacane.yaml`, `specs/api.yaml`, `.gitignore` and plugins as they are and lists what it kept. When it keeps a `barbacane.yaml` and downloads plugins, it prints the `plugins:` entries to add. It refuses a `plugins` or `specs` entry that is a symlink or not a directory, and never writes through a symlink.
+
 ### Templates
 
 **basic** (default):
