@@ -5,7 +5,9 @@ pub mod manager;
 pub mod protocol;
 
 pub use handler::ws_handler;
-pub use manager::ConnectionManager;
+pub use manager::{
+    ConnectionManager, SessionLimits, DEFAULT_MAX_SESSIONS, DEFAULT_MAX_SESSIONS_PER_PROJECT,
+};
 
 /// The data-plane socket at `url`, its upgrade presenting `key` when given.
 #[cfg(test)]

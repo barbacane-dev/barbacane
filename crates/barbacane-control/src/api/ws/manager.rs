@@ -8,15 +8,46 @@ use uuid::Uuid;
 
 use super::protocol::ControlPlaneMessage;
 
-/// Ceiling on concurrently handled WebSocket sessions (registered *and* those
-/// still pending registration). Bounds how many unauthenticated sockets an
-/// attacker can pin during the pre-registration window.
-const MAX_CONCURRENT_WS_SESSIONS: usize = 1024;
+/// Default ceiling on concurrently handled WebSocket sessions, registered
+/// and still registering.
+pub const DEFAULT_MAX_SESSIONS: u32 = 1024;
 
-/// Ceiling on one project's concurrent sessions, within
-/// [`MAX_CONCURRENT_WS_SESSIONS`], so one project's data-plane key cannot
-/// hold every slot.
-const MAX_SESSIONS_PER_PROJECT: usize = 256;
+/// Default ceiling on one project's concurrent sessions: the keys of 16
+/// projects are needed to hold every session at the default total.
+pub const DEFAULT_MAX_SESSIONS_PER_PROJECT: u32 = 64;
+
+/// How many data-plane sessions the control plane serves at once, and how
+/// many of them one project's data planes may hold, so one project's keys
+/// cannot take every slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionLimits {
+    pub total: u32,
+    pub per_project: u32,
+}
+
+impl Default for SessionLimits {
+    fn default() -> Self {
+        Self {
+            total: DEFAULT_MAX_SESSIONS,
+            per_project: DEFAULT_MAX_SESSIONS_PER_PROJECT,
+        }
+    }
+}
+
+impl SessionLimits {
+    /// Limits where each is at least 1 and a project's share fits the total.
+    pub fn new(total: u32, per_project: u32) -> Result<Self, String> {
+        if total == 0 || per_project == 0 {
+            return Err("session limits must be at least 1".to_string());
+        }
+        if per_project > total {
+            return Err(format!(
+                "a project's share of sessions ({per_project}) is above the total ({total})"
+            ));
+        }
+        Ok(Self { total, per_project })
+    }
+}
 
 /// The slots a session holds, released on drop: one of the control plane's,
 /// one of its project's.
@@ -84,6 +115,8 @@ pub struct ConnectionManager {
     session_slots: Arc<Semaphore>,
     /// Bounds each project's share of them.
     project_slots: DashMap<Uuid, Arc<Semaphore>>,
+    /// The sessions one project may hold.
+    per_project: usize,
     /// How long a registered session may receive nothing before it is ended.
     silence_limit: std::time::Duration,
     /// How often a session rechecks its API key and its record.
@@ -100,13 +133,19 @@ impl Default for ConnectionManager {
 }
 
 impl ConnectionManager {
-    /// Create a new connection manager.
+    /// Create a new connection manager with the default session limits.
     pub fn new() -> Self {
+        Self::with_session_limits(SessionLimits::default())
+    }
+
+    /// Create a new connection manager serving at most `limits` sessions.
+    pub fn with_session_limits(limits: SessionLimits) -> Self {
         Self {
             connections: DashMap::new(),
             project_connections: DashMap::new(),
-            session_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_WS_SESSIONS)),
+            session_slots: Arc::new(Semaphore::new(limits.total as usize)),
             project_slots: DashMap::new(),
+            per_project: limits.per_project as usize,
             silence_limit: std::time::Duration::from_secs(
                 3 * u64::from(super::protocol::DEFAULT_HEARTBEAT_INTERVAL_SECS),
             ),
@@ -164,7 +203,7 @@ impl ConnectionManager {
             &self
                 .project_slots
                 .entry(project_id)
-                .or_insert_with(|| Arc::new(Semaphore::new(MAX_SESSIONS_PER_PROJECT))),
+                .or_insert_with(|| Arc::new(Semaphore::new(self.per_project))),
         );
         let project = project.try_acquire_owned().ok()?;
         let global = Arc::clone(&self.session_slots).try_acquire_owned().ok()?;
@@ -349,30 +388,64 @@ impl ConnectionManager {
 mod tests {
     use super::*;
 
+    const TOTAL: usize = DEFAULT_MAX_SESSIONS as usize;
+    const PER_PROJECT: usize = DEFAULT_MAX_SESSIONS_PER_PROJECT as usize;
+
     #[test]
     fn one_project_cannot_hold_every_session_slot() {
         let manager = ConnectionManager::new();
         let flooding = Uuid::new_v4();
         let held: Vec<SessionSlot> = std::iter::from_fn(|| manager.try_acquire_session(flooding))
-            .take(MAX_CONCURRENT_WS_SESSIONS)
+            .take(TOTAL)
             .collect();
-        assert_eq!(held.len(), MAX_SESSIONS_PER_PROJECT);
+        assert_eq!(held.len(), PER_PROJECT);
         assert!(manager.try_acquire_session(Uuid::new_v4()).is_some());
+    }
+
+    /// At the defaults, the keys of 4 projects leave most of the sessions to
+    /// the others.
+    #[test]
+    fn a_few_projects_cannot_hold_every_session_slot() {
+        let manager = ConnectionManager::new();
+        let held: Vec<SessionSlot> = (0..4)
+            .flat_map(|_| {
+                let project = Uuid::new_v4();
+                let manager = &manager;
+                std::iter::from_fn(move || manager.try_acquire_session(project)).take(TOTAL)
+            })
+            .collect();
+        assert_eq!(held.len(), 4 * PER_PROJECT);
+        assert!(held.len() <= TOTAL / 4);
+        assert!(manager.try_acquire_session(Uuid::new_v4()).is_some());
+    }
+
+    #[test]
+    fn the_limits_are_settings() {
+        let manager = ConnectionManager::with_session_limits(SessionLimits::new(3, 2).unwrap());
+        let project = Uuid::new_v4();
+        let first: Vec<SessionSlot> = std::iter::from_fn(|| manager.try_acquire_session(project))
+            .take(10)
+            .collect();
+        assert_eq!(first.len(), 2);
+        let other = manager.try_acquire_session(Uuid::new_v4());
+        assert!(other.is_some());
+        assert!(manager.try_acquire_session(Uuid::new_v4()).is_none());
+        assert!(SessionLimits::new(2, 3).is_err());
+        assert!(SessionLimits::new(0, 0).is_err());
     }
 
     #[test]
     fn the_control_planes_cap_still_binds_across_projects() {
         let manager = ConnectionManager::new();
-        let projects = MAX_CONCURRENT_WS_SESSIONS / MAX_SESSIONS_PER_PROJECT;
+        let projects = TOTAL / PER_PROJECT;
         let held: Vec<SessionSlot> = (0..projects)
             .flat_map(|_| {
                 let project = Uuid::new_v4();
                 let manager = &manager;
-                std::iter::from_fn(move || manager.try_acquire_session(project))
-                    .take(MAX_SESSIONS_PER_PROJECT)
+                std::iter::from_fn(move || manager.try_acquire_session(project)).take(PER_PROJECT)
             })
             .collect();
-        assert_eq!(held.len(), MAX_CONCURRENT_WS_SESSIONS);
+        assert_eq!(held.len(), TOTAL);
         assert!(manager.try_acquire_session(Uuid::new_v4()).is_none());
         drop(held);
         assert!(manager.try_acquire_session(Uuid::new_v4()).is_some());

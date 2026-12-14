@@ -1309,6 +1309,8 @@ barbacane-control serve [OPTIONS]
 | `--listen` | No | `127.0.0.1:9090` | Listen address (ip:port) |
 | `--database-url` | Yes | - | PostgreSQL connection URL |
 | `--migrate[=<BOOL>]` | No | `true` | Run database migrations on startup; `--migrate=false` skips them |
+| `--max-sessions` | No | `1024` | Most data-plane sessions served at once, registered or still registering. Also `BARBACANE_CONTROL_MAX_SESSIONS` |
+| `--max-sessions-per-project` | No | `64` | Most of those sessions one project's data planes hold, at most `--max-sessions`; a larger value exits with code 2. Also `BARBACANE_CONTROL_MAX_SESSIONS_PER_PROJECT` |
 
 The `--database-url` can also be set via the `DATABASE_URL` environment variable. It takes libpq's TLS parameters (`sslmode`, `sslrootcert`, `sslcert`, `sslkey`): see [PostgreSQL over TLS](../guide/control-plane.md#postgresql-over-tls).
 

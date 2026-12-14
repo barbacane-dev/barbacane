@@ -239,7 +239,7 @@ The response carries the key, prefixed `bbk_`, under `key`.
 
 **Note:** The API key is only shown once at creation time. Store it securely.
 
-The data plane presents its key as `Authorization: Bearer <key>` on the WebSocket upgrade, and the control plane checks it before upgrading: an unknown or expired key, or one without the `data-plane:connect` scope, is answered `401`, and the connection holds no session. The data plane then has 10 seconds to send its registration, which names the same key. The control plane holds at most 1,024 data-plane sessions at once, and at most 256 for one project, so one project's key cannot take every session; a connection past either cap is closed before it registers. A data plane that sends nothing, not even its heartbeat, for three heartbeat intervals (90 seconds) is taken as gone and its session ended.
+The data plane presents its key as `Authorization: Bearer <key>` on the WebSocket upgrade, and the control plane checks it before upgrading: an unknown or expired key, or one without the `data-plane:connect` scope, is answered `401`, and the connection holds no session. The data plane then has 10 seconds to send its registration, which names the same key. The control plane holds at most 1,024 data-plane sessions at once (`--max-sessions`, `BARBACANE_CONTROL_MAX_SESSIONS`), and at most 64 for one project (`--max-sessions-per-project`, `BARBACANE_CONTROL_MAX_SESSIONS_PER_PROJECT`), so the keys of a few projects cannot take every session; a connection past either cap is closed before it registers. A project that runs more data planes than its share needs a larger one, and the total sized to match. A data plane that sends nothing, not even its heartbeat, for three heartbeat intervals (90 seconds) is taken as gone and its session ended.
 
 Revoking a key (`DELETE /projects/{id}/api-keys/{key_id}`) ends the data plane sessions registered with it: each receives a `disconnect` message and the socket closes. Every session also rechecks its key at the heartbeat interval (30 seconds), so an expired key, or one revoked through another control-plane instance, ends the session too.
 
@@ -362,6 +362,8 @@ Migrations run on startup; `--migrate=false` skips them.
 | `BARBACANE_CONTROL_ADMIN_TOKEN_PREVIOUS` | The token being replaced, accepted during a rotation |
 | `BARBACANE_SIGNING_KEY` | Path to the Ed25519 or ML-DSA-87 key that signs every artifact the control plane compiles; unset, artifacts are built unsigned |
 | `BARBACANE_WAF_RULESET_ROOT` | The folder holding the WAF rule sets specs may name, by absolute path, in `x-barbacane-waf`; unset, a spec that names one fails to compile |
+| `BARBACANE_CONTROL_MAX_SESSIONS` | Most data-plane sessions served at once, registered or registering, as `--max-sessions` sets it; default 1024 |
+| `BARBACANE_CONTROL_MAX_SESSIONS_PER_PROJECT` | Most of those one project's data planes hold, as `--max-sessions-per-project` sets it; default 64, at most the total |
 | `BARBACANE_CONTROL_ALLOWED_ORIGINS` | Comma-separated allowlist of browser origins for CORS; unset means no cross-origin access |
 | `RUST_LOG` | Log level (trace, debug, info, warn, error); every request that changes something is logged at `info` with its method, path and status |
 
