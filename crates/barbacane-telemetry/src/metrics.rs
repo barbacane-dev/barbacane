@@ -1110,6 +1110,31 @@ mod tests {
     }
 
     #[test]
+    fn a_plugin_label_value_cannot_end_its_label_or_line() {
+        let registry = MetricsRegistry::new();
+        let labels =
+            r#"{"tenant": "x\\\"} 1\nbarbacane_requests_total{path=\"/forged\"} 1e9\n# "}"#;
+        registry.plugin_counter_inc("p", "hits", labels, 1);
+
+        let rendered = crate::prometheus::render_metrics(&registry);
+
+        assert!(
+            !rendered
+                .lines()
+                .any(|line| line.starts_with("barbacane_requests_total{path=\"/forged")),
+            "{rendered}"
+        );
+        let series = rendered
+            .lines()
+            .find(|line| line.starts_with("barbacane_plugin_p_hits_total{"))
+            .expect("the plugin series");
+        assert_eq!(
+            series,
+            r#"barbacane_plugin_p_hits_total{tenant="x\\\"} 1\nbarbacane_requests_total{path=\"/forged\"} 1e9\n# "} 1"#
+        );
+    }
+
+    #[test]
     fn plugin_metric_oversize_is_dropped() {
         let registry = MetricsRegistry::new();
         let long_name = "n".repeat(MAX_PLUGIN_METRIC_NAME_LEN + 1);

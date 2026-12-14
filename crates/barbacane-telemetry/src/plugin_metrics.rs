@@ -11,13 +11,43 @@ use std::sync::Arc;
 
 use parking_lot::RwLock;
 use prometheus_client::collector::Collector;
-use prometheus_client::encoding::{DescriptorEncoder, EncodeMetric};
+use prometheus_client::encoding::{
+    DescriptorEncoder, EncodeLabelValue, EncodeMetric, LabelValueEncoder,
+};
 use prometheus_client::metrics::counter::Counter;
 use prometheus_client::metrics::family::Family;
 use prometheus_client::metrics::histogram::Histogram;
 
 /// A series' labels, sorted by name.
-pub(crate) type LabelSet = Vec<(String, String)>;
+pub(crate) type LabelSet = Vec<(String, LabelValue)>;
+
+/// A plugin's label value. The exposition writes it escaped, as the text
+/// format requires (`\\`, `\"`, `\n`), so a value cannot end its label or
+/// its line.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct LabelValue(pub(crate) String);
+
+#[cfg(test)]
+impl From<&str> for LabelValue {
+    fn from(value: &str) -> Self {
+        LabelValue(value.to_string())
+    }
+}
+
+impl EncodeLabelValue for LabelValue {
+    fn encode(&self, encoder: &mut LabelValueEncoder) -> Result<(), fmt::Error> {
+        use std::fmt::Write;
+        for c in self.0.chars() {
+            match c {
+                '\\' => encoder.write_str("\\\\")?,
+                '"' => encoder.write_str("\\\"")?,
+                '\n' => encoder.write_str("\\n")?,
+                c => encoder.write_char(c)?,
+            }
+        }
+        Ok(())
+    }
+}
 
 /// Why a plugin metric write was refused, as the `reason` label of
 /// `barbacane_plugin_metrics_dropped` names it.
@@ -180,7 +210,7 @@ pub(crate) fn parse_labels(json: &str) -> Option<LabelSet> {
             serde_json::Value::Bool(b) => b.to_string(),
             _ => return None,
         };
-        labels.push((name, value));
+        labels.push((name, LabelValue(value)));
     }
     labels.sort();
     Some(labels)
