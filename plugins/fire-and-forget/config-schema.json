@@ -18,6 +18,7 @@
       "maximum": 60000
     },
     "response": {
+      "x-barbacane-client-visible": true,
       "type": "object",
       "description": "Static response returned to the client",
       "properties": {

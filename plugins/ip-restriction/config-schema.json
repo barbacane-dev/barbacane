@@ -17,6 +17,7 @@
       "description": "Denylist of IPs or CIDR ranges (IPv4 and IPv6). These IPs are always blocked (takes precedence over allow). An entry that is not an IP address or a CIDR range fails the configuration."
     },
     "message": {
+      "x-barbacane-client-visible": true,
       "type": "string",
       "default": "Access denied",
       "description": "Custom error message returned to denied requests"

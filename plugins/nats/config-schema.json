@@ -15,6 +15,7 @@
       "description": "NATS subject to publish messages to: dot-separated tokens, without the * and > wildcards, which subscriptions use"
     },
     "ack_response": {
+      "x-barbacane-client-visible": true,
       "type": "object",
       "additionalProperties": false,
       "description": "Custom 202 Accepted response",

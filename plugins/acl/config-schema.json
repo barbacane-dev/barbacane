@@ -39,6 +39,7 @@
       "default": {}
     },
     "message": {
+      "x-barbacane-client-visible": true,
       "type": "string",
       "description": "Custom 403 error message.",
       "default": "Access denied by ACL policy"

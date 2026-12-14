@@ -22,6 +22,7 @@
       "description": "Block requests that carry no User-Agent header."
     },
     "message": {
+      "x-barbacane-client-visible": true,
       "type": "string",
       "default": "Access denied",
       "description": "Custom error message returned to blocked requests."

@@ -4,6 +4,7 @@
   "type": "object",
   "properties": {
     "header_name": {
+      "x-barbacane-client-visible": true,
       "type": "string",
       "format": "header-name",
       "description": "Header name for the correlation ID",

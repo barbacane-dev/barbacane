@@ -13,11 +13,13 @@
       "maximum": 599
     },
     "body": {
+      "x-barbacane-client-visible": true,
       "type": "string",
       "description": "Response body to return",
       "default": ""
     },
     "headers": {
+      "x-barbacane-client-visible": true,
       "type": "object",
       "description": "Additional response headers",
       "additionalProperties": {
@@ -26,6 +28,7 @@
       "default": {}
     },
     "content_type": {
+      "x-barbacane-client-visible": true,
       "type": "string",
       "description": "Content-Type header value",
       "default": "application/json"

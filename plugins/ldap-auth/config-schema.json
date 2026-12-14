@@ -89,6 +89,7 @@
       "minimum": 0
     },
     "realm": {
+      "x-barbacane-client-visible": true,
       "type": "string",
       "description": "Authentication realm shown in the WWW-Authenticate challenge.",
       "default": "api"

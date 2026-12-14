@@ -105,6 +105,7 @@ Authentication plugins are those whose `plugin.toml` declares `category = "authe
 | `barbacane-no-plaintext-upstream` | warn | `http-upstream` URLs should use HTTPS |
 | `barbacane-secret-ref-format` | error | Secret references must match `env://VAR_NAME` or `file:///path` |
 | `barbacane-dispatch-config-valid` / `barbacane-middleware-config-valid` | warn | A secret field (marked `writeOnly` in the plugin schema) set to a plaintext literal should use an `env://` / `file://` reference instead (mirrors compiler warning E1070) |
+| `barbacane-dispatch-config-valid` / `barbacane-middleware-config-valid` | warn | A field whose value reaches the client (marked `x-barbacane-client-visible` in the plugin schema) holds an `env://` / `file://` reference (mirrors compiler error E1076) |
 
 ### Auth Safety
 

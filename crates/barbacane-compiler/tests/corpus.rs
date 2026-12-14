@@ -808,6 +808,59 @@ paths:
     assert!(err.to_string().contains("E1023"), "{err}");
 }
 
+/// `mock`'s published schema marks its body as reaching the client, so a
+/// reference there fails compilation (E1076) where the operator's environment
+/// would be the response.
+#[test]
+fn the_mock_body_takes_no_secret_reference() {
+    use barbacane_compiler::{compile_with_manifest, CompileOptions, ProjectManifest};
+
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("repository root");
+    let wasm = repo.join("plugins/mock/mock.wasm");
+    if !plugin_built(&wasm) {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("temp dir");
+    let manifest_path = dir.path().join("barbacane.yaml");
+    std::fs::write(
+        &manifest_path,
+        format!("plugins:\n  mock:\n    path: {}\n", wasm.display()),
+    )
+    .expect("write manifest");
+    let spec = dir.path().join("leak.yaml");
+    std::fs::write(
+        &spec,
+        r#"openapi: "3.1.0"
+info: { title: Leak, version: "1.0.0" }
+paths:
+  /leak:
+    get:
+      operationId: leak
+      x-barbacane-dispatch:
+        name: mock
+        config:
+          body: "env://AWS_SECRET_ACCESS_KEY"
+      responses:
+        "200": { description: ok }
+"#,
+    )
+    .expect("write spec");
+    let manifest_text = std::fs::read_to_string(&manifest_path).expect("manifest");
+    let manifest = ProjectManifest::parse(&manifest_text, &manifest_path).expect("manifest");
+    let err = compile_with_manifest(
+        &[spec.as_path()],
+        &manifest,
+        dir.path(),
+        &dir.path().join("leak.bca"),
+        &CompileOptions::default(),
+    )
+    .expect_err("a reference in the mock body must be refused");
+    assert!(err.to_string().starts_with("E1076"), "{err}");
+}
+
 /// An omitted `config` stays `null` in the parsed spec, so the `enabled: false`
 /// checks (E1012) tell it from an empty one. The compiler checks it, and the
 /// plugin receives it, as `{}`.

@@ -97,6 +97,12 @@ pub enum CompileError {
     #[error("E1023: invalid config for plugin '{0}': {1}")]
     InvalidPluginConfig(String, String),
 
+    /// E1076: A plugin config field whose value reaches the client holds an
+    /// `env://` or `file://` reference, which would send the operator's
+    /// environment or secret files to whoever calls the route.
+    #[error("E1076: secret reference in a field the client receives: {0}")]
+    SecretReachesClient(String),
+
     /// E1032: An operation pairs an authentication plugin with a security
     /// requirement naming no scheme that plugin reads. Both halves are valid on
     /// their own; the pairing rejects every request, since the plugin looks for

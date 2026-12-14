@@ -89,6 +89,7 @@ assert_zero_violations "$SCRIPT_DIR/valid-wildcard-paths.yaml" "valid-wildcard-p
 # acl keeps the global auth and must not be reported as dropping it.
 assert_zero_violations "$SCRIPT_DIR/valid-merged-middlewares.yaml" "valid-merged-middlewares"
 assert_zero_violations "$ROOT_DIR/tests/fixtures/disabled-global-middleware.yaml" "fixtures/disabled-global-middleware"
+assert_zero_violations "$SCRIPT_DIR/valid-gateway-side-references.yaml" "valid-gateway-side-references"
 echo ""
 
 # Invalid specs should produce violations
@@ -106,6 +107,12 @@ assert_has_violations "$SCRIPT_DIR/invalid-plaintext-secret.yaml" "invalid-plain
 # declare one. Three parameters (operation, path item, components) and one
 # apiKey scheme, each mirroring compiler error E1056.
 assert_has_violations "$SCRIPT_DIR/invalid-reserved-headers.yaml" "invalid-reserved-headers" 4
+echo ""
+
+# A reference in a field the client receives (compiler E1076), one per operation.
+assert_has_violations "$SCRIPT_DIR/invalid-secret-reaches-client.yaml" "invalid-secret-reaches-client" 4
+assert_codes "$SCRIPT_DIR/invalid-secret-reaches-client.yaml" "invalid-secret-reaches-client" \
+  "barbacane-dispatch-config-valid,barbacane-op-middleware-config-valid"
 echo ""
 
 echo "--- middleware entries (exact rule codes) ---"

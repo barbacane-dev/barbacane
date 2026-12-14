@@ -289,6 +289,36 @@ runtime instead of baked into the artifact
 The [vacuum linter](vacuum.md) flags the same thing at lint time. This keeps
 plaintext credentials out of the compiled `.bca`.
 
+### Fields the client receives
+
+A reference resolves to its value wherever it stands, so a field whose value
+the gateway sends to clients cannot hold one: compilation fails with **E1076**,
+and the vacuum linter flags it. These are the fields a plugin schema marks
+`x-barbacane-client-visible`:
+
+| Plugin | Fields |
+|--------|--------|
+| `mock` | `body`, `headers`, `content_type` |
+| `fire-and-forget` | `response` |
+| `kafka`, `nats` | `ack_response` |
+| `redirect` | `rules[].target` |
+| `response-transformer` | `headers`, `body` |
+| `cors` | `allowed_methods`, `allowed_headers`, `expose_headers` |
+| `acl`, `bot-detection`, `ip-restriction` | `message` |
+| `cel` | `deny_message`, `on_match.deny` |
+| `opa-authz` | `deny_message` |
+| `basic-auth`, `ldap-auth` | `realm` |
+| `correlation-id` | `header_name` |
+| `rate-limit` | `policy_name` |
+| `s3` | `bucket_param`, `key_param` |
+
+Write such a value in the spec itself.
+
+A spec also decides where the values it references are sent: an upstream's
+URL, and the headers a middleware adds for it. A data plane that runs specs
+written by people other than its operators should hold, in its environment and
+its `BARBACANE_SECRETS_DIR`, only the secrets those specs may use.
+
 ## Security Considerations
 
 1. **Never commit secrets to Git** - Use `.gitignore` for `.env` files

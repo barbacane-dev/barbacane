@@ -6,6 +6,7 @@
   "type": "object",
   "properties": {
     "realm": {
+      "x-barbacane-client-visible": true,
       "type": "string",
       "description": "The authentication realm shown in the WWW-Authenticate challenge",
       "default": "api"

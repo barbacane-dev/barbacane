@@ -10,7 +10,7 @@ const schemas = {
       allow_consumers: { type: "array" },
       deny_consumers: { type: "array" },
       consumer_groups: { type: "object" },
-      message: { type: "string" },
+      message: { type: "string", clientVisible: true },
       hide_consumer_in_errors: { type: "boolean" },
     },
     additionalProperties: false,
@@ -31,7 +31,7 @@ const schemas = {
   "basic-auth": {
     required: [],
     properties: {
-      realm: { type: "string" },
+      realm: { type: "string", clientVisible: true },
       strip_credentials: { type: "boolean" },
       credentials: { type: "array" },
     },
@@ -44,7 +44,7 @@ const schemas = {
       deny: { type: "array" },
       allow: { type: "array" },
       block_empty_ua: { type: "boolean" },
-      message: { type: "string" },
+      message: { type: "string", clientVisible: true },
       status: { type: "integer", minimum: 100, maximum: 599 },
     },
     additionalProperties: false,
@@ -65,8 +65,8 @@ const schemas = {
     required: ["expression"],
     properties: {
       expression: { type: "string" },
-      deny_message: { type: "string" },
-      on_match: { type: "object" },
+      deny_message: { type: "string", clientVisible: true },
+      on_match: { type: "object", clientVisible: {"deny":true} },
     },
     additionalProperties: false,
   },
@@ -74,7 +74,7 @@ const schemas = {
   "correlation-id": {
     required: [],
     properties: {
-      header_name: { type: "string" },
+      header_name: { type: "string", clientVisible: true },
       generate_if_missing: { type: "boolean" },
       trust_incoming: { type: "boolean" },
       include_in_response: { type: "boolean" },
@@ -86,9 +86,9 @@ const schemas = {
     required: ["allowed_origins"],
     properties: {
       allowed_origins: { type: "array" },
-      allowed_methods: { type: "array" },
-      allowed_headers: { type: "array" },
-      expose_headers: { type: "array" },
+      allowed_methods: { type: "array", clientVisible: true },
+      allowed_headers: { type: "array", clientVisible: true },
+      expose_headers: { type: "array", clientVisible: true },
       max_age: { type: "integer", minimum: 0 },
       allow_credentials: { type: "boolean" },
     },
@@ -116,7 +116,7 @@ const schemas = {
     properties: {
       allow: { type: "array" },
       deny: { type: "array" },
-      message: { type: "string" },
+      message: { type: "string", clientVisible: true },
       status: { type: "integer", minimum: 100, maximum: 599 },
     },
     additionalProperties: false,
@@ -155,7 +155,7 @@ const schemas = {
       required_groups: { type: "array" },
       timeout: { type: "number" },
       cache_ttl_seconds: { type: "integer", minimum: 0 },
-      realm: { type: "string" },
+      realm: { type: "string", clientVisible: true },
       strip_credentials: { type: "boolean" },
     },
     additionalProperties: false,
@@ -209,7 +209,7 @@ const schemas = {
       timeout: { type: "number", maximum: 60 },
       include_body: { type: "boolean" },
       include_claims: { type: "boolean" },
-      deny_message: { type: "string" },
+      deny_message: { type: "string", clientVisible: true },
     },
     additionalProperties: false,
   },
@@ -219,7 +219,7 @@ const schemas = {
     properties: {
       quota: { type: "integer", minimum: 1 },
       window: { type: "integer", minimum: 1 },
-      policy_name: { type: "string" },
+      policy_name: { type: "string", clientVisible: true },
       partition_key: { type: "string" },
       fail_open: { type: "boolean" },
     },
@@ -231,7 +231,7 @@ const schemas = {
     properties: {
       status_code: { type: "integer" },
       preserve_query: { type: "boolean" },
-      rules: { type: "array" },
+      rules: { type: "array", clientVisible: {"[]":{"target":true}} },
     },
     additionalProperties: false,
   },
@@ -261,8 +261,8 @@ const schemas = {
     required: [],
     properties: {
       status: { type: "object" },
-      headers: { type: "object" },
-      body: { type: "object" },
+      headers: { type: "object", clientVisible: true },
+      body: { type: "object", clientVisible: true },
     },
     additionalProperties: false,
   },
@@ -274,6 +274,44 @@ function getSchema() {
     description:
       "Validates middleware config against the plugin's JSON Schema",
   };
+}
+
+// The first env:// or file:// reference within a value, at any depth.
+function referenceIn(value) {
+  if (typeof value === "string") {
+    return value.startsWith("env://") || value.startsWith("file://") ? value : null;
+  }
+  const items = Array.isArray(value)
+    ? value
+    : value && typeof value === "object"
+      ? Object.values(value)
+      : [];
+  for (const item of items) {
+    const found = referenceIn(item);
+    if (found) return found;
+  }
+  return null;
+}
+
+// The first reference at the places `visible` marks as reaching the client:
+// true for the whole value, or a map of property names ("[]" for array items).
+function referenceAt(value, visible) {
+  if (visible === true) return referenceIn(value);
+  if (Array.isArray(value)) {
+    if (!visible["[]"]) return null;
+    for (const item of value) {
+      const found = referenceAt(item, visible["[]"]);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (!value || typeof value !== "object") return null;
+  for (const [key, nested] of Object.entries(visible)) {
+    if (key === "[]" || value[key] === undefined) continue;
+    const found = referenceAt(value[key], nested);
+    if (found) return found;
+  }
+  return null;
 }
 
 function runRule(input) {
@@ -336,6 +374,18 @@ function runRule(input) {
         results.push({
           message: `Config field "${key}" for middleware "${pluginName}" is a secret; use an env:// or file:// reference instead of a plaintext literal so it is not baked into the artifact.`,
         });
+      }
+
+      // A field whose value reaches the client cannot take a reference: the
+      // operator's environment would be sent to clients. Mirrors compiler E1076.
+      if (prop.clientVisible) {
+        const reference = referenceAt(value, prop.clientVisible);
+        if (reference) {
+          results.push({
+            message: `Config field "${key}" for middleware "${pluginName}" reaches the client, so it cannot hold the reference "${reference}"; write the value itself.`,
+          });
+          continue;
+        }
       }
 
       if (typeof value === "string" && (value.startsWith("env://") || value.startsWith("file://"))) {

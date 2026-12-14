@@ -39,11 +39,13 @@
       "description": "Hard-coded bucket name. When set, bucket_param is ignored. Use for single-bucket routes such as /assets/{key+}."
     },
     "bucket_param": {
+      "x-barbacane-client-visible": true,
       "type": "string",
       "default": "bucket",
       "description": "Name of the path parameter that holds the bucket. Ignored when bucket is set."
     },
     "key_param": {
+      "x-barbacane-client-visible": true,
       "type": "string",
       "default": "key",
       "description": "Name of the path parameter that holds the object key. Use a wildcard parameter ({key+} in the route template) to capture multi-segment keys containing slashes."
