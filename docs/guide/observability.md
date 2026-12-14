@@ -131,6 +131,8 @@ scrape_configs:
     scrape_interval: 15s
 ```
 
+The admin listener answers for IP addresses and `localhost`; a scraper reaching it by a name, `barbacane` here, needs that name listed: start the data plane with `--admin-allowed-hosts barbacane` (`BARBACANE_ADMIN_ALLOWED_HOSTS`). Prometheus's Kubernetes discovery scrapes pod IPs, which need nothing.
+
 ### Example Queries
 
 ```promql

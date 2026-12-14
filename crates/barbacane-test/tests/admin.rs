@@ -142,3 +142,43 @@ async fn a_health_probe_with_head_is_answered_like_get() {
         assert_eq!(resp.status(), 200, "{url}");
     }
 }
+
+/// A raw HTTP/1.1 request to the admin listener with `host` as `Host`.
+async fn admin_status_for_host(gateway: &TestGateway, host: &str, path: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let address = gateway
+        .admin_base_url()
+        .trim_start_matches("http://")
+        .to_string();
+    let mut stream = tokio::net::TcpStream::connect(address)
+        .await
+        .expect("connect");
+    stream
+        .write_all(
+            format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").as_bytes(),
+        )
+        .await
+        .expect("write");
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.expect("read");
+    answer.lines().next().unwrap_or_default().to_string()
+}
+
+#[tokio::test]
+async fn the_admin_listener_does_not_answer_for_another_name() {
+    let gateway = TestGateway::from_spec_with_args(
+        &fixture("minimal.yaml"),
+        &["--admin-allowed-hosts", "metrics.internal"],
+    )
+    .await
+    .expect("failed to start gateway");
+
+    for path in ["/metrics", "/provenance", "/health"] {
+        let status = admin_status_for_host(&gateway, "attacker.example:8081", path).await;
+        assert!(status.contains(" 421 "), "{path}: {status}");
+    }
+    for host in ["127.0.0.1:8081", "localhost:8081", "metrics.internal:8081"] {
+        let status = admin_status_for_host(&gateway, host, "/health").await;
+        assert!(status.contains(" 200 "), "{host}: {status}");
+    }
+}
