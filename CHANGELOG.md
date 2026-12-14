@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.11] - 2026-12-14
+
+The penetration test's run against 1.0.0-rc.10 found that its new cap on requests in flight could be held by request bodies a client never finished ([GHSA-58w5-gx6v-fx8q](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-58w5-gx6v-fx8q), high, 1.0.0-rc.10 only), and that the fields an upstream's `Connection` header names still reached the client through `http-upstream` and `s3` ([GHSA-mhhc-8w4v-hx9j](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-mhhc-8w4v-hx9j)). This release fixes both, and an `oidc-auth` regression of rc.10 for providers reached at an internal URL. Artifacts compiled by rc.10 load as they are.
+
 ### Security
 
 - **data plane**: a request takes its place under `--max-requests-in-flight` once its body has been read, and keeps it until its response is sent, so request bodies a client never finishes hold no place; in 1.0.0-rc.10 a client opening 1,024 HTTP/2 streams with unfinished bodies held every place, and every other request was answered 503 ([GHSA-58w5-gx6v-fx8q](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-58w5-gx6v-fx8q)).
@@ -1467,7 +1471,8 @@ Headline: AI gateway extensions land — caller-owned model, glob-based dynamic 
 - Comprehensive documentation
 - GitHub Actions CI
 
-[Unreleased]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.10...HEAD
+[Unreleased]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.11...HEAD
+[1.0.0-rc.11]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.10...v1.0.0-rc.11
 [1.0.0-rc.10]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.9...v1.0.0-rc.10
 [1.0.0-rc.9]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.8...v1.0.0-rc.9
 [1.0.0-rc.8]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.7...v1.0.0-rc.8
