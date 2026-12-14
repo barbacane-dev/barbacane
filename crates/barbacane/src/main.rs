@@ -7227,7 +7227,7 @@ mod reload_tests {
     /// previous one and a pool of `pool` instances.
     fn load(carried: Option<Carried>, pool: u32) -> Gateway {
         let artifact = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/artifacts/v9/items.bca");
+            .join("../../tests/fixtures/artifacts/v10/items.bca");
         Gateway::load(
             &artifact,
             false,

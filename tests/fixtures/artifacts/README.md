@@ -8,7 +8,7 @@ rebuilt: `crates/barbacane-test/tests/artifact_corpus.rs` loads every one with
 
 | Format | Compiled by | Artifact | Spec |
 |--------|-------------|----------|------|
-| 9 | the 1.0.0 development build (plugin ABI 2); the 1.0.0 release recompiles them | `v9/items.bca`, unsigned; `v9/items-ed25519.bca` and `v9/items-ml-dsa-87.bca`, signed | `v9/api.yaml`, with the `mock` dispatcher |
+| 10 | the 1.0.0 development build (plugin ABI 2); the 1.0.0 release recompiles them | `v10/items.bca`, unsigned; `v10/items-ed25519.bca` and `v10/items-ml-dsa-87.bca`, signed | `v10/api.yaml`, with the `mock` dispatcher |
 
 A signed artifact `<name>.bca` has its public key beside it, `<name>.pubkey`, as
 `barbacane key public` prints it; the test checks the signature against it.

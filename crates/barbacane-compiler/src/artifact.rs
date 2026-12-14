@@ -21,16 +21,15 @@ use crate::error::{CompileError, CompileWarning};
 use crate::limits::DeclaredLimits;
 use crate::manifest::ProjectManifest;
 
-/// Current artifact format version. `artifact_hash` covers the manifest's
-/// labels: the format version, `compiler_version`, `routes_count` and
-/// `provenance`.
-pub const ARTIFACT_VERSION: u32 = 9;
+/// Current artifact format version. `artifact_hash` covers every field of the
+/// manifest but itself and `signature`.
+pub const ARTIFACT_VERSION: u32 = 10;
 
 /// The oldest artifact format a data plane of this major version loads: the
 /// one 1.0.0 ships with. A 1.x data plane loads every format from it up to
 /// [`ARTIFACT_VERSION`] (docs/reference/stability.md), so raising this
 /// constant is a change for the next major version.
-pub const OLDEST_ARTIFACT_VERSION: u32 = 9;
+pub const OLDEST_ARTIFACT_VERSION: u32 = 10;
 
 /// The most an artifact may expand to when decompressed, archive headers
 /// included. Reading stops with an error past it, before anything is verified.
@@ -161,7 +160,8 @@ pub struct Manifest {
     pub checksums: BTreeMap<String, String>,
     /// Bundled plugins (empty if no plugins bundled).
     pub plugins: Vec<BundledPlugin>,
-    /// Combined SHA-256 fingerprint of all artifact inputs (specs + routes + plugins).
+    /// SHA-256 of every other field of the manifest but `signature`, which
+    /// covers the specs, routes, plugins and rule set through `checksums`.
     pub artifact_hash: String,
     /// Build provenance metadata (git commit, CI source, etc.).
     pub provenance: Provenance,
@@ -1879,15 +1879,19 @@ fn compile_inner(
         signing_public_key: None,
         capabilities_enforced: capabilities_authoritative,
     };
-    // Every hashed field is final here.
-    manifest.artifact_hash = recompute_artifact_hash(&manifest);
-
     // AR-1: sign the artifact when a signing key is configured. The signature
-    // covers `artifact_hash`, which binds every spec, route, and plugin WASM
-    // hash as well as the capability-enforcement surface (capabilities_enforced,
-    // per-plugin host_functions/body_access), so a tampered artifact
-    // fails verification on load (H3).
-    sign_manifest(&mut manifest, options)?;
+    // covers `artifact_hash`, which covers every other field of the manifest,
+    // the signing key's public half included, so a tampered artifact fails
+    // verification on load.
+    let signing_key = configured_signing_key(options)?;
+    manifest.signing_public_key = signing_key.as_ref().map(|key| key.public_key());
+    manifest.artifact_hash = recompute_artifact_hash(&manifest);
+    if let Some(key) = signing_key {
+        let signature = key
+            .sign(manifest.artifact_hash.as_bytes())
+            .map_err(CompileError::Signing)?;
+        manifest.signature = Some(hex::encode(&signature));
+    }
 
     let manifest_json = serde_json::to_string_pretty(&manifest)?;
 
@@ -1939,79 +1943,6 @@ fn compile_inner(
 /// Compute SHA-256 hash of bytes.
 fn compute_sha256(content: &[u8]) -> String {
     hex::encode(digest(&SHA256, content))
-}
-
-/// Compute a combined artifact hash from all individual input checksums.
-///
-/// Produces a single SHA-256 that represents the entire artifact content by
-/// hashing all source spec hashes and all checksums (routes + plugins) in
-/// deterministic sorted order.
-///
-/// The hash also binds the security-critical capability surface the data plane
-/// trusts at load time: the `capabilities_enforced` flag, each plugin's
-/// `plugin_type`/`version`/`body_access`/declared `host_functions`. These are
-/// NOT covered by the spec/route/wasm checksums, so without them a
-/// tampered-but-still-signature-verifying `.bca` could flip
-/// `capabilities_enforced=false` (or widen a plugin's host functions) and
-/// disable the sandbox while passing verification (H3).
-fn compute_artifact_hash(
-    source_specs: &[SourceSpec],
-    checksums: &BTreeMap<String, String>,
-    plugins: &[BundledPlugin],
-    capabilities_enforced: bool,
-    waf: &WafConfig,
-) -> String {
-    let mut hasher = Context::new(&SHA256);
-    // Source spec hashes (already sorted by filename before this call)
-    for spec in source_specs {
-        hasher.update(format!("source_spec:{}={}\n", spec.file, spec.sha256).as_bytes());
-    }
-    // Routes + plugin checksums (BTreeMap is sorted by key)
-    for (key, value) in checksums {
-        hasher.update(format!("{}={}\n", key, value).as_bytes());
-    }
-    // Capability-enforcement surface (H3). `plugins` arrives sorted by name;
-    // sort host_functions so declaration order cannot change the hash.
-    hasher.update(format!("capabilities_enforced={}\n", capabilities_enforced).as_bytes());
-    for p in plugins {
-        let mut host_functions = p.capabilities.host_functions.clone();
-        host_functions.sort();
-        hasher.update(
-            format!(
-                "plugin:{}\ttype={}\tversion={}\tbody_access={}\thost_functions={}\tlimits={}\n",
-                p.name,
-                p.plugin_type,
-                p.version,
-                p.capabilities.body_access,
-                host_functions.join(","),
-                p.capabilities.limits.hash_input(),
-            )
-            .as_bytes(),
-        );
-    }
-    // WAF policy surface. The rule set itself is already bound through
-    // `checksums`, but these decide what the rules do, so a change to any of
-    // them must change the hash.
-    hasher.update(
-        format!(
-            "waf:enabled={}\tparanoia={}\tmode={:?}\tinbound={}\toutbound={}\tmax_response_body={}\taudit={:?}\tunsupported={:?}\tskipped={}\n",
-            waf.enabled,
-            waf.paranoia_level,
-            waf.mode,
-            waf.inbound_threshold,
-            waf.outbound_threshold,
-            waf.max_response_body,
-            waf.audit,
-            waf.unsupported_rules,
-            waf.skipped_rules
-                .iter()
-                .map(|id| id.to_string())
-                .collect::<Vec<_>>()
-                .join(","),
-        )
-        .as_bytes(),
-    );
-    format!("sha256:{}", hex::encode(hasher.finish()))
 }
 
 // ---------------------------------------------------------------------------
@@ -2077,32 +2008,18 @@ fn decode_hex(s: &str) -> Result<Vec<u8>, String> {
         .collect()
 }
 
-/// Recompute the combined artifact hash from the manifest's recorded inputs and
-/// labels. `compiled_at` stays out, so that compiling the same inputs gives the
-/// same hash.
+/// The manifest's hash: SHA-256 of its JSON with `artifact_hash` empty and
+/// no `signature`. Every other field is covered, those the admin API shows
+/// included, and JSON's quoting keeps one field's value from passing for
+/// another's.
 pub fn recompute_artifact_hash(manifest: &Manifest) -> String {
-    let content = compute_artifact_hash(
-        &manifest.source_specs,
-        &manifest.checksums,
-        &manifest.plugins,
-        manifest.capabilities_enforced,
-        &manifest.waf,
-    );
-    // Strings are written with `{:?}`, which quotes and escapes them, so no
-    // value can pass for another field.
+    let mut covered = manifest.clone();
+    covered.artifact_hash = String::new();
+    covered.signature = None;
+    let json = serde_json::to_vec(&covered).expect("a manifest serializes to JSON");
     let mut hasher = Context::new(&SHA256);
-    hasher.update(
-        format!(
-            "{content}\nartifact_version={}\ncompiler_version={:?}\nroutes_count={}\n\
-             provenance_commit={:?}\nprovenance_source={:?}\n",
-            manifest.barbacane_artifact_version,
-            manifest.compiler_version,
-            manifest.routes_count,
-            manifest.provenance.commit,
-            manifest.provenance.source,
-        )
-        .as_bytes(),
-    );
+    hasher.update(b"barbacane-artifact-v10\n");
+    hasher.update(&json);
     format!("sha256:{}", hex::encode(hasher.finish()))
 }
 
@@ -2141,15 +2058,16 @@ pub fn verify_artifact_signature(
     }
 }
 
-/// Sign the manifest's `artifact_hash` with `options.signing_key`, or with the
-/// key `BARBACANE_SIGNING_KEY` names when that is unset. Without a key (an
-/// empty variable is none) the artifact is unsigned.
-fn sign_manifest(manifest: &mut Manifest, options: &CompileOptions) -> Result<(), CompileError> {
+/// The key `options.signing_key` names, or else `BARBACANE_SIGNING_KEY`.
+/// Without one (an empty variable is none) the artifact is unsigned.
+fn configured_signing_key(
+    options: &CompileOptions,
+) -> Result<Option<crate::signing::SigningKey>, CompileError> {
     let from_env = std::env::var_os("BARBACANE_SIGNING_KEY").filter(|p| !p.is_empty());
     let key_path = match (&options.signing_key, from_env) {
         (Some(path), _) => path.clone(),
         (None, Some(path)) => PathBuf::from(path),
-        (None, None) => return Ok(()),
+        (None, None) => return Ok(None),
     };
     let key_file = std::fs::read(&key_path).map_err(|e| {
         CompileError::Signing(format!(
@@ -2157,15 +2075,9 @@ fn sign_manifest(manifest: &mut Manifest, options: &CompileOptions) -> Result<()
             key_path.display()
         ))
     })?;
-    let key_pair = crate::signing::load_signing_key(&key_file).map_err(|e| {
-        CompileError::Signing(format!("the signing key {}: {e}", key_path.display()))
-    })?;
-    let signature = key_pair
-        .sign(manifest.artifact_hash.as_bytes())
-        .map_err(CompileError::Signing)?;
-    manifest.signature = Some(hex::encode(&signature));
-    manifest.signing_public_key = Some(key_pair.public_key());
-    Ok(())
+    crate::signing::load_signing_key(&key_file)
+        .map(Some)
+        .map_err(|e| CompileError::Signing(format!("the signing key {}: {e}", key_path.display())))
 }
 
 /// Add a file to a tar archive from bytes.
@@ -7370,80 +7282,95 @@ paths:
 
     #[test]
     fn artifact_hash_is_deterministic() {
-        let source_specs = vec![
-            SourceSpec {
-                file: "api.yaml".to_string(),
-                sha256: "aaa".to_string(),
-                spec_type: "openapi".to_string(),
-                version: "3.1.0".to_string(),
-            },
-            SourceSpec {
-                file: "events.yaml".to_string(),
-                sha256: "bbb".to_string(),
-                spec_type: "asyncapi".to_string(),
-                version: "3.0.0".to_string(),
-            },
+        let manifest = integrity_test_manifest();
+        assert_eq!(
+            recompute_artifact_hash(&manifest),
+            recompute_artifact_hash(&manifest.clone())
+        );
+        assert!(manifest.artifact_hash.starts_with("sha256:"));
+    }
+
+    /// Every field of the manifest but the hash and the signature is covered,
+    /// those the admin API shows included: changing one changes the hash, so
+    /// a signed manifest cannot be edited.
+    #[test]
+    fn the_artifact_hash_covers_every_field_shown() {
+        let base = integrity_test_manifest();
+        type Edit = (&'static str, Box<dyn Fn(&mut Manifest)>);
+        let edits: Vec<Edit> = vec![
+            (
+                "compiled_at",
+                Box::new(|m| m.compiled_at = "1999-01-01T00:00:00Z".into()),
+            ),
+            (
+                "compiler_version",
+                Box::new(|m| m.compiler_version = "9.9.9".into()),
+            ),
+            ("routes_count", Box::new(|m| m.routes_count += 1)),
+            (
+                "a spec's checksum",
+                Box::new(|m| m.source_specs[0].sha256 = "0".repeat(64)),
+            ),
+            (
+                "a spec's type",
+                Box::new(|m| m.source_specs[0].spec_type = "asyncapi".into()),
+            ),
+            (
+                "a spec's version",
+                Box::new(|m| m.source_specs[0].version = "3.0.0".into()),
+            ),
+            (
+                "a checksum",
+                Box::new(|m| {
+                    m.checksums.insert("routes.json".into(), "sha256:00".into());
+                }),
+            ),
+            (
+                "a plugin's host functions",
+                Box::new(|m| {
+                    m.plugins[0]
+                        .capabilities
+                        .host_functions
+                        .push("host_http_call".into())
+                }),
+            ),
+            (
+                "provenance",
+                Box::new(|m| m.provenance.commit = Some("forged".into())),
+            ),
+            (
+                "the WAF rule set path",
+                Box::new(|m| m.waf.ruleset = Some("/elsewhere".into())),
+            ),
+            (
+                "the sealed rules path",
+                Box::new(|m| m.waf.rules_path = Some("waf/x.json".into())),
+            ),
+            (
+                "the signing public key",
+                Box::new(|m| m.signing_public_key = Some("ab".into())),
+            ),
+            (
+                "capabilities_enforced",
+                Box::new(|m| m.capabilities_enforced = false),
+            ),
         ];
-        let mut checksums = BTreeMap::new();
-        checksums.insert("routes.json".to_string(), "ccc".to_string());
-        checksums.insert("plugins/mock.wasm".to_string(), "ddd".to_string());
-
-        let hash1 =
-            compute_artifact_hash(&source_specs, &checksums, &[], false, &WafConfig::default());
-        let hash2 =
-            compute_artifact_hash(&source_specs, &checksums, &[], false, &WafConfig::default());
-
-        assert_eq!(hash1, hash2, "Same inputs must produce same hash");
-        assert!(
-            hash1.starts_with("sha256:"),
-            "Hash must have sha256: prefix"
-        );
-    }
-
-    #[test]
-    fn artifact_hash_differs_with_different_specs() {
-        let specs_a = vec![SourceSpec {
-            file: "api.yaml".to_string(),
-            sha256: "aaa".to_string(),
-            spec_type: "openapi".to_string(),
-            version: "3.1.0".to_string(),
-        }];
-        let specs_b = vec![SourceSpec {
-            file: "api.yaml".to_string(),
-            sha256: "bbb".to_string(),
-            spec_type: "openapi".to_string(),
-            version: "3.1.0".to_string(),
-        }];
-        let checksums = BTreeMap::new();
-
-        let hash_a = compute_artifact_hash(&specs_a, &checksums, &[], false, &WafConfig::default());
-        let hash_b = compute_artifact_hash(&specs_b, &checksums, &[], false, &WafConfig::default());
-
-        assert_ne!(
-            hash_a, hash_b,
-            "Different spec hashes must produce different artifact hashes"
-        );
-    }
-
-    #[test]
-    fn artifact_hash_differs_with_different_checksums() {
-        let specs = vec![SourceSpec {
-            file: "api.yaml".to_string(),
-            sha256: "aaa".to_string(),
-            spec_type: "openapi".to_string(),
-            version: "3.1.0".to_string(),
-        }];
-        let mut checksums_a = BTreeMap::new();
-        checksums_a.insert("routes.json".to_string(), "v1".to_string());
-        let mut checksums_b = BTreeMap::new();
-        checksums_b.insert("routes.json".to_string(), "v2".to_string());
-
-        let hash_a = compute_artifact_hash(&specs, &checksums_a, &[], false, &WafConfig::default());
-        let hash_b = compute_artifact_hash(&specs, &checksums_b, &[], false, &WafConfig::default());
-
-        assert_ne!(
-            hash_a, hash_b,
-            "Different route checksums must produce different artifact hashes"
+        let baseline = recompute_artifact_hash(&base);
+        for (field, edit) in edits {
+            let mut edited = base.clone();
+            edit(&mut edited);
+            assert_ne!(
+                recompute_artifact_hash(&edited),
+                baseline,
+                "{field} is not covered"
+            );
+        }
+        let mut signed = base.clone();
+        signed.signature = Some("00".into());
+        assert_eq!(
+            recompute_artifact_hash(&signed),
+            baseline,
+            "the signature is outside what it signs"
         );
     }
 
@@ -7748,10 +7675,11 @@ paths:
         let rng = aws_lc_rs::rand::SystemRandom::new();
         let pkcs8 = aws_lc_rs::signature::Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
         let kp = aws_lc_rs::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
-        let sig = kp.sign(manifest.artifact_hash.as_bytes());
-        manifest.signature = Some(super::hex::encode(sig.as_ref()));
         let pubkey_hex = super::hex::encode(kp.public_key().as_ref());
         manifest.signing_public_key = Some(pubkey_hex.clone());
+        manifest.artifact_hash = recompute_artifact_hash(manifest);
+        let sig = kp.sign(manifest.artifact_hash.as_bytes());
+        manifest.signature = Some(super::hex::encode(sig.as_ref()));
         pubkey_hex
     }
 
@@ -7917,6 +7845,7 @@ paths:
         let other_compiler = |m: &mut Manifest| m.compiler_version = "9.9.9".to_string();
         let other_route_count = |m: &mut Manifest| m.routes_count = 7;
         let older_format = |m: &mut Manifest| m.barbacane_artifact_version = 8;
+        let other_time = |m: &mut Manifest| m.compiled_at = "2030-01-01T00:00:00Z".to_string();
         type Relabel<'a> = (&'a str, &'a dyn Fn(&mut Manifest));
         let relabels: Vec<Relabel> = vec![
             ("provenance.commit", &other_commit),
@@ -7924,6 +7853,7 @@ paths:
             ("compiler_version", &other_compiler),
             ("routes_count", &other_route_count),
             ("barbacane_artifact_version", &older_format),
+            ("compiled_at", &other_time),
         ];
         for (field, relabel) in relabels {
             let mut relabelled = manifest.clone();
@@ -7936,12 +7866,6 @@ paths:
                 "changing {field} must break the recomputed hash"
             );
         }
-
-        // The build time is the one label left out, so a rebuild of the same
-        // inputs has the same hash.
-        let mut rebuilt = manifest.clone();
-        rebuilt.compiled_at = "2030-01-01T00:00:00Z".to_string();
-        assert!(verify_artifact_hash(&rebuilt).is_ok());
     }
 
     #[test]
@@ -8208,8 +8132,23 @@ mod waf_tests {
             outbound_threshold: 4,
             ..Default::default()
         };
-        let hash_of =
-            |waf: &WafConfig| compute_artifact_hash(&specs, &checksums, &plugins, true, waf);
+        let hash_of = |waf: &WafConfig| {
+            recompute_artifact_hash(&Manifest {
+                barbacane_artifact_version: ARTIFACT_VERSION,
+                compiled_at: String::new(),
+                compiler_version: String::new(),
+                source_specs: specs.clone(),
+                routes_count: 0,
+                checksums: checksums.clone(),
+                plugins: plugins.clone(),
+                artifact_hash: String::new(),
+                provenance: Provenance::default(),
+                waf: waf.clone(),
+                signature: None,
+                signing_public_key: None,
+                capabilities_enforced: true,
+            })
+        };
         let baseline = hash_of(&base);
 
         let mut detection = base.clone();
@@ -9038,12 +8977,14 @@ paths:
             .1
     }
 
-    /// Point the manifest's plugin entry at `wasm_path`, recorded as `sha256`.
+    /// Point the manifest's plugin entry at `wasm_path`, recorded as `sha256`,
+    /// with the hash recomputed, as anyone can for an unsigned artifact.
     fn set_plugin(members: &mut [(String, Vec<u8>)], wasm_path: &str, sha256: &str) {
         let manifest = member(members, "manifest.json");
-        let mut parsed: serde_json::Value = serde_json::from_slice(manifest).unwrap();
-        parsed["plugins"][0]["wasm_path"] = serde_json::Value::from(wasm_path);
-        parsed["plugins"][0]["sha256"] = serde_json::Value::from(sha256);
+        let mut parsed: Manifest = serde_json::from_slice(manifest).unwrap();
+        parsed.plugins[0].wasm_path = wasm_path.to_string();
+        parsed.plugins[0].sha256 = sha256.to_string();
+        parsed.artifact_hash = recompute_artifact_hash(&parsed);
         *manifest = serde_json::to_vec(&parsed).unwrap();
     }
 
@@ -9176,7 +9117,7 @@ mod format_range_tests {
     fn the_oldest_format_read_is_the_one_1_0_ships_with() {
         let oldest = std::hint::black_box(OLDEST_ARTIFACT_VERSION);
         let newest = std::hint::black_box(ARTIFACT_VERSION);
-        assert_eq!(oldest, 9);
+        assert_eq!(oldest, 10);
         assert!(newest >= oldest);
     }
 }
