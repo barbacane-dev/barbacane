@@ -131,6 +131,7 @@ pub async fn problem_json_errors(response: Response) -> Response {
     parts.headers.remove(header::CONTENT_LENGTH);
     let mut response = problem.into_response();
     response.headers_mut().extend(parts.headers);
+    response.extensions_mut().extend(parts.extensions);
     response
 }
 

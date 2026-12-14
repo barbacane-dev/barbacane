@@ -40,6 +40,24 @@ pub fn key_has_scope(scopes: &[String], required: &str) -> bool {
 /// to every administrative operation, so a short one is refused at start.
 pub const MIN_ADMIN_TOKEN_BYTES: usize = 32;
 
+/// Whom a request authenticated as, as the change log names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Actor {
+    /// The current admin token.
+    Admin,
+    /// The admin token being replaced, during a rotation.
+    AdminPreviousToken,
+}
+
+impl Actor {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Actor::Admin => "admin",
+            Actor::AdminPreviousToken => "admin-previous-token",
+        }
+    }
+}
+
 /// Authentication policy applied to protected control-plane routes.
 #[derive(Clone)]
 pub enum AdminAuth {
@@ -88,16 +106,34 @@ impl AdminAuth {
     }
 
     /// Whether `presented` is an acceptable credential under this policy.
-    /// Every accepted digest is compared, so the time taken does not say
-    /// which one matched.
     pub(crate) fn accepts(&self, presented: &str) -> bool {
+        self.identify(presented).is_some()
+    }
+
+    /// The admin `presented` authenticates as, if any. Every accepted digest
+    /// is compared, so the time taken does not say which one matched.
+    pub(crate) fn identify(&self, presented: &str) -> Option<Actor> {
         match self {
-            AdminAuth::Disabled => true,
+            AdminAuth::Disabled => Some(Actor::Admin),
             AdminAuth::Token(expected) => {
                 let digest = sha256(presented.as_bytes());
-                expected
-                    .iter()
-                    .fold(false, |found, candidate| ct_eq(&digest, candidate) | found)
+                let (current, previous) = expected.iter().enumerate().fold(
+                    (false, false),
+                    |(current, previous), (at, candidate)| {
+                        let matched = ct_eq(&digest, candidate);
+                        (
+                            current | (matched & (at == 0)),
+                            previous | (matched & (at > 0)),
+                        )
+                    },
+                );
+                if current {
+                    Some(Actor::Admin)
+                } else if previous {
+                    Some(Actor::AdminPreviousToken)
+                } else {
+                    None
+                }
             }
         }
     }
@@ -124,16 +160,17 @@ pub async fn require_admin(
     req: Request<Body>,
     next: Next,
 ) -> Response {
-    if let AdminAuth::Disabled = auth {
-        return next.run(req).await;
-    }
-
-    let authorized = bearer_token(req.headers()).is_some_and(|token| auth.accepts(token));
-
-    if authorized {
-        next.run(req).await
-    } else {
-        unauthorized("a valid admin bearer token is required")
+    let actor = match auth {
+        AdminAuth::Disabled => Some(Actor::Admin),
+        AdminAuth::Token(_) => bearer_token(req.headers()).and_then(|token| auth.identify(token)),
+    };
+    match actor {
+        Some(actor) => {
+            let mut response = next.run(req).await;
+            response.extensions_mut().insert(actor);
+            response
+        }
+        None => unauthorized("a valid admin bearer token is required"),
     }
 }
 

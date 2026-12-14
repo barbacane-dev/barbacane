@@ -58,8 +58,9 @@ async fn openapi_spec() -> impl IntoResponse {
     )
 }
 
-/// One line at INFO for each request that changes something: method, path
-/// and status. Reads and probes stay at the tracing layer's debug level.
+/// One line at INFO for each request that changes something: method, path,
+/// status and the credential it authenticated with (`none` when refused).
+/// Reads and probes stay at the tracing layer's debug level.
 async fn log_mutations(
     req: axum::extract::Request,
     next: axum::middleware::Next,
@@ -68,7 +69,17 @@ async fn log_mutations(
     let path = req.uri().path().to_string();
     let response = next.run(req).await;
     if !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS) {
-        tracing::info!(%method, %path, status = response.status().as_u16(), "control plane request");
+        let actor = response
+            .extensions()
+            .get::<super::auth::Actor>()
+            .map_or("none", |actor| actor.as_str());
+        tracing::info!(
+            %method,
+            %path,
+            status = response.status().as_u16(),
+            actor,
+            "control plane request"
+        );
     }
     response
 }
