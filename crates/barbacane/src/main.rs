@@ -2076,6 +2076,7 @@ impl Gateway {
                         Some(PendingUpgrade {
                             on_upgrade: hyper::upgrade::on(req),
                             permit,
+                            operation: operation_fingerprint(operation),
                         }),
                     )
                 } else {
@@ -3349,8 +3350,13 @@ impl Gateway {
                     // Spawn the WebSocket relay as a background task, which
                     // the drain waits for. The client-side upgrade completes
                     // when we return the 101 response.
-                    let shutdown = background().shutdown();
-                    let PendingUpgrade { on_upgrade, permit } = upgrade_handle;
+                    let PendingUpgrade {
+                        on_upgrade,
+                        permit,
+                        operation,
+                    } = upgrade_handle;
+                    let relay = barbacane_lib::lifecycle::relays()
+                        .register(operation, &background().shutdown());
                     background().spawn(async move {
                         // The relay counts against --max-connections.
                         let _permit = permit;
@@ -3378,10 +3384,11 @@ impl Gateway {
                         Self::relay_websocket(
                             client_ws,
                             ws_upstream.stream,
-                            shutdown,
+                            relay.token(),
                             WEBSOCKET_IDLE_TIMEOUT,
                         )
                         .await;
+                        drop(relay);
                     });
 
                     // Return 101 Switching Protocols to the client.
@@ -5118,6 +5125,7 @@ impl Reloader {
         drop(running);
 
         let old_gateway = self.gateway.swap(Arc::new(new_gateway));
+        end_changed_relays(&self.gateway.load());
         tracing::info!(
             artifact_id = %artifact_id,
             old_routes = old_gateway.manifest.routes_count,
@@ -5728,6 +5736,7 @@ async fn run_dev(
 
                         // Atomic swap.
                         let old = gateway.swap(Arc::new(new_gw));
+                        end_changed_relays(&gateway.load());
                         retire(old);
 
                         // Update admin manifest.
@@ -5949,6 +5958,38 @@ struct ConnectionPermit {
 struct PendingUpgrade {
     on_upgrade: hyper::upgrade::OnUpgrade,
     permit: Option<ConnectionPermit>,
+    /// The [`operation_fingerprint`] of the operation the relay serves.
+    operation: u64,
+}
+
+/// What identifies an operation across reloads: everything the artifact
+/// compiles for it but its index, which shifts as other routes come and go.
+/// A reload that changes it ends the operation's WebSocket relays.
+fn operation_fingerprint(operation: &CompiledOperation) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut value = serde_json::to_value(operation).unwrap_or_default();
+    if let Some(object) = value.as_object_mut() {
+        object.remove("index");
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    value.to_string().hash(&mut hasher);
+    hasher.finish()
+}
+
+/// End the WebSocket relays of the operations `gateway` removes or changes.
+fn end_changed_relays(gateway: &Gateway) {
+    let kept = gateway
+        .operations
+        .iter()
+        .map(operation_fingerprint)
+        .collect();
+    let ended = barbacane_lib::lifecycle::relays().end_unless(&kept);
+    if ended > 0 {
+        tracing::info!(
+            ended,
+            "ended the WebSocket relays of operations the reload changed"
+        );
+    }
 }
 
 /// The Close frame a relay sends both peers at shutdown.

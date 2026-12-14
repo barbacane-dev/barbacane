@@ -142,3 +142,130 @@ async fn dev_does_not_answer_for_another_name() {
     assert_eq!(status_for("api.test").await, 200);
     process.kill_and_reap();
 }
+
+/// A WebSocket echo server; its `ws://` URL.
+fn ws_echo_server() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("ws://{}", listener.local_addr().expect("addr"));
+    listener.set_nonblocking(true).expect("nonblocking");
+    tokio::spawn(async move {
+        use futures_util::{SinkExt, StreamExt};
+        let listener = tokio::net::TcpListener::from_std(listener).expect("listener");
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let Ok(ws) = tokio_tungstenite::accept_async(stream).await else {
+                    return;
+                };
+                let (mut tx, mut rx) = ws.split();
+                while let Some(Ok(msg)) = rx.next().await {
+                    if msg.is_close() || (msg.is_text() && tx.send(msg).await.is_err()) {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    url
+}
+
+/// Two WebSocket routes to `echo`, the first at `a_url`.
+fn ws_spec(a_url: &str, echo: &str) -> String {
+    let route = |path: &str, id: &str, url: &str| {
+        format!(
+            "  {path}:\n    get:\n      operationId: {id}\n      x-barbacane-dispatch:\n        name: ws-upstream\n        config:\n          url: \"{url}\"\n      responses:\n        \"101\": {{ description: upgrade }}\n"
+        )
+    };
+    format!(
+        "openapi: \"3.1.0\"\ninfo: {{ title: Ws, version: \"1.0.0\" }}\npaths:\n{}{}",
+        route("/ws/a", "a", a_url),
+        route("/ws/b", "b", echo)
+    )
+}
+
+/// Whether `ws` still echoes a frame.
+async fn echoes<S>(ws: &mut S) -> bool
+where
+    S: futures_util::Sink<tokio_tungstenite::tungstenite::Message>
+        + futures_util::Stream<
+            Item = Result<
+                tokio_tungstenite::tungstenite::Message,
+                tokio_tungstenite::tungstenite::Error,
+            >,
+        > + Unpin,
+{
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    if ws.send(Message::Text("ping".into())).await.is_err() {
+        return false;
+    }
+    matches!(
+        tokio::time::timeout(Duration::from_secs(5), ws.next()).await,
+        Ok(Some(Ok(Message::Text(text)))) if text.as_str() == "ping"
+    )
+}
+
+#[tokio::test]
+async fn a_reload_ends_the_relays_of_an_operation_it_changes() {
+    let echo = ws_echo_server();
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let ws_upstream =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/ws-upstream/ws-upstream.wasm");
+    std::fs::write(
+        dir.path().join("barbacane.yaml"),
+        format!(
+            "specs: ./specs/\nplugins:\n  ws-upstream:\n    path: {}\n",
+            ws_upstream.display()
+        ),
+    )
+    .expect("manifest");
+    std::fs::create_dir(dir.path().join("specs")).expect("specs dir");
+    let spec = dir.path().join("specs/api.yaml");
+    std::fs::write(&spec, ws_spec(&echo, &echo)).expect("spec");
+
+    let mut cmd = Command::new(barbacane_test::find_workspace_binary("barbacane").expect("built"));
+    cmd.arg("dev")
+        .arg("--manifest")
+        .arg(dir.path().join("barbacane.yaml"))
+        .args([
+            "--listen",
+            LISTEN_ANY_PORT,
+            "--admin-bind",
+            "off",
+            "--debounce-ms",
+            "50",
+        ]);
+    // The echo server listens on loopback.
+    cmd.env("BARBACANE_ALLOW_INTERNAL_EGRESS", "true");
+    let mut process = LoggedChild::spawn(&mut cmd).expect("spawn barbacane dev");
+    let port = process
+        .announced_port("barbacane dev: listening on", STARTUP_TIMEOUT)
+        .unwrap_or_else(|| panic!("dev did not start:\n{}", process.log().text()));
+
+    let connect = |path: &'static str| async move {
+        tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}{path}"))
+            .await
+            .expect("WebSocket through barbacane dev")
+            .0
+    };
+    let mut changed = connect("/ws/a").await;
+    let mut unchanged = connect("/ws/b").await;
+    assert!(echoes(&mut changed).await && echoes(&mut unchanged).await);
+
+    // The reload changes /ws/a's upstream and leaves /ws/b as it was.
+    std::fs::write(&spec, ws_spec(&format!("{echo}/v2"), &echo)).expect("spec");
+    assert!(
+        process.log().wait_for("reloaded", Duration::from_secs(15)),
+        "{}",
+        process.log().text()
+    );
+
+    assert!(
+        !echoes(&mut changed).await,
+        "the changed operation's relay is still open"
+    );
+    assert!(
+        echoes(&mut unchanged).await,
+        "the unchanged operation's relay was ended"
+    );
+    process.kill_and_reap();
+}
