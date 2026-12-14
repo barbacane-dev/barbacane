@@ -75,9 +75,15 @@ Released on 2026-12-11.
 
 Released on 2026-12-13.
 
+### 1.0.0-rc.10
+
+- [x] **The penetration test's third round and an independent code audit**: request bodies and connections, the control-plane link and deployments, artifacts, compilation and the plugins; eleven security advisories, each fix with a test that fails without it.
+
+Released on 2026-12-14.
+
 ### 1.0.0
 
-- [ ] 1.0.0 once 1.0.0-rc.9 has run without new findings: `latest` moves to 1.0, and the [stability policy](docs/reference/stability.md) applies.
+- [ ] 1.0.0 once 1.0.0-rc.10 has run without new findings: `latest` moves to 1.0, and the [stability policy](docs/reference/stability.md) applies.
 
 ---
 

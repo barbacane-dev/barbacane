@@ -97,6 +97,17 @@ Security fixes are released for the latest 1.x minor release only. An advisory n
 - [GHSA-88jc-f29m-97wp](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-88jc-f29m-97wp)
 - [GHSA-mx34-f547-2vv9](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-mx34-f547-2vv9)
 - [GHSA-hqvj-8px9-w43g](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-hqvj-8px9-w43g)
+- [GHSA-9qgp-xh7p-qhm3](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-9qgp-xh7p-qhm3)
+- [GHSA-7rg6-pxcw-rg3q](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-7rg6-pxcw-rg3q)
+- [GHSA-c6w5-r37p-c7qr](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-c6w5-r37p-c7qr)
+- [GHSA-8gvm-jw4v-ph5f](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-8gvm-jw4v-ph5f)
+- [GHSA-7fc4-4x8g-76q8](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-7fc4-4x8g-76q8)
+- [GHSA-5f7g-jf26-v583](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-5f7g-jf26-v583)
+- [GHSA-7g76-p75w-qw77](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-7g76-p75w-qw77)
+- [GHSA-5x95-rqrf-qx4r](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-5x95-rqrf-qx4r)
+- [GHSA-q53c-vjv4-pm54](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-q53c-vjv4-pm54)
+- [GHSA-qgc6-f488-hm32](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-qgc6-f488-hm32)
+- [GHSA-mhhc-8w4v-hx9j](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-mhhc-8w4v-hx9j)
 
 ## Exceptions
 
