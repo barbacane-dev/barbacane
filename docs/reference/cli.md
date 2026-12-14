@@ -215,6 +215,7 @@ barbacane compile [--spec <FILES>...] --manifest <PATH> --output <PATH>
 | `--provenance-commit` | No | - | Git commit SHA to embed in artifact provenance metadata |
 | `--provenance-source` | No | - | Build source identifier (e.g., `ci/github-actions`) to embed in artifact provenance |
 | `--no-cache` | No | `false` | Bypass the plugin download cache entirely — remote plugins are re-downloaded and not cached |
+| `--waf-ruleset-root` | No | `BARBACANE_WAF_RULESET_ROOT`, or else the manifest's folder | The folder an `x-barbacane-waf` rule set must be in, symbolic links followed; a rule set elsewhere fails compilation with `E1080` |
 
 ### Examples
 
@@ -288,7 +289,7 @@ plugins and builds an artifact.
 | E1074 | Security | An operation's `security` requirement names scopes for a scheme an authentication middleware in its chain reads, and no middleware lists them in `required_scopes`, so a token without them is admitted (warning) |
 | E1075 | Manifest | A plugin publishes a config schema the validator cannot build, so its configuration is not checked (warning) |
 | E1076 | Security | A plugin config field whose value reaches the client (one its schema marks `x-barbacane-client-visible`: a response body or header, a redirect target, a deny message) holds an `env://` or `file://` reference |
-| E1080 | WAF | `x-barbacane-waf` cannot be enforced: no `ruleset`, a rule set that is missing or unreadable, a rule it cannot run, or a key or value it does not read |
+| E1080 | WAF | `x-barbacane-waf` cannot be enforced: no `ruleset`, a rule set that is missing, unreadable or outside the rule set folder (`--waf-ruleset-root`), a rule it cannot run, or a key or value it does not read |
 | W1080 | WAF | A rule of the WAF rule set is skipped, as `unsupported_rules` allows (warning) |
 
 ### Exit Codes

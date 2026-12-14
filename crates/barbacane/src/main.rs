@@ -568,6 +568,11 @@ enum Commands {
         /// Bypass the plugin download cache entirely (no read, no write).
         #[arg(long)]
         no_cache: bool,
+
+        /// The folder an `x-barbacane-waf` rule set must be in [default:
+        /// BARBACANE_WAF_RULESET_ROOT, or else the manifest's folder].
+        #[arg(long, value_name = "DIR")]
+        waf_ruleset_root: Option<std::path::PathBuf>,
     },
 
     /// Validate OpenAPI spec(s) without compiling.
@@ -4890,20 +4895,9 @@ fn run_compile(
     specs: &[String],
     output: &str,
     manifest_file: &str,
-    allow_plaintext: bool,
-    provenance_commit: Option<String>,
-    provenance_source: Option<String>,
-    no_cache: bool,
+    options: CompileOptions,
 ) -> ExitCode {
     let output_path = Path::new(output);
-
-    let options = CompileOptions {
-        allow_plaintext,
-        provenance_commit,
-        provenance_source,
-        no_cache,
-        ..Default::default()
-    };
 
     let manifest_path = Path::new(manifest_file);
     if !manifest_path.exists() {
@@ -6484,14 +6478,19 @@ async fn main() -> ExitCode {
             provenance_commit,
             provenance_source,
             no_cache,
+            waf_ruleset_root,
         } => run_compile(
             &spec,
             &output,
             &manifest,
-            allow_plaintext,
-            provenance_commit,
-            provenance_source,
-            no_cache,
+            CompileOptions {
+                allow_plaintext,
+                provenance_commit,
+                provenance_source,
+                no_cache,
+                waf_ruleset_root,
+                ..Default::default()
+            },
         ),
         Commands::Validate { spec, format } => run_validate(&spec, &format),
         Commands::Check {
