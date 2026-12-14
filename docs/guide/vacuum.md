@@ -96,7 +96,7 @@ Authentication plugins are those whose `plugin.toml` declares `category = "authe
 
 | Rule | Severity | Description |
 |------|----------|-------------|
-| `barbacane-no-unknown-extension` | warn | Only `x-barbacane-dispatch` and `x-barbacane-middlewares` are recognized |
+| `barbacane-no-unknown-extension` | error | Only `x-barbacane-allow-encoded-slashes`, `x-barbacane-dispatch`, `x-barbacane-middlewares` and `x-barbacane-waf` are recognized; the compiler refuses any other (E1015) |
 
 ### Upstream & Secrets
 

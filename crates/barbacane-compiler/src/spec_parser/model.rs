@@ -33,7 +33,7 @@ pub struct ApiSpec {
     pub security: Option<Vec<SecurityRequirement>>,
     /// Unknown `x-barbacane-*` keys outside the root and the operations, each
     /// with where it is (path items, servers, webhooks, AsyncAPI channels and
-    /// messages). The compiler warns of them (E1015).
+    /// messages). The compiler refuses them (E1015).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unknown_extensions: Vec<(String, String)>,
 }

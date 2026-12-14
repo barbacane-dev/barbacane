@@ -122,7 +122,7 @@ A parameter without `name` or `in`, with an `in` other than `path`, `query`, `he
 
 An `x-barbacane-waf` rule set must be in the rule set folder: the one `--waf-ruleset-root` or `BARBACANE_WAF_RULESET_ROOT` names, or else the folder of `barbacane.yaml`. A rule set elsewhere, such as an absolute path outside the project, fails compilation with `E1080`: name its folder with `--waf-ruleset-root`. On the control plane, set `BARBACANE_WAF_RULESET_ROOT` to the folder holding the rule sets specs name.
 
-`x-barbacane-dispatch` outside an operation, `x-barbacane-middlewares` anywhere but the document root and operations, and `x-barbacane-waf` anywhere but the document root fail compilation with `E1017`, on servers, webhooks and AsyncAPI channels, servers and messages as on path items; they had no effect. An unknown `x-barbacane-*` extension in any of those places warns with `E1015`. Every `x-barbacane-waf` key is checked (`E1080`): an unknown key or a value of the wrong type or out of range is refused, where it fell back to a default. An `x-sunset` that is not a date fails with `E1018`; a valid one is sent as a `Sunset` header even on an operation that is not deprecated.
+`x-barbacane-dispatch` outside an operation, `x-barbacane-middlewares` anywhere but the document root and operations, and `x-barbacane-waf` anywhere but the document root fail compilation with `E1017`, on servers, webhooks and AsyncAPI channels, servers and messages as on path items; they had no effect. An unknown `x-barbacane-*` extension in any of those places fails compilation with `E1015`, where it was ignored: a misspelled extension no longer drops what it was meant to set, so remove or correct each one the error names. Every `x-barbacane-waf` key is checked (`E1080`): an unknown key or a value of the wrong type or out of range is refused, where it fell back to a default. An `x-sunset` that is not a date fails with `E1018`; a valid one is sent as a `Sunset` header even on an operation that is not deprecated.
 
 ### The Deprecation header is a date
 
@@ -277,7 +277,7 @@ A request whose body did not arrive in time answers `urn:barbacane:error:request
 | Removed | What to do |
 |---|---|
 | The AI gateway: `ai-proxy`, `ai-prompt-guard`, `ai-token-limit`, `ai-cost-tracker`, `ai-response-guard`, `schemas/ai-gateway.yaml` | A spec dispatching to `ai-proxy` or using these middlewares no longer compiles against the official plugins. Route LLM traffic through `http-upstream`, or keep a 0.12 gateway for it. Drop `barbacane-validate-ai-regex.js` from ruleset downloads. |
-| The MCP server: `/__barbacane/mcp`, `x-barbacane-mcp`, `E1060`, `E1061` | A spec that still sets `x-barbacane-mcp` compiles with an `E1015` unknown-extension warning and serves no MCP endpoint. Remove the extension; drop `barbacane-mcp-requires-fields.js` from ruleset downloads. |
+| The MCP server: `/__barbacane/mcp`, `x-barbacane-mcp`, `E1060`, `E1061` | A spec that still sets `x-barbacane-mcp` fails compilation with `E1015`. Remove the extension; drop `barbacane-mcp-requires-fields.js` from ruleset downloads. |
 | The control plane's web interface and the nginx server in the `barbacane-control` image | Use `barbacane control` and the interactive documentation at `/docs`. |
 
 ## Checklist

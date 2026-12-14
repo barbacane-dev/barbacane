@@ -804,7 +804,7 @@ enum Place {
 
 /// Refuse (E1017) a known extension set where it has no effect: it would
 /// compile and do nothing. An unknown `x-barbacane-*` key is the compiler's
-/// E1015 warning.
+/// E1015 error.
 fn check_extension_placement(
     extensions: &BTreeMap<String, Value>,
     place: Place,
@@ -3557,7 +3557,7 @@ paths:
 
     /// Servers, webhooks and AsyncAPI servers, channels and messages take no
     /// extension: a known one there fails (E1017), an unknown one is kept for
-    /// the compiler's E1015 warning, as on a path item.
+    /// the compiler's E1015 error, as on a path item.
     #[test]
     fn extensions_are_checked_outside_operations() {
         let op = "      x-barbacane-dispatch: { name: mock }";
