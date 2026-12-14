@@ -1052,10 +1052,32 @@ impl HttpResponse {
 }
 
 /// The header fields of an upstream response, by lower-case name, each with
-/// its values in order. A value that is not visible ASCII is left out.
+/// its values in order. A value that is not visible ASCII is left out, and so
+/// are the hop-by-hop fields and those the response's `Connection` names
+/// (RFC 9110 7.6.1), which belong to the upstream connection only.
 pub(crate) fn response_header_fields(headers: &reqwest::header::HeaderMap) -> ResponseHeaders {
+    const HOP_BY_HOP: &[&str] = &[
+        "connection",
+        "keep-alive",
+        "proxy-connection",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+    ];
+    let named: Vec<String> = headers
+        .get_all(reqwest::header::CONNECTION)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(|token| token.trim().to_ascii_lowercase())
+        .filter(|token| !token.is_empty())
+        .collect();
     let mut fields = ResponseHeaders::new();
     for (name, value) in headers {
+        if HOP_BY_HOP.contains(&name.as_str()) || named.iter().any(|n| n == name.as_str()) {
+            continue;
+        }
         if let Ok(value) = value.to_str() {
             fields
                 .entry(name.as_str().to_string())
@@ -1147,6 +1169,31 @@ mod option_duration_serde {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The fields an upstream's `Connection` names, and the hop-by-hop
+    /// fields, stay with the upstream connection; the others reach the plugin.
+    #[test]
+    fn an_upstream_responses_connection_fields_do_not_reach_the_plugin() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        for (name, value) in [
+            ("connection", "keep-alive, X-Internal-Route"),
+            ("x-internal-route", "db-7"),
+            ("keep-alive", "timeout=5"),
+            ("proxy-connection", "keep-alive"),
+            ("upgrade", "h2c"),
+            ("content-type", "text/plain"),
+            ("x-request-id", "r1"),
+        ] {
+            headers.append(
+                reqwest::header::HeaderName::from_static(name),
+                reqwest::header::HeaderValue::from_static(value),
+            );
+        }
+        let fields = response_header_fields(&headers);
+        let mut names: Vec<&str> = fields.keys().map(String::as_str).collect();
+        names.sort();
+        assert_eq!(names, ["content-type", "x-request-id"]);
+    }
 
     #[test]
     fn with_causes_appends_every_source() {
