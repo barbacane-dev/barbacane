@@ -105,6 +105,42 @@ paths:
     (temp, path)
 }
 
+/// A field the upstream's `Connection` header names belongs to that
+/// connection and does not reach the client (RFC 9110 7.6.1).
+#[tokio::test]
+async fn a_field_the_upstreams_connection_names_does_not_reach_the_client() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let upstream = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/get"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("connection", "X-Internal-Route")
+                .insert_header("x-internal-route", "db-7")
+                .insert_header("x-kept", "yes"),
+        )
+        .mount(&upstream)
+        .await;
+
+    let (_tmp, spec) = http_upstream_spec(&upstream.uri());
+    let gateway = TestGateway::from_spec(spec.to_str().unwrap())
+        .await
+        .expect("failed to start gateway");
+
+    let resp = gateway.get("/proxy/get").await.unwrap();
+    assert_eq!(resp.status(), 200);
+    assert_eq!(
+        resp.headers().get("x-kept").map(|v| v.as_bytes()),
+        Some(&b"yes"[..])
+    );
+    assert!(
+        resp.headers().get("x-internal-route").is_none(),
+        "the field the upstream's Connection named reached the client"
+    );
+}
+
 #[tokio::test]
 async fn test_http_upstream_get() {
     use wiremock::matchers::{method, path};
