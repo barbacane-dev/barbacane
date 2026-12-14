@@ -90,6 +90,12 @@ pub enum CompileError {
     #[error("E1034: cache before an access check: {0}")]
     CacheBeforeAuthentication(String),
 
+    /// E1015: A spec sets an `x-barbacane-*` key the gateway does not know. A
+    /// misspelled key would drop what it was meant to set, such as an
+    /// operation's middlewares and its authentication with them.
+    #[error("E1015: unknown extension: {0}")]
+    UnknownExtension(String),
+
     /// E1023: A plugin's configuration does not satisfy the JSON Schema the
     /// plugin publishes for it. The plugin refuses such a configuration at
     /// init, which the data plane surfaces as a 500 on every request through it,

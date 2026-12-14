@@ -1217,37 +1217,39 @@ fn compile_inner(
             return Err(err);
         }
 
-        // Check for unknown extensions at spec level (E1015 - warning)
-        for key in spec.extensions.keys() {
-            if key.starts_with("x-barbacane-") && !KNOWN_EXTENSIONS.contains(&key.as_str()) {
-                warnings.push(CompileWarning {
-                    code: "E1015".to_string(),
-                    message: format!("unknown extension: {}", key),
-                    location: Some(spec_file.to_string()),
-                });
-            }
+        // Unknown extensions (E1015), wherever they are: a misspelled key
+        // would drop what it was meant to set, so each fails the compile.
+        let is_unknown =
+            |key: &str| key.starts_with("x-barbacane-") && !KNOWN_EXTENSIONS.contains(&key);
+        let mut unknown: Vec<String> = spec
+            .extensions
+            .keys()
+            .filter(|key| is_unknown(key))
+            .map(|key| format!("{key} in '{spec_file}'"))
+            .collect();
+        unknown.extend(
+            spec.unknown_extensions
+                .iter()
+                .map(|(key, place)| format!("{key} on {place} in '{spec_file}'")),
+        );
+        for op in &spec.operations {
+            unknown.extend(
+                op.extensions
+                    .keys()
+                    .filter(|key| is_unknown(key))
+                    .map(|key| format!("{key} on {} {} in '{spec_file}'", op.method, op.path)),
+            );
         }
-        for (key, place) in &spec.unknown_extensions {
-            warnings.push(CompileWarning {
-                code: "E1015".to_string(),
-                message: format!("unknown extension: {key}"),
-                location: Some(format!("{place} in '{spec_file}'")),
-            });
+        if !unknown.is_empty() {
+            return Err(CompileError::UnknownExtension(format!(
+                "{}; the extensions are {}",
+                unknown.join(", "),
+                KNOWN_EXTENSIONS.join(", ")
+            )));
         }
 
         for op in &spec.operations {
             let location = format!("{} {} in '{}'", op.method, op.path, spec_file);
-
-            // Check for unknown extensions at operation level (E1015 - warning)
-            for key in op.extensions.keys() {
-                if key.starts_with("x-barbacane-") && !KNOWN_EXTENSIONS.contains(&key.as_str()) {
-                    warnings.push(CompileWarning {
-                        code: "E1015".to_string(),
-                        message: format!("unknown extension: {}", key),
-                        location: Some(location.clone()),
-                    });
-                }
-            }
 
             // Validate path template syntax (E1054)
             validate_path_template(&op.path, &location)?;
@@ -5622,10 +5624,12 @@ paths:
         }
     }
 
-    /// An unknown `x-barbacane-*` key is reported (E1015) wherever it is: at
-    /// the root, on an operation, on a path item.
+    /// An unknown `x-barbacane-*` key fails the compile (E1015) wherever it
+    /// is: at the root, on an operation, on a path item. A misspelled
+    /// `x-barbacane-middlewares` would otherwise leave the operation without
+    /// its middlewares. Every one is named.
     #[test]
-    fn compile_warns_of_unknown_extensions_everywhere() {
+    fn an_unknown_extension_fails_the_compile_wherever_it_is() {
         let temp = TempDir::new().unwrap();
         let spec_content = r#"
 openapi: "3.1.0"
@@ -5640,37 +5644,23 @@ paths:
 "#;
         let spec_path = create_test_spec(temp.path(), "test.yaml", spec_content);
         let output_path = temp.path().join("artifact.bca");
-        let result = compile(
+        let err = compile(
             &[spec_path.as_path()],
             &[],
             &output_path,
             &CompileOptions::default(),
         )
-        .expect("compiles");
-        let mut reported: Vec<(String, String)> = result
-            .warnings
-            .iter()
-            .filter(|w| w.code == "E1015")
-            .map(|w| (w.message.clone(), w.location.clone().unwrap_or_default()))
-            .collect();
-        reported.sort();
-        assert_eq!(
-            reported,
-            [
-                (
-                    "unknown extension: x-barbacane-dispatcher".to_string(),
-                    "GET /x in 'test.yaml'".to_string()
-                ),
-                (
-                    "unknown extension: x-barbacane-middleware".to_string(),
-                    "path /x in 'test.yaml'".to_string()
-                ),
-                (
-                    "unknown extension: x-barbacane-midlewares".to_string(),
-                    "test.yaml".to_string()
-                ),
-            ]
-        );
+        .expect_err("an unknown extension fails the compile")
+        .to_string();
+        assert!(err.starts_with("E1015"), "{err}");
+        for named in [
+            "x-barbacane-midlewares in 'test.yaml'",
+            "x-barbacane-middleware on path /x in 'test.yaml'",
+            "x-barbacane-dispatcher on GET /x in 'test.yaml'",
+            "x-barbacane-middlewares, x-barbacane-waf",
+        ] {
+            assert!(err.contains(named), "{named}: {err}");
+        }
     }
 
     /// A config schema the validator cannot build is reported with its own

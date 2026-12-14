@@ -11,7 +11,7 @@ Complete reference for all `x-barbacane-*` OpenAPI extensions.
 | [`x-barbacane-waf`](#x-barbacane-waf) | Root | No | Web application firewall rule set and policy |
 | [`x-barbacane-allow-encoded-slashes`](#x-barbacane-allow-encoded-slashes) | Root / Operation | No | Let a path parameter hold an encoded `/` or `\` |
 
-Any other `x-barbacane-*` key compiles with the `E1015` unknown-extension warning and has no effect.
+Any other `x-barbacane-*` key fails compilation with `E1015`, which names each one: a misspelled `x-barbacane-middlewares` would otherwise leave its operations without their middlewares, authentication included.
 
 ---
 
