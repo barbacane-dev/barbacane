@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **cli**: `barbacane init` creates only the files that do not exist and keeps the rest, never writes through a symlink, and refuses a `plugins` or `specs` entry that is a symlink; it wrote `barbacane.yaml`, `specs/api.yaml` and `.gitignore` over an existing project's, and through a symlink to wherever it pointed ([GHSA-p9cf-rv45-m9f9](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-p9cf-rv45-m9f9)).
+
 ## [1.0.0-rc.11] - 2026-12-14
 
 The penetration test's run against 1.0.0-rc.10 found that its new cap on requests in flight could be held by request bodies a client never finished ([GHSA-58w5-gx6v-fx8q](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-58w5-gx6v-fx8q), high, 1.0.0-rc.10 only), and that the fields an upstream's `Connection` header names still reached the client through `http-upstream` and `s3` ([GHSA-mhhc-8w4v-hx9j](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-mhhc-8w4v-hx9j)). This release fixes both, and an `oidc-auth` regression of rc.10 for providers reached at an internal URL. Artifacts compiled by rc.10 load as they are.

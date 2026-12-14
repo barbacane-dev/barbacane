@@ -4348,15 +4348,48 @@ async fn plugin_checksums(
         .collect())
 }
 
+/// Write `content` to `path` only if nothing exists there, a symlink
+/// included. `Ok(false)` when something does.
+fn write_new(path: &Path, content: &[u8]) -> std::io::Result<bool> {
+    use std::io::Write;
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
+        Ok(mut file) => file.write_all(content).map(|()| true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// A project folder `barbacane init` creates or reuses: refused when it is a
+/// symlink, whose files would land outside the project.
+fn init_dir(dir: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(format!(
+            "{} is a symlink; init writes only inside the project",
+            dir.display()
+        )),
+        Ok(meta) if !meta.is_dir() => Err(format!("{} is not a directory", dir.display())),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir(dir).map_err(|e| format!("failed to create {}: {e}", dir.display()))
+        }
+        Err(e) => Err(format!("failed to read {}: {e}", dir.display())),
+    }
+}
+
 /// Download the plugin `filename` from the release at `base` into `dest_dir`,
-/// once its SHA-256 matches the one the release lists.
+/// once its SHA-256 matches the one the release lists. `None` when
+/// `dest_dir` already holds a file of that name, which is kept.
 async fn download_plugin(
     client: &reqwest::Client,
     base: &str,
     checksums: &HashMap<String, String>,
     filename: &str,
     dest_dir: &Path,
-) -> Result<usize, String> {
+) -> Result<Option<usize>, String> {
     let expected = checksums
         .get(filename)
         .ok_or_else(|| format!("{PLUGIN_CHECKSUMS} does not list {filename}"))?;
@@ -4372,9 +4405,11 @@ async fn download_plugin(
         ));
     }
     let dest_path = dest_dir.join(filename);
-    std::fs::write(&dest_path, &bytes)
-        .map_err(|e| format!("failed to write {}: {}", dest_path.display(), e))?;
-    Ok(bytes.len())
+    match write_new(&dest_path, &bytes) {
+        Ok(true) => Ok(Some(bytes.len())),
+        Ok(false) => Ok(None),
+        Err(e) => Err(format!("failed to write {}: {}", dest_path.display(), e)),
+    }
 }
 
 /// Run the init command.
@@ -4413,18 +4448,16 @@ async fn run_init(name: &str, template: &str, fetch_plugins: bool) -> ExitCode {
         }
     }
 
-    // Create plugins and specs directories
+    // Files that already exist are kept: init writes only new ones.
     let plugins_dir = project_dir.join("plugins");
-    if let Err(e) = fs::create_dir_all(&plugins_dir) {
-        eprintln!("error: failed to create plugins directory: {}", e);
-        return ExitCode::from(1);
-    }
-
     let specs_dir = project_dir.join("specs");
-    if let Err(e) = fs::create_dir_all(&specs_dir) {
-        eprintln!("error: failed to create specs directory: {}", e);
-        return ExitCode::from(1);
+    for dir in [&plugins_dir, &specs_dir] {
+        if let Err(e) = init_dir(dir) {
+            eprintln!("error: {e}");
+            return ExitCode::from(1);
+        }
     }
+    let mut kept: Vec<String> = Vec::new();
 
     // Download plugins if requested
     let mut downloaded_plugins = Vec::new();
@@ -4444,8 +4477,13 @@ async fn run_init(name: &str, template: &str, fetch_plugins: bool) -> ExitCode {
                     )
                     .await
                     {
-                        Ok(size) => {
+                        Ok(Some(size)) => {
                             eprintln!(" done ({size} bytes)");
+                            downloaded_plugins.push((*plugin_name, *filename));
+                        }
+                        Ok(None) => {
+                            eprintln!(" kept the existing file");
+                            kept.push(format!("plugins/{filename}"));
                             downloaded_plugins.push((*plugin_name, *filename));
                         }
                         Err(e) => {
@@ -4492,9 +4530,18 @@ plugins: {}
         content
     };
 
-    if let Err(e) = fs::write(project_dir.join("barbacane.yaml"), &manifest_content) {
-        eprintln!("error: failed to create barbacane.yaml: {}", e);
-        return ExitCode::from(1);
+    let manifest_kept = match write_new(
+        &project_dir.join("barbacane.yaml"),
+        manifest_content.as_bytes(),
+    ) {
+        Ok(created) => !created,
+        Err(e) => {
+            eprintln!("error: failed to create barbacane.yaml: {}", e);
+            return ExitCode::from(1);
+        }
+    };
+    if manifest_kept {
+        kept.push("barbacane.yaml".to_string());
     }
 
     // Create spec file based on template
@@ -4643,9 +4690,13 @@ paths:
 "#
     };
 
-    if let Err(e) = fs::write(specs_dir.join("api.yaml"), spec_content) {
-        eprintln!("error: failed to create specs/api.yaml: {}", e);
-        return ExitCode::from(1);
+    match write_new(&specs_dir.join("api.yaml"), spec_content.as_bytes()) {
+        Ok(true) => {}
+        Ok(false) => kept.push("specs/api.yaml".to_string()),
+        Err(e) => {
+            eprintln!("error: failed to create specs/api.yaml: {}", e);
+            return ExitCode::from(1);
+        }
     }
 
     // Create .gitignore
@@ -4667,9 +4718,16 @@ target/
 Thumbs.db
 "#;
 
-    if let Err(e) = fs::write(project_dir.join(".gitignore"), gitignore_content) {
-        eprintln!("error: failed to create .gitignore: {}", e);
-        return ExitCode::from(1);
+    match write_new(
+        &project_dir.join(".gitignore"),
+        gitignore_content.as_bytes(),
+    ) {
+        Ok(true) => {}
+        Ok(false) => kept.push(".gitignore".to_string()),
+        Err(e) => {
+            eprintln!("error: failed to create .gitignore: {}", e);
+            return ExitCode::from(1);
+        }
     }
 
     // Success message
@@ -4694,6 +4752,21 @@ Thumbs.db
         eprintln!("  plugins/          - directory for WASM plugins");
     }
     eprintln!("  .gitignore        - Git ignore file");
+    if !kept.is_empty() {
+        eprintln!();
+        eprintln!("Kept, as they already existed:");
+        for path in &kept {
+            eprintln!("  {path}");
+        }
+    }
+    if manifest_kept && !downloaded_plugins.is_empty() {
+        eprintln!();
+        eprintln!("Add the plugins to barbacane.yaml:");
+        eprintln!("plugins:");
+        for (plugin_name, filename) in &downloaded_plugins {
+            eprintln!("  {plugin_name}:\n    path: ./plugins/{filename}");
+        }
+    }
     eprintln!();
     eprintln!("Next steps:");
     if downloaded_plugins.is_empty() && !fetch_plugins {
@@ -8295,11 +8368,21 @@ mod tests {
 
         assert_eq!(
             download_plugin(&client, &base, &checksums, "mock.wasm", dir.path()).await,
-            Ok(genuine.len())
+            Ok(Some(genuine.len()))
         );
         assert_eq!(
             std::fs::read(dir.path().join("mock.wasm")).unwrap(),
             genuine
+        );
+        std::fs::write(dir.path().join("mock.wasm"), b"mine").unwrap();
+        assert_eq!(
+            download_plugin(&client, &base, &checksums, "mock.wasm", dir.path()).await,
+            Ok(None),
+            "an existing plugin file is kept"
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("mock.wasm")).unwrap(),
+            b"mine"
         );
 
         let refused =
