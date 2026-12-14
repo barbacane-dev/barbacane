@@ -615,17 +615,27 @@ impl OidcAuth {
         Ok(())
     }
 
-    /// A discovery document names the issuer it was fetched for (OpenID Connect
-    /// Discovery 4.3): `issuer_override` when set, else `issuer_url`, a
-    /// trailing `/` aside. Otherwise its `jwks_uri` and the tokens it vouches
-    /// for are another issuer's.
+    /// A discovery document names the issuer it was fetched for, `issuer_url`
+    /// (OpenID Connect Discovery 4.3), or `issuer_override` when set, a
+    /// trailing `/` aside: a provider reached by an internal URL may name
+    /// either. Otherwise its `jwks_uri` and the tokens it vouches for are
+    /// another issuer's.
     fn check_discovered_issuer(&self, discovered: &str) -> Result<(), OidcError> {
-        let expected = self.issuer_override.as_deref().unwrap_or(&self.issuer_url);
-        if discovered.trim_end_matches('/') == expected.trim_end_matches('/') {
+        let discovered_issuer = discovered.trim_end_matches('/');
+        let configured =
+            std::iter::once(self.issuer_url.as_str()).chain(self.issuer_override.as_deref());
+        if configured
+            .clone()
+            .any(|issuer| issuer.trim_end_matches('/') == discovered_issuer)
+        {
             Ok(())
         } else {
             Err(OidcError::DiscoveryFailed(format!(
-                "the discovery document names issuer {discovered:?}, not {expected:?}"
+                "the discovery document names issuer {discovered:?}, not {}",
+                configured
+                    .map(|issuer| format!("{issuer:?}"))
+                    .collect::<Vec<_>>()
+                    .join(" or ")
             )))
         }
     }
@@ -1214,12 +1224,17 @@ mod tests {
             .check_discovered_issuer("https://auth.example.com/other")
             .is_err());
 
+        // A provider reached at `issuer_url` from the gateway names either the
+        // URL it was reached by or the one its tokens carry, `issuer_override`.
         config.issuer_override = Some("http://localhost:8080/realms/x".to_string());
         assert!(config
             .check_discovered_issuer("http://localhost:8080/realms/x")
             .is_ok());
         assert!(config
             .check_discovered_issuer("https://auth.example.com")
+            .is_ok());
+        assert!(config
+            .check_discovered_issuer("https://evil.example.com")
             .is_err());
     }
 
