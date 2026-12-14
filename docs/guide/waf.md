@@ -44,7 +44,11 @@ with `E1017`. Specs compiled together that set different blocks fail
 compilation with `E1080`: set it in one spec, or the same in each.
 
 `ruleset` is resolved relative to the spec. Point it at a directory containing
-the `.conf` files and, for CRS, the setup file:
+the `.conf` files and, for CRS, the setup file. The directory, and every file
+the compiler reads from it, must be in the rule set folder, symbolic links
+followed: the folder `--waf-ruleset-root` names, or `BARBACANE_WAF_RULESET_ROOT`,
+or else the project's (the folder of `barbacane.yaml`). A rule set elsewhere,
+or a file in it that links outside the folder, fails compilation with `E1080`.
 
 ```bash
 curl -sSfL -o crs-4.9.0.tar.gz https://github.com/coreruleset/coreruleset/archive/refs/tags/v4.9.0.tar.gz

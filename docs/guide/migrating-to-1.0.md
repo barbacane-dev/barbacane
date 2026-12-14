@@ -118,6 +118,8 @@ A parameter without `name` or `in`, with an `in` other than `path`, `query`, `he
 
 ### Extensions are checked where they are set
 
+An `x-barbacane-waf` rule set must be in the rule set folder: the one `--waf-ruleset-root` or `BARBACANE_WAF_RULESET_ROOT` names, or else the folder of `barbacane.yaml`. A rule set elsewhere, such as an absolute path outside the project, fails compilation with `E1080`: name its folder with `--waf-ruleset-root`. On the control plane, set `BARBACANE_WAF_RULESET_ROOT` to the folder holding the rule sets specs name.
+
 `x-barbacane-dispatch` outside an operation, `x-barbacane-middlewares` anywhere but the document root and operations, and `x-barbacane-waf` anywhere but the document root fail compilation with `E1017`, on servers, webhooks and AsyncAPI channels, servers and messages as on path items; they had no effect. An unknown `x-barbacane-*` extension in any of those places warns with `E1015`. Every `x-barbacane-waf` key is checked (`E1080`): an unknown key or a value of the wrong type or out of range is refused, where it fell back to a default. An `x-sunset` that is not a date fails with `E1018`; a valid one is sent as a `Sunset` header even on an operation that is not deprecated.
 
 ### The Deprecation header is a date

@@ -27,6 +27,21 @@ fn fixture(name: &str) -> String {
         .to_string()
 }
 
+/// A copy, in `project`, of the rule set at `rules`: the compiler reads a rule
+/// set only within the project's folder.
+fn rules_in(project: &std::path::Path, rules: &str) -> String {
+    let copy = project.join("waf-rules");
+    std::fs::create_dir_all(&copy).expect("rule set folder");
+    for entry in std::fs::read_dir(rules).expect("rule set") {
+        let path = entry.expect("rule set entry").path();
+        if path.is_file() {
+            std::fs::copy(&path, copy.join(path.file_name().expect("file name")))
+                .expect("copy a rule file");
+        }
+    }
+    copy.display().to_string()
+}
+
 /// The rule that makes the blocking decision on the accumulated inbound score.
 const ANOMALY_RULE: u64 = 1_009_110;
 
@@ -718,7 +733,7 @@ paths:
         "200":
           description: OK
 "#,
-        rules = fixture("waf-rules"),
+        rules = rules_in(temp.path(), &fixture("waf-rules")),
         url = upstream.uri()
     );
     let path = temp.path().join("waf-upstream.yaml");
@@ -822,7 +837,7 @@ paths:
         "200":
           description: OK
 "#,
-        rules = fixture("waf-rules"),
+        rules = rules_in(temp.path(), &fixture("waf-rules")),
         url = upstream.uri()
     );
     let path = temp.path().join("waf-forced.yaml");
@@ -878,6 +893,7 @@ async fn body_gateway() -> (tempfile::TempDir, TestGateway) {
 
 async fn body_gateway_with_rules(rules: &str) -> (tempfile::TempDir, TestGateway) {
     let temp = tempfile::TempDir::new().expect("temp dir");
+    let rules = rules_in(temp.path(), rules);
     let spec = format!(
         r#"openapi: "3.1.0"
 info:

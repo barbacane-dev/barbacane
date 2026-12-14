@@ -109,6 +109,11 @@ pub struct CompileOptions {
     /// PKCS#8 Ed25519 key to sign the artifact with. When unset, the key the
     /// `BARBACANE_SIGNING_KEY` environment variable names is used, if any.
     pub signing_key: Option<PathBuf>,
+    /// The folder an `x-barbacane-waf` rule set must be in. When unset, the
+    /// folder `BARBACANE_WAF_RULESET_ROOT` names, or else the project's: the
+    /// manifest's folder for [`compile_with_manifest`], the first spec's
+    /// otherwise.
+    pub waf_ruleset_root: Option<PathBuf>,
 }
 
 impl Default for CompileOptions {
@@ -121,6 +126,7 @@ impl Default for CompileOptions {
             provenance_source: None,
             no_cache: false,
             signing_key: None,
+            waf_ruleset_root: None,
         }
     }
 }
@@ -578,6 +584,7 @@ pub fn compile(
         options,
         false,
         spec_paths.first().and_then(|p| p.parent()),
+        spec_paths.first().and_then(|p| p.parent()),
     )
 }
 
@@ -599,6 +606,7 @@ pub fn compile_with_capabilities(
         output,
         options,
         true,
+        spec_paths.first().and_then(|p| p.parent()),
         spec_paths.first().and_then(|p| p.parent()),
     )
 }
@@ -661,6 +669,7 @@ pub fn compile_with_manifest(
         options,
         true,
         spec_paths.first().and_then(|p| p.parent()),
+        Some(manifest_base_path),
     )
 }
 
@@ -1079,6 +1088,9 @@ fn compile_inner(
     // declared in extensions. `None` when compiling specs held in memory, in
     // which case a relative path cannot be resolved and is refused.
     spec_dir: Option<&Path>,
+    // The project's folder, where a rule set must be when no other folder is
+    // configured for rule sets.
+    project_dir: Option<&Path>,
 ) -> Result<CompileResult, CompileError> {
     let mut warnings: Vec<CompileWarning> = Vec::new();
     let mut operations: Vec<CompiledOperation> = Vec::new();
@@ -1820,8 +1832,17 @@ fn compile_inner(
                 "x-barbacane-waf is enabled but no `ruleset` is set".to_string(),
             ));
         };
-        let rules_dir = spec_relative_path(spec_dir, &ruleset)?;
-        let sealed = seal_waf_ruleset(&rules_dir, waf.unsupported_rules)?;
+        let root = options
+            .waf_ruleset_root
+            .clone()
+            .or_else(|| {
+                std::env::var_os("BARBACANE_WAF_RULESET_ROOT")
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from)
+            })
+            .or_else(|| project_dir.map(Path::to_path_buf));
+        let (rules_dir, root) = ruleset_dir(spec_dir, &ruleset, root.as_deref())?;
+        let sealed = seal_waf_ruleset(&rules_dir, &root, waf.unsupported_rules)?;
         warnings.extend(sealed.warnings.into_iter().map(|message| CompileWarning {
             code: "W1080".to_string(),
             message,
@@ -3403,19 +3424,108 @@ mod hex {
     }
 }
 
-/// Resolve a path declared in a spec extension, relative to the directory the
-/// spec was read from, so a rule set can sit beside the spec rather than
-/// relative to wherever the compiler was invoked.
-fn spec_relative_path(spec_dir: Option<&Path>, declared: &str) -> Result<PathBuf, CompileError> {
-    let declared_path = Path::new(declared);
-    if declared_path.is_absolute() {
-        return Ok(declared_path.to_path_buf());
+/// `path` with its `.` and `..` components applied, without reading the disk.
+fn lexically_normal(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut normal = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normal.pop();
+            }
+            other => normal.push(other),
+        }
     }
-    match spec_dir {
-        Some(dir) => Ok(dir.join(declared_path)),
-        None => Err(CompileError::WafRuleset(format!(
-            "ruleset {declared:?} is a relative path, but these specs were not read from disk,              so there is nothing to resolve it against. Use an absolute path."
-        ))),
+    normal
+}
+
+/// An empty path, as `Path::parent` gives for a bare file name, is the
+/// current directory.
+fn or_current_dir(path: &Path) -> &Path {
+    if path.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        path
+    }
+}
+
+/// The rule set directory a spec declares, and the folder it must be in, both
+/// with symbolic links resolved. A relative path is read from the directory
+/// the spec was read from. A path outside `root` is refused before anything
+/// at it is read, so a spec cannot list or probe the compile host's other
+/// folders.
+fn ruleset_dir(
+    spec_dir: Option<&Path>,
+    declared: &str,
+    root: Option<&Path>,
+) -> Result<(PathBuf, PathBuf), CompileError> {
+    let Some(root) = root.map(or_current_dir) else {
+        return Err(CompileError::WafRuleset(format!(
+            "x-barbacane-waf ruleset {declared:?}: no folder is set for rule sets; set \
+             BARBACANE_WAF_RULESET_ROOT to the folder that holds them"
+        )));
+    };
+    let canonical_root = root.canonicalize().map_err(|e| {
+        CompileError::WafRuleset(format!(
+            "the rule set folder {} cannot be read: {e}",
+            root.display()
+        ))
+    })?;
+    let declared_path = Path::new(declared);
+    let joined = if declared_path.is_absolute() {
+        declared_path.to_path_buf()
+    } else {
+        let Some(dir) = spec_dir.map(or_current_dir) else {
+            return Err(CompileError::WafRuleset(format!(
+                "ruleset {declared:?} is a relative path, but these specs were not read from \
+                 disk, so there is nothing to resolve it against. Use an absolute path."
+            )));
+        };
+        dir.canonicalize()
+            .unwrap_or_else(|_| dir.to_path_buf())
+            .join(declared_path)
+    };
+    let outside = || {
+        CompileError::WafRuleset(format!(
+            "x-barbacane-waf ruleset {declared:?} is outside the rule set folder {}; set \
+             --waf-ruleset-root (BARBACANE_WAF_RULESET_ROOT) to a folder that holds it",
+            root.display()
+        ))
+    };
+    let lexical = lexically_normal(&joined);
+    let given_root = std::path::absolute(root)
+        .map(|r| lexically_normal(&r))
+        .unwrap_or_else(|_| canonical_root.clone());
+    if !(lexical.starts_with(&canonical_root) || lexical.starts_with(&given_root)) {
+        return Err(outside());
+    }
+    let dir = lexical.canonicalize().map_err(|e| {
+        CompileError::WafRuleset(format!(
+            "x-barbacane-waf ruleset {declared:?} cannot be read: {e}"
+        ))
+    })?;
+    if !dir.starts_with(&canonical_root) {
+        return Err(outside());
+    }
+    Ok((dir, canonical_root))
+}
+
+/// The file at `path`, which the sealer is about to read, when its target is
+/// within the rule set folder `root`, so a symbolic link in a rule set cannot
+/// reach the compile host's other files.
+fn within_ruleset_root(path: &Path, root: &Path) -> Result<PathBuf, CompileError> {
+    let target = path
+        .canonicalize()
+        .map_err(|e| CompileError::WafRuleset(format!("cannot read {}: {e}", path.display())))?;
+    if target.starts_with(root) {
+        Ok(target)
+    } else {
+        Err(CompileError::WafRuleset(format!(
+            "{} links outside the rule set folder {}",
+            path.display(),
+            root.display()
+        )))
     }
 }
 
@@ -3583,7 +3693,11 @@ struct SealedWaf {
 /// operator, action or target the engine does not implement fails here, with a
 /// file and line, rather than being dropped at request time where a rule that
 /// never fires looks exactly like a rule that found nothing.
-fn seal_waf_ruleset(rules_dir: &Path, policy: UnsupportedRules) -> Result<SealedWaf, CompileError> {
+fn seal_waf_ruleset(
+    rules_dir: &Path,
+    root: &Path,
+    policy: UnsupportedRules,
+) -> Result<SealedWaf, CompileError> {
     if !rules_dir.is_dir() {
         return Err(CompileError::WafRuleset(format!(
             "x-barbacane-waf ruleset {} is not a directory",
@@ -3625,7 +3739,7 @@ fn seal_waf_ruleset(rules_dir: &Path, policy: UnsupportedRules) -> Result<Sealed
             .and_then(|n| n.to_str())
             .unwrap_or("?")
             .to_string();
-        let text = std::fs::read_to_string(path).map_err(|e| {
+        let text = std::fs::read_to_string(within_ruleset_root(path, root)?).map_err(|e| {
             CompileError::WafRuleset(format!("cannot read {}: {e}", path.display()))
         })?;
         let (parsed, errors) = parapet::parse_all(&text, &name);
@@ -3661,7 +3775,7 @@ fn seal_waf_ruleset(rules_dir: &Path, policy: UnsupportedRules) -> Result<Sealed
             )));
         }
         let path = rules_dir.join(&name);
-        let bytes = std::fs::read(&path).map_err(|e| {
+        let bytes = std::fs::read(within_ruleset_root(&path, root)?).map_err(|e| {
             CompileError::WafRuleset(format!(
                 "@pmFromFile {name:?} could not be read from {}: {e}",
                 path.display()
@@ -7858,6 +7972,12 @@ paths:
 mod waf_tests {
     use super::*;
 
+    /// The folder `seal_waf_ruleset` confines a rule set to: the rule set
+    /// itself, with links resolved.
+    pub(super) fn test_root(rules: &Path) -> PathBuf {
+        rules.canonicalize().unwrap()
+    }
+
     /// A rule set directory containing one file with the given contents.
     pub(super) fn ruleset(dir: &Path, contents: &str) -> PathBuf {
         let rules = dir.join("rules");
@@ -7901,7 +8021,8 @@ mod waf_tests {
             &dir,
             "SecRule ARGS \"@rx attack\" \"id:1,phase:2,deny\"\nSecMarker END\n",
         );
-        let sealed = seal_waf_ruleset(&rules, UnsupportedRules::Fail).expect("must seal");
+        let sealed = seal_waf_ruleset(&rules, &test_root(&rules), UnsupportedRules::Fail)
+            .expect("must seal");
         assert!(sealed.skipped_rules.is_empty());
         assert!(sealed.warnings.is_empty());
 
@@ -7920,7 +8041,7 @@ mod waf_tests {
         // the property that makes compile-time rule handling worth doing.
         let dir = tempdir("parse-error");
         let rules = ruleset(&dir, "SecWhatever on\n");
-        let err = seal_waf_ruleset(&rules, UnsupportedRules::Fail).unwrap_err();
+        let err = seal_waf_ruleset(&rules, &test_root(&rules), UnsupportedRules::Fail).unwrap_err();
         let text = err.to_string();
         assert!(text.contains("E1080"), "{text}");
         assert!(text.contains("parse error"), "{text}");
@@ -7933,7 +8054,7 @@ mod waf_tests {
         // looks complete.
         let dir = tempdir("unsupported-fail");
         let rules = ruleset(&dir, "SecRule ARGS \"@rx (\" \"id:942100,phase:2,deny\"\n");
-        let err = seal_waf_ruleset(&rules, UnsupportedRules::Fail).unwrap_err();
+        let err = seal_waf_ruleset(&rules, &test_root(&rules), UnsupportedRules::Fail).unwrap_err();
         let text = err.to_string();
         assert!(text.contains("cannot be enforced"), "{text}");
         assert!(text.contains("unsupported_rules: skip"), "{text}");
@@ -7947,7 +8068,8 @@ mod waf_tests {
             "SecRule ARGS \"@rx attack\" \"id:1,phase:2,deny\"\n\
              SecRule ARGS \"@rx (\" \"id:942100,phase:2,deny\"\n",
         );
-        let sealed = seal_waf_ruleset(&rules, UnsupportedRules::Skip).expect("must seal");
+        let sealed = seal_waf_ruleset(&rules, &test_root(&rules), UnsupportedRules::Skip)
+            .expect("must seal");
         assert_eq!(sealed.skipped_rules, vec![942100]);
         assert_eq!(sealed.warnings.len(), 1);
         assert!(sealed.warnings[0].contains("942100"));
@@ -7976,7 +8098,8 @@ mod waf_tests {
         );
         std::fs::write(rules.join("scanners.data"), "# comment\nnikto\nsqlmap\n").unwrap();
 
-        let sealed = seal_waf_ruleset(&rules, UnsupportedRules::Fail).expect("must seal");
+        let sealed = seal_waf_ruleset(&rules, &test_root(&rules), UnsupportedRules::Fail)
+            .expect("must seal");
         assert_eq!(sealed.data_files.len(), 1);
         assert!(sealed.data_files.contains_key("scanners.data"));
 
@@ -8001,7 +8124,7 @@ mod waf_tests {
         std::fs::write(rules.join("used.data"), "a\n").unwrap();
         std::fs::write(rules.join("unused.data"), "b\n").unwrap();
 
-        let sealed = seal_waf_ruleset(&rules, UnsupportedRules::Fail).unwrap();
+        let sealed = seal_waf_ruleset(&rules, &test_root(&rules), UnsupportedRules::Fail).unwrap();
         assert_eq!(
             sealed.data_files.keys().collect::<Vec<_>>(),
             vec!["used.data"]
@@ -8015,7 +8138,7 @@ mod waf_tests {
             &dir,
             "SecRule ARGS \"@pmFromFile absent.data\" \"id:2002,phase:2,deny\"\n",
         );
-        let err = seal_waf_ruleset(&rules, UnsupportedRules::Fail).unwrap_err();
+        let err = seal_waf_ruleset(&rules, &test_root(&rules), UnsupportedRules::Fail).unwrap_err();
         assert!(err.to_string().contains("absent.data"), "{err}");
     }
 
@@ -8026,7 +8149,7 @@ mod waf_tests {
             &dir,
             "SecRule ARGS \"@pmFromFile ../../etc/passwd\" \"id:2003,phase:2,deny\"\n",
         );
-        let err = seal_waf_ruleset(&rules, UnsupportedRules::Fail).unwrap_err();
+        let err = seal_waf_ruleset(&rules, &test_root(&rules), UnsupportedRules::Fail).unwrap_err();
         assert!(err.to_string().contains("escapes"), "{err}");
     }
 
@@ -8044,7 +8167,7 @@ mod waf_tests {
             "class java.lang.\nat java.lang.\n",
         )
         .unwrap();
-        let sealed = seal_waf_ruleset(&rules, UnsupportedRules::Fail).unwrap();
+        let sealed = seal_waf_ruleset(&rules, &test_root(&rules), UnsupportedRules::Fail).unwrap();
         let text = String::from_utf8(sealed.data_files["phrases.data"].clone()).unwrap();
         assert!(text.contains("class java.lang."));
     }
@@ -8054,14 +8177,18 @@ mod waf_tests {
         let dir = tempdir("empty");
         let rules = dir.join("rules");
         std::fs::create_dir_all(&rules).unwrap();
-        assert!(seal_waf_ruleset(&rules, UnsupportedRules::Fail)
-            .unwrap_err()
-            .to_string()
-            .contains("no .conf files"));
-        assert!(seal_waf_ruleset(&dir.join("nope"), UnsupportedRules::Fail)
-            .unwrap_err()
-            .to_string()
-            .contains("not a directory"));
+        assert!(
+            seal_waf_ruleset(&rules, &test_root(&rules), UnsupportedRules::Fail)
+                .unwrap_err()
+                .to_string()
+                .contains("no .conf files")
+        );
+        assert!(
+            seal_waf_ruleset(&dir.join("nope"), &dir, UnsupportedRules::Fail)
+                .unwrap_err()
+                .to_string()
+                .contains("not a directory")
+        );
     }
 
     #[test]
@@ -8245,7 +8372,7 @@ mod waf_tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod waf_artifact_tests {
-    use super::waf_tests::{ruleset, tempdir};
+    use super::waf_tests::{ruleset, tempdir, test_root};
     use super::*;
     use std::io::Read;
 
@@ -8307,6 +8434,72 @@ SecMarker DONE
             }
         }
         None
+    }
+
+    /// A rule set must be in the rule set folder: without one configured, the
+    /// project's, here the spec's folder. One outside it is refused with the
+    /// same error whether or not it exists, so a spec cannot probe the compile
+    /// host's folders.
+    #[test]
+    fn a_rule_set_outside_the_rule_set_folder_is_refused() {
+        let dir = project("outside", SPEC, None);
+        let elsewhere = project("elsewhere", SPEC, Some(RULES));
+        let compile_with = |ruleset: &str, root: Option<PathBuf>| {
+            std::fs::write(dir.join("api.yaml"), SPEC.replace("./rules", ruleset)).unwrap();
+            compile(
+                &[&dir.join("api.yaml")],
+                &[],
+                &dir.join("api.bca"),
+                &CompileOptions {
+                    waf_ruleset_root: root,
+                    ..Default::default()
+                },
+            )
+        };
+        let absolute = elsewhere.join("rules").display().to_string();
+        let relative = format!(
+            "../{}/rules",
+            elsewhere.file_name().unwrap().to_str().unwrap()
+        );
+        for ruleset in [
+            absolute.as_str(),
+            relative.as_str(),
+            "/nonexistent/rules",
+            "../../../../../../etc",
+        ] {
+            let err = compile_with(ruleset, None).expect_err(ruleset).to_string();
+            assert!(
+                err.contains("outside the rule set folder"),
+                "{ruleset}: {err}"
+            );
+        }
+        compile_with(&absolute, Some(elsewhere.clone()))
+            .expect("a rule set in the configured folder compiles");
+    }
+
+    /// A `.conf` file that is a link to a file outside the rule set folder is
+    /// not read.
+    #[cfg(unix)]
+    #[test]
+    fn a_rule_file_linking_outside_the_rule_set_folder_is_refused() {
+        let dir = project("link", SPEC, Some(RULES));
+        let outside = tempdir("link-target");
+        std::fs::write(
+            outside.join("other.conf"),
+            "SecRule ARGS \"@rx x\" \"id:9,phase:2,deny\"\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(outside.join("other.conf"), dir.join("rules/other.conf"))
+            .unwrap();
+        let err = compile(
+            &[&dir.join("api.yaml")],
+            &[],
+            &dir.join("api.bca"),
+            &CompileOptions::default(),
+        )
+        .expect_err("a rule file linking outside the folder")
+        .to_string();
+        assert!(err.contains("links outside the rule set folder"), "{err}");
     }
 
     #[test]
@@ -8482,7 +8675,7 @@ SecMarker DONE
         let rules = ruleset(&dir, "SecRule ARGS \"@rx x\" \"id:1,phase:2,deny\"\n");
         // The happy path still works; the guard is that errors propagate
         // rather than being filtered away.
-        assert!(seal_waf_ruleset(&rules, UnsupportedRules::Fail).is_ok());
+        assert!(seal_waf_ruleset(&rules, &test_root(&rules), UnsupportedRules::Fail).is_ok());
     }
 
     #[test]
@@ -8496,7 +8689,7 @@ SecMarker DONE
             &dir,
             "SecRule ARGS \"@rx x\" \"id:5000,phase:2,deny,chain\"\n    SecRule ARGS \"@rx (\"\n",
         );
-        let result = seal_waf_ruleset(&rules, UnsupportedRules::Skip);
+        let result = seal_waf_ruleset(&rules, &test_root(&rules), UnsupportedRules::Skip);
         match result {
             // Either the id is attributed and recorded, or the build refuses.
             // Silently dropping it is the only unacceptable outcome, and a

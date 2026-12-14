@@ -337,7 +337,7 @@ Declares the web application firewall for the whole API: the rule set directory,
 
 ```yaml
 x-barbacane-waf:
-  ruleset: string              # Required. Directory of SecLang .conf files
+  ruleset: string              # Required. Directory of SecLang .conf files, in the rule set folder
   paranoia_level: integer      # Optional. 1-4 (default: 1)
   mode: string                 # Optional. blocking | detection-only
   thresholds:
