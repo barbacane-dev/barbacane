@@ -81,9 +81,15 @@ Released on 2026-12-13.
 
 Released on 2026-12-14.
 
+### 1.0.0-rc.11
+
+- [x] **The penetration test's run against rc.10**: a denial of service rc.10's cap on requests in flight introduced, a header fix rc.10 left incomplete, and an `oidc-auth` regression; one security advisory.
+
+Released on 2026-12-14.
+
 ### 1.0.0
 
-- [ ] 1.0.0 once 1.0.0-rc.10 has run without new findings: `latest` moves to 1.0, and the [stability policy](docs/reference/stability.md) applies.
+- [ ] 1.0.0 once 1.0.0-rc.11 has run without new findings: `latest` moves to 1.0, and the [stability policy](docs/reference/stability.md) applies.
 
 ---
 

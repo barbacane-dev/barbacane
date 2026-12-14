@@ -108,6 +108,7 @@ Security fixes are released for the latest 1.x minor release only. An advisory n
 - [GHSA-q53c-vjv4-pm54](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-q53c-vjv4-pm54)
 - [GHSA-qgc6-f488-hm32](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-qgc6-f488-hm32)
 - [GHSA-mhhc-8w4v-hx9j](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-mhhc-8w4v-hx9j)
+- [GHSA-58w5-gx6v-fx8q](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-58w5-gx6v-fx8q)
 
 ## Exceptions
 
