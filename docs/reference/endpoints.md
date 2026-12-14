@@ -219,6 +219,8 @@ scrape_configs:
     metrics_path: '/metrics'
 ```
 
+A scraper reaching the admin listener by a name needs that name listed with `--admin-allowed-hosts` (see [Security Considerations](#security-considerations)).
+
 ### Provenance
 
 ```
@@ -282,6 +284,7 @@ curl -s http://localhost:8081/provenance | jq '.drift_detected'
 The `/__barbacane/*` endpoints on the main traffic port (8080) serve **health checks** and **API specs** — both are typically safe to expose publicly. Health checks are standard for load balancers and Kubernetes probes. API specs are designed for API consumers (Swagger UI, client generation).
 
 No other origin may read them from a browser unless `--introspection-cors-origins` lists it: they send no `Access-Control-Allow-Origin` by default, so a page on another site cannot read an internal gateway's specs, or a developer's `barbacane dev`, through a visitor's browser.
+The admin listener answers only for an IP address, `localhost` (or a name under it), and the names `--admin-allowed-hosts` (`BARBACANE_ADMIN_ALLOWED_HOSTS`) lists; any other host is answered `421`. A web page whose name an attacker rebinds to the listener's address sends its own name, so it reads nothing. `barbacane dev` answers its traffic port the same way, with `--allowed-hosts` for other names.
 
 Operational endpoints (metrics, provenance) are served on the **admin port** (default `127.0.0.1:8081`), which binds to localhost only by default.
 

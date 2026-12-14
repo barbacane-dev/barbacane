@@ -301,7 +301,7 @@ barbacane compile \
 aws s3 cp dist/gateway-${VERSION}.bca s3://artifacts/
 
 # Deploy
-ssh prod "barbacane serve --artifact /opt/barbacane/gateway.bca"
+ssh prod "barbacane serve --artifact /opt/barbacane/gateway.bca --admin-bind 0.0.0.0:8081 --admin-allowed-hosts gateway"
 
 # Verify provenance on running gateway
 curl -s http://gateway:8081/provenance | jq '.artifact_hash'

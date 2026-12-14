@@ -93,3 +93,52 @@ async fn dev_reloads_a_changed_spec_and_keeps_the_last_one_that_compiles() {
     assert_eq!(version(&base).await, "v2", "the last version that compiled");
     process.kill_and_reap();
 }
+
+#[tokio::test]
+async fn dev_does_not_answer_for_another_name() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let mock = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/mock/mock.wasm");
+    std::fs::write(
+        dir.path().join("barbacane.yaml"),
+        format!(
+            "specs: ./specs/\nplugins:\n  mock:\n    path: {}\n",
+            mock.display()
+        ),
+    )
+    .expect("manifest");
+    std::fs::create_dir(dir.path().join("specs")).expect("specs dir");
+    std::fs::write(dir.path().join("specs/api.yaml"), hello_spec("v1")).expect("spec");
+
+    let mut cmd = Command::new(barbacane_test::find_workspace_binary("barbacane").expect("built"));
+    cmd.arg("dev")
+        .arg("--manifest")
+        .arg(dir.path().join("barbacane.yaml"))
+        .args([
+            "--listen",
+            LISTEN_ANY_PORT,
+            "--admin-bind",
+            "off",
+            "--allowed-hosts",
+            "api.test",
+        ]);
+    let mut process = LoggedChild::spawn(&mut cmd).expect("spawn barbacane dev");
+    let port = process
+        .announced_port("barbacane dev: listening on", STARTUP_TIMEOUT)
+        .unwrap_or_else(|| panic!("dev did not start:\n{}", process.log().text()));
+
+    let status_for = |host: &'static str| async move {
+        reqwest::Client::new()
+            .get(format!("http://127.0.0.1:{port}/hello"))
+            .header("host", host)
+            .send()
+            .await
+            .expect("request")
+            .status()
+            .as_u16()
+    };
+    assert_eq!(status_for("attacker.example").await, 421);
+    assert_eq!(status_for("127.0.0.1.nip.attacker.example").await, 421);
+    assert_eq!(status_for("localhost").await, 200);
+    assert_eq!(status_for("api.test").await, 200);
+    process.kill_and_reap();
+}

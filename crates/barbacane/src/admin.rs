@@ -29,6 +29,9 @@ pub struct AdminState {
     pub metrics: Arc<MetricsRegistry>,
     pub drift_detected: Arc<AtomicBool>,
     pub started_at: Instant,
+    /// Names, besides IP addresses and `localhost`, the listener answers for
+    /// (`--admin-allowed-hosts`).
+    pub allowed_hosts: Vec<String>,
 }
 
 /// Maximum number of concurrent HTTP/2 streams per connection, bounding a
@@ -175,6 +178,19 @@ fn handle_request(
     let path = req.uri().path();
     let method = req.method();
 
+    // A page whose name rebinds to this address names itself.
+    let host = req.uri().authority().map(|a| a.as_str()).or_else(|| {
+        req.headers()
+            .get(hyper::header::HOST)
+            .and_then(|h| h.to_str().ok())
+    });
+    if !crate::client_ip::host_is_local_or_listed(host, &state.allowed_hosts) {
+        return Ok(json_response(
+            StatusCode::MISDIRECTED_REQUEST,
+            r#"{"error":"this listener does not answer for that host"}"#,
+        ));
+    }
+
     // HEAD is answered like GET; the server sends no body.
     if method != Method::GET && method != Method::HEAD {
         return Ok(json_response(
@@ -301,6 +317,7 @@ mod tests {
             metrics: Arc::new(MetricsRegistry::new()),
             drift_detected: Arc::new(AtomicBool::new(false)),
             started_at: Instant::now(),
+            allowed_hosts: Vec::new(),
         })
     }
 
@@ -397,6 +414,7 @@ mod tests {
             metrics: Arc::new(MetricsRegistry::new()),
             drift_detected: Arc::new(AtomicBool::new(false)),
             started_at: Instant::now(),
+            allowed_hosts: Vec::new(),
         });
 
         let response = provenance_response(&state);
@@ -438,6 +456,7 @@ mod tests {
             metrics: Arc::new(MetricsRegistry::new()),
             drift_detected: Arc::new(AtomicBool::new(false)),
             started_at: Instant::now(),
+            allowed_hosts: Vec::new(),
         });
 
         let response = provenance_response(&state);

@@ -38,6 +38,7 @@ An artifact compiled without a manifest, with `barbacane_compiler::compile` from
 - `/__barbacane/health` answers `{"status":"healthy"}` and nothing else. The artifact version, the compiler version and the route count are on the admin API's `/health` (`--admin-bind`, loopback by default). A probe that read those fields from the public endpoint reads them there.
 - `--no-introspection` makes every `/__barbacane/specs*` path answer 404, if you do not want the embedded specs served.
 - `/__barbacane/*` sends no `Access-Control-Allow-Origin`, so a page on another origin cannot read it from a browser. Swagger UI or Redoc served from another origin needs that origin listed with `--introspection-cors-origins` (`*` for any).
+- The admin listener answers only for IP addresses, `localhost` and the names `--admin-allowed-hosts` lists, and `421` for any other host. A scraper that reaches it by a name, such as `barbacane:8081` in Docker Compose, needs `--admin-allowed-hosts barbacane`.
 
 ### Requests the gateway treats differently
 

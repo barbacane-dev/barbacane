@@ -355,8 +355,62 @@ fn hop_address(hop: &str, header: ClientIpHeader) -> Option<IpAddr> {
         .map(|ip| ip.to_canonical())
 }
 
+/// Whether a listener answers a request for `host` (the target's authority
+/// or `Host`, with any port): an IP address, `localhost` or a name under it,
+/// or a name `allowed` lists. A page whose name an attacker rebinds to the
+/// listener's address is refused: its requests carry that name. A request
+/// without one comes from no browser and is answered.
+pub fn host_is_local_or_listed(host: Option<&str>, allowed: &[String]) -> bool {
+    let Some(host) = host else {
+        return true;
+    };
+    if host.starts_with('[') {
+        return host
+            .find(']')
+            .is_some_and(|end| host[1..end].parse::<std::net::Ipv6Addr>().is_ok());
+    }
+    let name = match host.rsplit_once(':') {
+        Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => host,
+    };
+    let name = name.trim_end_matches('.');
+    name.parse::<std::net::Ipv4Addr>().is_ok()
+        || name.eq_ignore_ascii_case("localhost")
+        || name.to_ascii_lowercase().ends_with(".localhost")
+        || allowed.iter().any(|a| a.eq_ignore_ascii_case(name))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_listener_answers_only_for_addresses_localhost_and_listed_names() {
+        let listed = vec!["metrics.internal".to_string()];
+        for host in [
+            None,
+            Some("127.0.0.1"),
+            Some("127.0.0.1:8081"),
+            Some("10.1.2.3:9000"),
+            Some("[::1]:8081"),
+            Some("localhost:8081"),
+            Some("LocalHost"),
+            Some("app.localhost:8080"),
+            Some("metrics.internal:8081"),
+            Some("Metrics.Internal."),
+        ] {
+            assert!(host_is_local_or_listed(host, &listed), "{host:?}");
+        }
+        for host in [
+            "attacker.example",
+            "attacker.example:8081",
+            "127.0.0.1.nip.attacker.example",
+            "localhost.attacker.example",
+            "[::1",
+            "2130706433",
+        ] {
+            assert!(!host_is_local_or_listed(Some(host), &listed), "{host}");
+        }
+    }
+
     use super::*;
 
     fn ip(value: &str) -> IpAddr {

@@ -664,6 +664,20 @@ enum Commands {
         )]
         introspection_cors_origins: Vec<String>,
 
+        /// Names, besides IP addresses and `localhost`, the admin listener
+        /// answers for, comma-separated: a scraper reaching it by a DNS
+        /// name. A request for any other host is answered 421, so a web page
+        /// whose name rebinds to the listener's address reads nothing.
+        #[arg(long, env = "BARBACANE_ADMIN_ALLOWED_HOSTS", value_delimiter = ',')]
+        admin_allowed_hosts: Vec<String>,
+
+        /// Names, besides IP addresses and `localhost`, the dev server answers
+        /// for, comma-separated. A request for any other host is answered
+        /// 421, so a web page whose name rebinds to the dev server's address
+        /// reaches neither it nor the upstreams it calls.
+        #[arg(long, env = "BARBACANE_DEV_ALLOWED_HOSTS", value_delimiter = ',')]
+        allowed_hosts: Vec<String>,
+
         /// Debounce delay in milliseconds before recompiling after a file change.
         #[arg(long, default_value = "300")]
         debounce_ms: u64,
@@ -877,6 +891,13 @@ enum Commands {
         #[arg(long, default_value = "127.0.0.1:8081")]
         admin_bind: String,
 
+        /// Names, besides IP addresses and `localhost`, the admin listener
+        /// answers for, comma-separated: a scraper reaching it by a DNS
+        /// name. A request for any other host is answered 421, so a web page
+        /// whose name rebinds to the listener's address reads nothing.
+        #[arg(long, env = "BARBACANE_ADMIN_ALLOWED_HOSTS", value_delimiter = ',')]
+        admin_allowed_hosts: Vec<String>,
+
         /// Do not serve the embedded specs at /__barbacane/specs; the paths
         /// answer 404.
         #[arg(long)]
@@ -916,6 +937,10 @@ enum Commands {
 
 /// Shared gateway state that can be atomically swapped for hot-reload.
 type SharedGateway = Arc<ArcSwap<Gateway>>;
+
+/// The names `barbacane dev` answers for besides IP addresses and
+/// `localhost`, set once when it starts. Unset: every name (`serve`).
+static DEV_ALLOWED_HOSTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
 /// Whether `/__barbacane/specs*` serves the embedded specs. Off with
 /// `--no-introspection`, for the life of the process.
@@ -1692,6 +1717,30 @@ impl Gateway {
                 &request_id,
                 &trace_id,
             )));
+        }
+
+        // `barbacane dev` answers only for its own names: a page whose name
+        // rebinds to its address would otherwise reach the dev upstreams.
+        if let Some(allowed) = DEV_ALLOWED_HOSTS.get() {
+            let host = req.uri().authority().map(|a| a.as_str()).or_else(|| {
+                req.headers()
+                    .get(hyper::header::HOST)
+                    .and_then(|h| h.to_str().ok())
+            });
+            if !barbacane_lib::client_ip::host_is_local_or_listed(host, allowed) {
+                let response = Response::builder()
+                    .status(StatusCode::MISDIRECTED_REQUEST)
+                    .header("content-type", "application/problem+json")
+                    .body(Full::new(Bytes::from_static(
+                        br#"{"type":"urn:barbacane:error:misdirected","title":"Misdirected Request","status":421,"detail":"barbacane dev does not answer for this host; list it with --allowed-hosts"}"#,
+                    )))
+                    .expect("valid response");
+                return Ok(box_full(Self::add_standard_headers(
+                    response,
+                    &request_id,
+                    &trace_id,
+                )));
+            }
         }
 
         // A `.` or `..` segment, in any spelling, would name another path to
@@ -5296,6 +5345,7 @@ async fn run_dev(
     listen: &str,
     metrics: Arc<MetricsRegistry>,
     admin_bind: &str,
+    admin_allowed_hosts: Vec<String>,
     debounce_ms: u64,
     limits: RequestLimits,
 ) -> ExitCode {
@@ -5471,6 +5521,7 @@ async fn run_dev(
             metrics: metrics.clone(),
             drift_detected: drift_detected.clone(),
             started_at: Instant::now(),
+            allowed_hosts: admin_allowed_hosts.clone(),
         });
 
         // Bind before spawning, so the chosen port is known and can be logged.
@@ -6044,6 +6095,7 @@ async fn run_serve(
     plugin_instance_pool: u32,
     connected_mode: Option<ConnectedModeConfig>,
     admin_bind: &str,
+    admin_allowed_hosts: Vec<String>,
     allow_unsigned: bool,
     trusted_proxies: TrustedProxies,
 ) -> ExitCode {
@@ -6364,6 +6416,7 @@ async fn run_serve(
             metrics: metrics.clone(),
             drift_detected: drift_detected.clone(),
             started_at: Instant::now(),
+            allowed_hosts: admin_allowed_hosts.clone(),
         });
 
         // Bind before spawning, so the chosen port is known and can be logged.
@@ -6889,6 +6942,9 @@ async fn run(matches: clap::ArgMatches) -> ExitCode {
             log_level,
             admin_bind,
             introspection_cors_origins,
+
+            admin_allowed_hosts,
+            allowed_hosts,
             debounce_ms,
             log_format,
             max_body_size,
@@ -6897,6 +6953,8 @@ async fn run(matches: clap::ArgMatches) -> ExitCode {
             max_uri_length,
         } => {
             let _ = INTROSPECTION_CORS_ORIGINS.set(introspection_cors_origins);
+
+            let _ = DEV_ALLOWED_HOSTS.set(allowed_hosts);
             let log_fmt = barbacane_telemetry::LogFormat::parse(&log_format)
                 .unwrap_or(barbacane_telemetry::LogFormat::Pretty);
             let telemetry_config = barbacane_telemetry::TelemetryConfig::new()
@@ -6925,6 +6983,7 @@ async fn run(matches: clap::ArgMatches) -> ExitCode {
                 &listen,
                 telemetry.metrics_clone(),
                 &admin_bind,
+                admin_allowed_hosts,
                 debounce_ms,
                 limits,
             )
@@ -6969,6 +7028,7 @@ async fn run(matches: clap::ArgMatches) -> ExitCode {
             data_plane_name,
             control_plane_ca,
             admin_bind,
+            admin_allowed_hosts,
             no_introspection,
             introspection_cors_origins,
             trusted_proxies,
@@ -7120,6 +7180,7 @@ async fn run(matches: clap::ArgMatches) -> ExitCode {
                 plugin_instance_pool,
                 connected_mode,
                 &admin_bind,
+                admin_allowed_hosts,
                 allow_unsigned,
                 trusted_proxies.with_header(client_ip_header),
             )
