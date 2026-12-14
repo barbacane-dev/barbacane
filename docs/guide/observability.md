@@ -172,12 +172,12 @@ An `https://` endpoint is reached over TLS, on either protocol, trusting the sys
 
 ### Sampling
 
-`--trace-sampling` is the share of the traces the gateway starts that are recorded, from `0.0` to `1.0` (default). A request whose `traceparent` says its trace is sampled, or not, keeps that decision, so a trace is recorded whole or not at all.
+`--trace-sampling` is the share of the traces the gateway starts that are recorded, from `0.0` to `1.0` (default). A request that continues a trace keeps its `traceparent`'s sampled decision, so a trace is recorded whole or not at all.
 
 ### Trace Context Propagation
 
-- A request's `traceparent` and `tracestate` (W3C Trace Context) name the parent of its span; without a valid `traceparent` the request starts a trace. The response's `x-trace-id` is the trace id.
-- Plugins and upstreams receive a `traceparent` and `tracestate` that name the request's span as their parent, in place of the client's: the HTTP upstreams of `http-upstream`, `lambda`, `fire-and-forget` and `ws-upstream`, and the messages `kafka` and `nats` publish. `s3` sends AWS only its signed headers.
+- A request continues the trace its `traceparent` and `tracestate` (W3C Trace Context) name when its TCP peer is a trusted proxy (`--trusted-proxies`), or from any client with `--trust-client-trace-context`. Any other request starts a trace of its own, sampled at `--trace-sampling`, whose span links to the client's: as W3C Trace Context 8.1 advises at a trust boundary, a client chooses neither the trace id its request is recorded under nor whether it is sampled. The response's `x-trace-id` is the trace id.
+- Plugins and upstreams receive a `traceparent` and `tracestate` that name the request's span as their parent, in place of the client's, which reach neither: the HTTP upstreams of `http-upstream`, `lambda`, `fire-and-forget` and `ws-upstream`, and the messages `kafka` and `nats` publish. `s3` sends AWS only its signed headers.
 - They receive `x-request-id` holding the request id the gateway logs and answers with: the client's when it is well-formed, a generated one otherwise.
 
 ### Span Structure

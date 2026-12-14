@@ -159,6 +159,10 @@ pub struct Arrival {
     /// (`--client-ip-header x-forwarded-for`), so the scheme and host it
     /// reports are kept. A proxy reporting in `Forwarded` is not read here.
     pub via_trusted_proxy: bool,
+    /// The trace a client's `traceparent` names is continued: its TCP peer is
+    /// a trusted proxy, in any header mode, or the data plane runs with
+    /// `--trust-client-trace-context`.
+    pub trace_context_trusted: bool,
 }
 
 /// Sets `x-forwarded-proto` and `x-forwarded-host` in `headers` to the scheme
@@ -618,6 +622,7 @@ mod tests {
     const DIRECT: Arrival = Arrival {
         tls: false,
         via_trusted_proxy: false,
+        trace_context_trusted: false,
     };
 
     /// The scheme and host `resolve_forwarded` leaves in a request with
@@ -759,6 +764,7 @@ mod tests {
         let proxied = Arrival {
             tls: false,
             via_trusted_proxy: true,
+            trace_context_trusted: false,
         };
         for reported in [
             "evil.example/reset",
@@ -783,6 +789,7 @@ mod tests {
         let proxied = Arrival {
             tls: false,
             via_trusted_proxy: true,
+            trace_context_trusted: false,
         };
         let host = ("host", "internal.lb");
         assert_eq!(

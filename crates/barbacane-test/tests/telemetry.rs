@@ -268,7 +268,13 @@ paths:
 
 /// A gateway exporting spans over OTLP/HTTP to `collector`, proxying `/items`
 /// to `upstream` with `http-upstream`. Batches leave every 100 ms.
-async fn traced_gateway(collector: &str, upstream: &str) -> (tempfile::TempDir, TestGateway) {
+/// A gateway proxying `/items` to `upstream`, exporting to `collector` if
+/// any, and trusting 127.0.0.1 as a proxy when `trusted`.
+async fn traced_gateway(
+    collector: Option<&str>,
+    upstream: &str,
+    trusted: bool,
+) -> (tempfile::TempDir, TestGateway) {
     let dir = tempfile::TempDir::new().expect("temp dir");
     let http_upstream = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../plugins/http-upstream/http-upstream.wasm");
@@ -298,16 +304,20 @@ paths:
         ),
     )
     .expect("write spec");
-    let gateway = TestGateway::from_spec_with_env(
-        spec.to_str().unwrap(),
-        &[
+    let mut env = Vec::new();
+    if let Some(collector) = collector {
+        env.extend([
             ("OTEL_EXPORTER_OTLP_ENDPOINT", collector),
             ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"),
             ("OTEL_BSP_SCHEDULE_DELAY", "100"),
-        ],
-    )
-    .await
-    .expect("failed to start gateway");
+        ]);
+    }
+    if trusted {
+        env.push(("BARBACANE_TRUSTED_PROXIES", "127.0.0.1"));
+    }
+    let gateway = TestGateway::from_spec_with_env(spec.to_str().unwrap(), &env)
+        .await
+        .expect("failed to start gateway");
     (dir, gateway)
 }
 
@@ -336,9 +346,10 @@ async fn exported_with(collector: &wiremock::MockServer, needle: &[u8]) -> Vec<u
     }
 }
 
-/// A request carrying a `traceparent` continues that trace: the gateway's
-/// span is its child, the upstream receives the gateway's span as parent and
-/// the gateway's request id, and the spans reach the OTLP collector.
+/// A request from a trusted proxy carrying a `traceparent` continues that
+/// trace: the gateway's span is its child, the upstream receives the
+/// gateway's span as parent and the gateway's request id, and the spans reach
+/// the OTLP collector.
 #[tokio::test]
 async fn a_traced_request_continues_its_trace_upstream_and_is_exported() {
     use wiremock::matchers::{method, path};
@@ -356,7 +367,7 @@ async fn a_traced_request_continues_its_trace_upstream_and_is_exported() {
         .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
         .mount(&upstream)
         .await;
-    let (_dir, gateway) = traced_gateway(&collector.uri(), &upstream.uri()).await;
+    let (_dir, gateway) = traced_gateway(Some(&collector.uri()), &upstream.uri(), true).await;
 
     let trace_id = "4bf92f3577b34da6a3ce929d0e0e4736";
     let resp = gateway
@@ -388,6 +399,111 @@ async fn a_traced_request_continues_its_trace_upstream_and_is_exported() {
     assert!(exported.windows(10).any(|w| w == b"GET /items"));
 }
 
+/// Any other client's `traceparent` is not continued: the request starts a
+/// trace of its own, linked to the client's, and the upstream receives the
+/// gateway's trace, not the client's.
+#[tokio::test]
+async fn an_untrusted_traceparent_starts_a_trace_linked_to_it() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let collector = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/traces"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&collector)
+        .await;
+    let upstream = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/items"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+        .mount(&upstream)
+        .await;
+    let (_dir, gateway) = traced_gateway(Some(&collector.uri()), &upstream.uri(), false).await;
+
+    let client_trace_id = "4bf92f3577b34da6a3ce929d0e0e4736";
+    let resp = gateway
+        .request_builder(reqwest::Method::GET, "/items")
+        .header(
+            "traceparent",
+            format!("00-{client_trace_id}-00f067aa0ba902b7-01"),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let trace_id = resp.headers()["x-trace-id"].to_str().unwrap().to_string();
+    assert_ne!(trace_id, client_trace_id, "a client chose the trace id");
+
+    let sent = &upstream.received_requests().await.unwrap()[0];
+    let traceparent = sent.headers["traceparent"].to_str().unwrap();
+    assert_eq!(
+        traceparent.split('-').nth(1),
+        Some(trace_id.as_str()),
+        "{traceparent}"
+    );
+
+    let client_bytes: Vec<u8> = (0..client_trace_id.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&client_trace_id[i..i + 2], 16).unwrap())
+        .collect();
+    let exported = exported_with(&collector, b"GET /items").await;
+    assert!(
+        exported.windows(16).any(|w| w == client_bytes.as_slice()),
+        "the request's span links to the client's trace"
+    );
+}
+
+/// Without an exporter, an untrusted client's `traceparent` and `tracestate`
+/// still reach no upstream.
+#[tokio::test]
+async fn an_untrusted_trace_context_does_not_reach_the_upstream() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let upstream = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/items"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+        .mount(&upstream)
+        .await;
+    let (_dir, gateway) = traced_gateway(None, &upstream.uri(), false).await;
+
+    let resp = gateway
+        .request_builder(reqwest::Method::GET, "/items")
+        .header(
+            "traceparent",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        )
+        .header("tracestate", "vendor=chosen")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+
+    let sent = &upstream.received_requests().await.unwrap()[0];
+    let forwarded = sent
+        .headers
+        .get("traceparent")
+        .map(|v| v.to_str().unwrap().to_string());
+    assert!(
+        forwarded
+            .as_deref()
+            .is_none_or(|v| !v.contains("4bf92f3577b34da6a3ce929d0e0e4736")),
+        "{forwarded:?}"
+    );
+    let tracestate = sent
+        .headers
+        .get("tracestate")
+        .map(|v| v.to_str().unwrap().to_string());
+    assert!(
+        tracestate
+            .as_deref()
+            .is_none_or(|v| !v.contains("vendor=chosen")),
+        "{tracestate:?}"
+    );
+}
+
 /// A request without a `traceparent` starts a trace; the upstream receives
 /// it, and the response names it.
 #[tokio::test]
@@ -406,7 +522,7 @@ async fn an_untraced_request_starts_a_trace_the_upstream_receives() {
         .respond_with(ResponseTemplate::new(200))
         .mount(&upstream)
         .await;
-    let (_dir, gateway) = traced_gateway(&collector.uri(), &upstream.uri()).await;
+    let (_dir, gateway) = traced_gateway(Some(&collector.uri()), &upstream.uri(), false).await;
 
     let resp = gateway.get("/items").await.unwrap();
     assert_eq!(resp.status(), 200);

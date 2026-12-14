@@ -1,5 +1,6 @@
 //! The request id and trace id a response carries: a client's well-formed
-//! ids are kept, anything else is replaced.
+//! request id is kept, and its trace id only from a trusted peer; anything
+//! else is replaced.
 
 use barbacane_test::TestGateway;
 
@@ -34,19 +35,42 @@ async fn ids(gateway: &TestGateway, request_id: &str, traceparent: &str) -> (Str
     (header("x-request-id"), header("x-trace-id"))
 }
 
+const CLIENT_TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+const CLIENT_TRACE_ID: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
+
 #[tokio::test]
-async fn well_formed_client_ids_are_kept() {
+async fn a_clients_request_id_is_kept_and_its_trace_id_is_not_adopted() {
     let gateway = TestGateway::from_spec(&fixture("minimal.yaml"))
         .await
         .expect("failed to start gateway");
-    let (request_id, trace_id) = ids(
-        &gateway,
-        "client-req-42",
-        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
-    )
-    .await;
+    let (request_id, trace_id) = ids(&gateway, "client-req-42", CLIENT_TRACEPARENT).await;
     assert_eq!(request_id, "client-req-42");
-    assert_eq!(trace_id, "4bf92f3577b34da6a3ce929d0e0e4736");
+    assert_ne!(trace_id, CLIENT_TRACE_ID, "a client chose the trace id");
+    assert_eq!(trace_id.len(), 32, "{trace_id}");
+}
+
+#[tokio::test]
+async fn a_trusted_proxys_trace_id_is_kept() {
+    let gateway = TestGateway::from_spec_with_env(
+        &fixture("minimal.yaml"),
+        &[("BARBACANE_TRUSTED_PROXIES", "127.0.0.1")],
+    )
+    .await
+    .expect("failed to start gateway");
+    let (_, trace_id) = ids(&gateway, "client-req-42", CLIENT_TRACEPARENT).await;
+    assert_eq!(trace_id, CLIENT_TRACE_ID);
+}
+
+#[tokio::test]
+async fn trust_client_trace_context_keeps_any_clients_trace_id() {
+    let gateway = TestGateway::from_spec_with_args(
+        &fixture("minimal.yaml"),
+        &["--trust-client-trace-context"],
+    )
+    .await
+    .expect("failed to start gateway");
+    let (_, trace_id) = ids(&gateway, "client-req-42", CLIENT_TRACEPARENT).await;
+    assert_eq!(trace_id, CLIENT_TRACE_ID);
 }
 
 #[tokio::test]
