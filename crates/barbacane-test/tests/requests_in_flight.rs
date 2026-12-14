@@ -5,6 +5,7 @@
 use std::time::{Duration, Instant};
 
 use barbacane_test::TestGateway;
+use futures_util::StreamExt;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -35,6 +36,17 @@ paths:
   /slow:
     get:
       operationId: slow
+      x-barbacane-dispatch:
+        name: http-upstream
+        config:
+          url: "{upstream}"
+          timeout: 10.0
+      responses:
+        "200":
+          description: OK
+  /upload:
+    post:
+      operationId: upload
       x-barbacane-dispatch:
         name: http-upstream
         config:
@@ -115,4 +127,53 @@ async fn a_request_past_the_cap_is_answered_503_at_once() {
     );
     let admitted = client.get(&url).send().await.expect("request after");
     assert_eq!(admitted.status(), 200);
+}
+
+/// A request takes its place under the cap once its body is read: bodies a
+/// client never finishes hold none, so other requests are still served.
+#[tokio::test]
+async fn unfinished_bodies_do_not_hold_the_cap() {
+    let upstream = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&upstream)
+        .await;
+    let (_temp, spec) = create_spec(&upstream.uri());
+    let gateway = TestGateway::from_spec_with_args(
+        spec.to_str().expect("path"),
+        &["--max-requests-in-flight", "2"],
+    )
+    .await
+    .expect("gateway");
+
+    let client = reqwest::Client::builder()
+        .http2_prior_knowledge()
+        .build()
+        .expect("client");
+    // Three uploads whose bodies send one chunk and never end.
+    let held: Vec<_> = (0..3)
+        .map(|_| {
+            let unfinished =
+                futures_util::stream::once(async { Ok::<_, std::io::Error>(b"partial".to_vec()) })
+                    .chain(futures_util::stream::pending());
+            tokio::spawn(
+                client
+                    .post(format!("{}/upload", gateway.base_url()))
+                    .body(reqwest::Body::wrap_stream(unfinished))
+                    .send(),
+            )
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let started = Instant::now();
+    let served = client
+        .get(format!("{}/slow", gateway.base_url()))
+        .send()
+        .await
+        .expect("a request beside the unfinished uploads");
+    assert_eq!(served.status(), 200, "after {:?}", started.elapsed());
+    for upload in held {
+        upload.abort();
+    }
 }

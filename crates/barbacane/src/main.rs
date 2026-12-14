@@ -1927,6 +1927,7 @@ impl Gateway {
                     )));
                 }
                 let is_ws_upgrade = is_websocket_handshake(&method_str, &headers);
+                let in_flight = req.extensions().get::<InFlight>().cloned();
 
                 let (body_bytes, upgrade_handle) = if is_ws_upgrade {
                     let permit = req.extensions().get::<ConnectionPermit>().cloned();
@@ -2006,6 +2007,35 @@ impl Gateway {
                 };
 
                 let request_size = body_bytes.len() as u64;
+
+                // A place under `--max-requests-in-flight`, taken once the body
+                // is read: a client that never finishes a body holds none, and
+                // the body deadline bounds it.
+                if let Some(in_flight) = &in_flight {
+                    match Arc::clone(&in_flight.cap).try_acquire_owned() {
+                        Ok(permit) => {
+                            let _ = in_flight.admission.set(permit);
+                        }
+                        Err(_) => {
+                            self.metrics.record_request_shed();
+                            let response = self.overloaded_response();
+                            self.record_request_metrics(
+                                &method_str,
+                                &route_path,
+                                &operation.api,
+                                response.status().as_u16(),
+                                request_size,
+                                0,
+                                start_time,
+                            );
+                            return Ok(box_full(Self::add_standard_headers(
+                                response,
+                                &request_id,
+                                &trace_id,
+                            )));
+                        }
+                    }
+                }
 
                 // Validate actual body size (in case content-length was missing or wrong)
                 if self.limits.validate_body_size(body_bytes.len()).is_err() {
@@ -3755,6 +3785,22 @@ impl Gateway {
             .status(StatusCode::REQUEST_TIMEOUT)
             .header("content-type", "application/problem+json")
             .header("connection", "close")
+            .body(Full::new(Bytes::from(body.to_string())))
+            .expect("valid response")
+    }
+
+    /// The 503 a request past `--max-requests-in-flight` is answered with.
+    fn overloaded_response(&self) -> Response<Full<Bytes>> {
+        let body = serde_json::json!({
+            "type": "urn:barbacane:error:overloaded",
+            "title": "Service Unavailable",
+            "status": 503,
+            "detail": "The gateway is handling as many requests as it takes; retry later.",
+        });
+        Response::builder()
+            .status(StatusCode::SERVICE_UNAVAILABLE)
+            .header("content-type", "application/problem+json")
+            .header("retry-after", "1")
             .body(Full::new(Bytes::from(body.to_string())))
             .expect("valid response")
     }
@@ -5601,20 +5647,13 @@ fn parse_max_requests_in_flight(value: &str) -> Result<usize, String> {
         .ok_or_else(|| format!("expected a whole number from 1 to {max}"))
 }
 
-/// The 503 a request past `--max-requests-in-flight` is answered with.
-fn overloaded_response() -> Response<AnyBody> {
-    let body = serde_json::json!({
-        "type": "urn:barbacane:error:overloaded",
-        "title": "Service Unavailable",
-        "status": 503,
-        "detail": "The gateway is handling as many requests as it takes; retry later.",
-    });
-    Response::builder()
-        .status(StatusCode::SERVICE_UNAVAILABLE)
-        .header("content-type", "application/problem+json")
-        .header("retry-after", "1")
-        .body(Full::new(Bytes::from(body.to_string())).boxed())
-        .expect("valid response")
+/// The cap on requests in flight, as a request carries it: a request takes a
+/// place once its body is read, before plugins run, and keeps it in
+/// `admission` until its response body is sent.
+#[derive(Clone)]
+struct InFlight {
+    cap: Arc<tokio::sync::Semaphore>,
+    admission: Arc<std::sync::OnceLock<tokio::sync::OwnedSemaphorePermit>>,
 }
 
 /// Default size of the plugin instance pool, in instances alive at once.
@@ -6303,24 +6342,24 @@ async fn run_serve(
                     let service = service_fn(move |mut req: Request<hyper::body::Incoming>| {
                         req.extensions_mut().insert(permit.clone());
                         let request = service_activity.request();
-                        let admitted = Arc::clone(&conn_in_flight).try_acquire_owned().ok();
+                        let admission = Arc::new(std::sync::OnceLock::new());
+                        req.extensions_mut().insert(InFlight {
+                            cap: Arc::clone(&conn_in_flight),
+                            admission: Arc::clone(&admission),
+                        });
                         let gateway = gateway_swap.load_full();
                         let client_addr = client_addr;
                         let trusted_proxies = Arc::clone(&conn_trusted_proxies);
                         async move {
-                            let Some(admitted) = admitted else {
-                                gateway.metrics.record_request_shed();
-                                drop(request);
-                                return Ok(overloaded_response());
-                            };
                             let response = gateway
                                 .handle_request(req, client_addr, &trusted_proxies, conn_tls)
                                 .await;
                             drop(request);
-                            // Counted until the response body is sent: a
-                            // streamed one keeps its plugin instances.
+                            // A request admitted under the cap keeps its place
+                            // until the response body is sent: a streamed one
+                            // keeps its plugin instances.
                             response.map(|response| {
-                                response.map(|body| idle::HoldingBody::new(body, admitted).boxed())
+                                response.map(|body| idle::HoldingBody::new(body, admission).boxed())
                             })
                         }
                     });
