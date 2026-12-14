@@ -18,6 +18,7 @@ function formatSchemas(schemas) {
         if (v.minimum !== undefined) parts.push(`minimum: ${v.minimum}`);
         if (v.maximum !== undefined) parts.push(`maximum: ${v.maximum}`);
         if (v.writeOnly) parts.push(`writeOnly: true`);
+        if (v.clientVisible) parts.push(`clientVisible: ${JSON.stringify(v.clientVisible)}`);
         return `      ${k}: { ${parts.join(", ")} },`;
       })
       .join("\n");
@@ -48,6 +49,44 @@ function getSchema() {
     description:
       "${description}",
   };
+}
+
+// The first env:// or file:// reference within a value, at any depth.
+function referenceIn(value) {
+  if (typeof value === "string") {
+    return value.startsWith("env://") || value.startsWith("file://") ? value : null;
+  }
+  const items = Array.isArray(value)
+    ? value
+    : value && typeof value === "object"
+      ? Object.values(value)
+      : [];
+  for (const item of items) {
+    const found = referenceIn(item);
+    if (found) return found;
+  }
+  return null;
+}
+
+// The first reference at the places \`visible\` marks as reaching the client:
+// true for the whole value, or a map of property names ("[]" for array items).
+function referenceAt(value, visible) {
+  if (visible === true) return referenceIn(value);
+  if (Array.isArray(value)) {
+    if (!visible["[]"]) return null;
+    for (const item of value) {
+      const found = referenceAt(item, visible["[]"]);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (!value || typeof value !== "object") return null;
+  for (const [key, nested] of Object.entries(visible)) {
+    if (key === "[]" || value[key] === undefined) continue;
+    const found = referenceAt(value[key], nested);
+    if (found) return found;
+  }
+  return null;
 }
 
 function runRule(input) {
@@ -112,6 +151,18 @@ ${kind === "Middleware" ? `
         });
       }
 
+      // A field whose value reaches the client cannot take a reference: the
+      // operator's environment would be sent to clients. Mirrors compiler E1076.
+      if (prop.clientVisible) {
+        const reference = referenceAt(value, prop.clientVisible);
+        if (reference) {
+          results.push({
+            message: \`Config field "\${key}" for ${kind.toLowerCase()} "\${pluginName}" reaches the client, so it cannot hold the reference "\${reference}"; write the value itself.\`,
+          });
+          continue;
+        }
+      }
+
       if (typeof value === "string" && (value.startsWith("env://") || value.startsWith("file://"))) {
         continue;
       }
@@ -161,6 +212,22 @@ function checkType(value, expectedType) {
 `;
 }
 
+// Where a property's value reaches the client, from the schema's
+// x-barbacane-client-visible marks: true for the whole value, or a map of the
+// nested properties ("[]" for array items) that do.
+function clientVisible(node) {
+  if (!node || typeof node !== "object") return undefined;
+  if (node["x-barbacane-client-visible"] === true) return true;
+  const nested = {};
+  for (const [key, child] of Object.entries(node.properties || {})) {
+    const visible = clientVisible(child);
+    if (visible) nested[key] = visible;
+  }
+  const items = clientVisible(node.items);
+  if (items) nested["[]"] = items;
+  return Object.keys(nested).length ? nested : undefined;
+}
+
 function replaceEnum(yaml, rulePattern, names) {
   const enumBlock = names.map((n) => `          - ${n}`).join("\n");
   const re = new RegExp(
@@ -204,6 +271,8 @@ for (const name of readdirSync(PLUGINS).sort()) {
     if (v.minimum !== undefined) prop.minimum = v.minimum;
     if (v.maximum !== undefined) prop.maximum = v.maximum;
     if (v.writeOnly === true) prop.writeOnly = true;
+    const visible = clientVisible(v);
+    if (visible) prop.clientVisible = visible;
     simplified.properties[k] = prop;
   }
 

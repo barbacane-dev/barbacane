@@ -13,6 +13,7 @@
       "description": "Allowed origins. Use [\"*\"] to allow any origin (not compatible with credentials). Supports wildcard patterns: \"*.example.com\" and \"https://*.example.com\" match https subdomain origins, \"http://*.example.com\" plaintext ones."
     },
     "allowed_methods": {
+      "x-barbacane-client-visible": true,
       "type": "array",
       "items": {
         "type": "string",
@@ -22,6 +23,7 @@
       "description": "Allowed HTTP methods for CORS requests"
     },
     "allowed_headers": {
+      "x-barbacane-client-visible": true,
       "type": "array",
       "items": {
         "type": "string"
@@ -30,6 +32,7 @@
       "description": "Allowed request headers. Use [\"*\"] to allow any header. Simple headers (Accept, Accept-Language, Content-Language, Content-Type) are always allowed."
     },
     "expose_headers": {
+      "x-barbacane-client-visible": true,
       "type": "array",
       "items": {
         "type": "string"

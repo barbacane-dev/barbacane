@@ -81,12 +81,14 @@ paths:
     out
 }
 
-fn mock_artifact(dir: &Path, signing_key: Option<&Path>) -> PathBuf {
+/// An artifact whose configuration holds a secret reference, in a field that
+/// stays on the gateway, so loading it resolves the secret.
+fn artifact_with_secret(dir: &Path, signing_key: Option<&Path>) -> PathBuf {
     compile(
         dir,
-        "mock",
-        &plugin("plugins/mock/mock.wasm"),
-        r#"{ status: 200, body: "env://CHECK_TEST_BODY" }"#,
+        "http-upstream",
+        &plugin("plugins/http-upstream/http-upstream.wasm"),
+        r#"{ url: "env://CHECK_TEST_URL" }"#,
         signing_key,
     )
 }
@@ -125,7 +127,7 @@ fn check(artifact: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
         .arg(artifact)
         .args(args)
         .env_remove("BARBACANE_TRUSTED_PUBKEY")
-        .env_remove("CHECK_TEST_BODY")
+        .env_remove("CHECK_TEST_URL")
         .env_remove("BARBACANE_MAX_UPSTREAM_RESPONSE_BYTES")
         .envs(envs.iter().copied())
         .output()
@@ -139,13 +141,13 @@ fn text(output: &Output) -> (String, String) {
     )
 }
 
-const SECRET: (&str, &str) = ("CHECK_TEST_BODY", "pong");
+const SECRET: (&str, &str) = ("CHECK_TEST_URL", "https://upstream.example");
 
 #[test]
 fn an_artifact_signed_by_the_pinned_key_passes() {
     let dir = tempfile::tempdir().expect("temp dir");
     let (key, public) = signing_key(dir.path(), "signing.der");
-    let artifact = mock_artifact(dir.path(), Some(&key));
+    let artifact = artifact_with_secret(dir.path(), Some(&key));
 
     let output = check(
         &artifact,
@@ -167,7 +169,7 @@ fn an_artifact_signed_by_another_key_fails() {
     let dir = tempfile::tempdir().expect("temp dir");
     let (key, _) = signing_key(dir.path(), "signing.der");
     let (_, other) = signing_key(dir.path(), "other.der");
-    let artifact = mock_artifact(dir.path(), Some(&key));
+    let artifact = artifact_with_secret(dir.path(), Some(&key));
 
     let output = check(
         &artifact,
@@ -185,7 +187,7 @@ fn an_ml_dsa_87_signed_artifact_passes_only_with_its_key() {
     let dir = tempfile::tempdir().expect("temp dir");
     let (key, public) = signing_key_of(dir.path(), "signing.der", "ml-dsa-87");
     assert!(public.starts_with("ml-dsa-87:"), "{public}");
-    let artifact = mock_artifact(dir.path(), Some(&key));
+    let artifact = artifact_with_secret(dir.path(), Some(&key));
 
     let output = check(
         &artifact,
@@ -216,7 +218,7 @@ fn an_ml_dsa_87_signed_artifact_passes_only_with_its_key() {
 #[test]
 fn an_unsigned_artifact_passes_only_with_allow_unsigned() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let artifact = mock_artifact(dir.path(), None);
+    let artifact = artifact_with_secret(dir.path(), None);
 
     let refused = check(&artifact, &[], &[SECRET]);
     let (_, stderr) = text(&refused);
@@ -240,13 +242,13 @@ fn an_unsigned_artifact_passes_only_with_allow_unsigned() {
 #[test]
 fn an_unresolved_secret_exits_13_as_serve_does() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let artifact = mock_artifact(dir.path(), None);
+    let artifact = artifact_with_secret(dir.path(), None);
 
     let output = check(&artifact, &["--allow-unsigned"], &[]);
     let (stdout, stderr) = text(&output);
     assert_eq!(output.status.code(), Some(13), "{stdout}{stderr}");
     assert!(
-        stderr.contains("failed to resolve secrets") && stderr.contains("CHECK_TEST_BODY"),
+        stderr.contains("failed to resolve secrets") && stderr.contains("CHECK_TEST_URL"),
         "{stderr}"
     );
 }
@@ -256,7 +258,7 @@ fn an_unresolved_secret_exits_13_as_serve_does() {
 #[test]
 fn an_invalid_upstream_response_cap_fails() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let artifact = mock_artifact(dir.path(), None);
+    let artifact = artifact_with_secret(dir.path(), None);
 
     for value in ["16MiB", "-1", "0", " 1"] {
         let output = check(

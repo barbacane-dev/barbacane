@@ -66,6 +66,8 @@ An artifact compiled without a manifest, with `barbacane_compiler::compile` from
 
 An `env://` reference may not name the data plane's own settings (`BARBACANE_*`); the data plane refuses to load a configuration that does. Put the value in another variable and name that one.
 
+A field whose value reaches the client, such as a `mock` body, a response header, a `redirect` target or a deny message, no longer takes an `env://` or `file://` reference: compilation fails with `E1076`. The [secrets guide](secrets.md#fields-the-client-receives) lists the fields. Write the value in the spec.
+
 ### TLS 1.3 by default
 
 - A TLS listener accepts TLS 1.3 only, where it also accepted TLS 1.2. A client that speaks only TLS 1.2 fails the handshake; `--tls-min-version 1.2` admits it again, with classical key exchange, since post-quantum key exchange needs TLS 1.3. After the upgrade, `barbacane_tls_handshake_failures_total{reason="incompatible"}` counts the clients refused.

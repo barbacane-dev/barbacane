@@ -1,0 +1,30 @@
+openapi: "3.1.0"
+info:
+  title: References the client never receives
+  version: "1.0.0"
+# References in fields that stay on the gateway (an upstream token, a redirect
+# rule's path, a context value) are clean; only fields whose value reaches the
+# client refuse them (compiler error E1076).
+paths:
+  /proxy:
+    get:
+      operationId: proxy
+      x-barbacane-middlewares:
+        - name: redirect
+          config:
+            rules:
+              - path: "env://LEGACY_PATH"
+                target: /proxy
+        - name: cel
+          config:
+            expression: "true"
+            on_match:
+              set_context:
+                tenant: "env://TENANT"
+      x-barbacane-dispatch:
+        name: mock
+        config:
+          body: "ok"
+      responses:
+        "200":
+          description: OK

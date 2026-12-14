@@ -165,6 +165,26 @@ reference, so credentials are never baked into the compiled artifact. The
 detection is nested-aware (arrays and maps of objects). Do **not** mark
 non-secret fields (e.g. a message-key expression) `writeOnly`.
 
+#### Marking the fields clients receive
+
+Mark a field whose value your plugin sends to clients (a response body or
+header, a redirect target, an error detail) with
+`"x-barbacane-client-visible": true`:
+
+```json
+"message": {
+  "type": "string",
+  "x-barbacane-client-visible": true,
+  "description": "Detail of the 403 response"
+}
+```
+
+`barbacane compile` then refuses an `env://` or `file://` reference anywhere in
+the field's value (**E1076**), and the vacuum linter flags it: the reference
+would hand the operator's environment, or a secret file, to whoever calls the
+route. The mark applies to the whole value, so marking an object covers every
+string in it.
+
 #### Declaring the request headers your plugin reads
 
 A request carries only the headers its operation admits, and everything else is

@@ -287,6 +287,7 @@ plugins and builds an artifact.
 | E1073 | Schema | A request body schema the gateway does not apply: one for a content type other than JSON and form bodies, or an AsyncAPI message payload in a format other than JSON Schema (warning) |
 | E1074 | Security | An operation's `security` requirement names scopes for a scheme an authentication middleware in its chain reads, and no middleware lists them in `required_scopes`, so a token without them is admitted (warning) |
 | E1075 | Manifest | A plugin publishes a config schema the validator cannot build, so its configuration is not checked (warning) |
+| E1076 | Security | A plugin config field whose value reaches the client (one its schema marks `x-barbacane-client-visible`: a response body or header, a redirect target, a deny message) holds an `env://` or `file://` reference |
 | E1080 | WAF | `x-barbacane-waf` cannot be enforced: no `ruleset`, a rule set that is missing or unreadable, a rule it cannot run, or a key or value it does not read |
 | W1080 | WAF | A rule of the WAF rule set is skipped, as `unsupported_rules` allows (warning) |
 

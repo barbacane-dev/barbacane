@@ -1111,7 +1111,10 @@ fn compile_inner(
     // failure this check exists to end.
     let mut plugin_validators: HashMap<&str, jsonschema::Validator> = HashMap::new();
     for (name, schema) in &plugin_schemas {
-        match jsonschema::options().build(schema) {
+        match jsonschema::options()
+            .with_keyword(CLIENT_VISIBLE_KEYWORD, client_visible_keyword)
+            .build(schema)
+        {
             Ok(validator) => {
                 plugin_validators.insert(*name, validator);
             }
@@ -1460,10 +1463,22 @@ fn compile_inner(
                 let Some(validator) = plugin_validators.get(key.as_str()) else {
                     continue;
                 };
-                if let Some(error) = validator
+                let errors: Vec<_> = validator
                     .iter_errors(config)
-                    .find(|e| !judges_a_runtime_reference(e))
-                {
+                    .filter(|e| !judges_a_runtime_reference(e))
+                    .collect();
+                if let Some(error) = errors.iter().find(|e| {
+                    matches!(
+                        e.kind,
+                        jsonschema::error::ValidationErrorKind::Custom { .. }
+                    )
+                }) {
+                    return Err(CompileError::SecretReachesClient(format!(
+                        "{location}: plugin '{name}' config at '{}': {error}",
+                        error.instance_path
+                    )));
+                }
+                if let Some(error) = errors.first() {
                     return Err(CompileError::InvalidPluginConfig(
                         name.clone(),
                         format!("{location}: {error}"),
@@ -2204,6 +2219,73 @@ pub fn collect_writeonly_fields(schema: &serde_json::Value) -> std::collections:
 /// `vault://`, `aws-sm://` and `k8s://` only to refuse them, so they are
 /// checked here like any other string.
 const RUNTIME_REFERENCE_PREFIXES: &[&str] = &["env://", "file://"];
+
+/// The config-schema keyword marking a field whose value reaches the client:
+/// a response body or header, a redirect target, an error detail. Set to
+/// `true`, it refuses an `env://` or `file://` reference anywhere in the
+/// field's value (E1076).
+pub const CLIENT_VISIBLE_KEYWORD: &str = "x-barbacane-client-visible";
+
+/// The validator of [`CLIENT_VISIBLE_KEYWORD`].
+struct ClientVisible {
+    marked: bool,
+}
+
+/// The first runtime reference within `value`, at any depth.
+fn runtime_reference_in(value: &serde_json::Value) -> Option<&str> {
+    match value {
+        serde_json::Value::String(s) => RUNTIME_REFERENCE_PREFIXES
+            .iter()
+            .any(|p| s.starts_with(p))
+            .then_some(s.as_str()),
+        serde_json::Value::Array(items) => items.iter().find_map(runtime_reference_in),
+        serde_json::Value::Object(map) => map.values().find_map(runtime_reference_in),
+        _ => None,
+    }
+}
+
+impl jsonschema::Keyword for ClientVisible {
+    fn validate<'i>(
+        &self,
+        instance: &'i serde_json::Value,
+        location: &jsonschema::paths::LazyLocation,
+    ) -> Result<(), jsonschema::ValidationError<'i>> {
+        match runtime_reference_in(instance).filter(|_| self.marked) {
+            Some(reference) => Err(jsonschema::ValidationError::custom(
+                jsonschema::paths::Location::new(),
+                location.into(),
+                instance,
+                format!(
+                    "{reference:?} would be resolved into what clients receive; \
+                     write the value itself"
+                ),
+            )),
+            None => Ok(()),
+        }
+    }
+
+    fn is_valid(&self, instance: &serde_json::Value) -> bool {
+        !self.marked || runtime_reference_in(instance).is_none()
+    }
+}
+
+// The signature is the one `jsonschema::ValidationOptions::with_keyword` takes.
+#[allow(clippy::result_large_err)]
+fn client_visible_keyword<'a>(
+    _parent: &'a serde_json::Map<String, serde_json::Value>,
+    value: &'a serde_json::Value,
+    path: jsonschema::paths::Location,
+) -> Result<Box<dyn jsonschema::Keyword>, jsonschema::ValidationError<'a>> {
+    match value {
+        serde_json::Value::Bool(marked) => Ok(Box::new(ClientVisible { marked: *marked })),
+        _ => Err(jsonschema::ValidationError::custom(
+            jsonschema::paths::Location::new(),
+            path,
+            value,
+            format!("{CLIENT_VISIBLE_KEYWORD} takes true or false"),
+        )),
+    }
+}
 
 /// True when a schema error only says a runtime reference, such as
 /// `env://UPSTREAM_URL`, does not look like the value it stands for. The value
@@ -5599,6 +5681,70 @@ paths:
         let codes: Vec<&str> = warnings.iter().map(|w| w.code.as_str()).collect();
         assert_eq!(codes, ["E1075"], "{warnings:?}");
         assert!(warnings[0].message.contains("plugin 'mock'"));
+    }
+
+    /// A reference in a field the client receives would send the operator's
+    /// environment to anyone calling the route (E1076); the same reference in
+    /// a field that stays on the gateway compiles.
+    #[test]
+    fn a_secret_reference_in_a_field_the_client_receives_is_refused() {
+        let temp = TempDir::new().unwrap();
+        let mock = || PluginBundle {
+            name: "mock".to_string(),
+            version: "1.0.0".to_string(),
+            plugin_type: "dispatcher".to_string(),
+            category: Some("dispatcher".to_string()),
+            implements: vec![],
+            wasm_bytes: crate::abi::test_module("dispatcher"),
+            body_access: false,
+            host_functions: vec![],
+            limits: DeclaredLimits::default(),
+            secret_fields: vec![],
+            config_schema: Some(serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "body": { "type": "string", "x-barbacane-client-visible": true },
+                    "headers": {
+                        "type": "object",
+                        "additionalProperties": { "type": "string" },
+                        "x-barbacane-client-visible": true
+                    },
+                    "upstream_token": { "type": "string" }
+                }
+            })),
+        };
+        let compile_config = |name: &str, config: &str| {
+            let spec_path = create_test_spec(
+                temp.path(),
+                &format!("{name}.yaml"),
+                &format!(
+                    "openapi: \"3.1.0\"\ninfo: {{ title: T, version: \"1\" }}\npaths:\n  /x:\n    get:\n      x-barbacane-dispatch:\n        name: mock\n        config: {config}\n"
+                ),
+            );
+            compile(
+                &[spec_path.as_path()],
+                &[mock()],
+                &temp.path().join(format!("{name}.bca")),
+                &CompileOptions::default(),
+            )
+        };
+
+        for (name, config) in [
+            ("body", r#"{ body: "env://AWS_SECRET_ACCESS_KEY" }"#),
+            ("file", r#"{ body: "file:///run/secrets/db" }"#),
+            ("header", r#"{ headers: { x-leak: "env://DATABASE_URL" } }"#),
+        ] {
+            let err = compile_config(name, config).expect_err(name);
+            let message = err.to_string();
+            assert!(message.starts_with("E1076"), "{name}: {message}");
+            assert!(message.contains("plugin 'mock'"), "{name}: {message}");
+        }
+        for (name, config) in [
+            ("kept", r#"{ upstream_token: "env://UPSTREAM_TOKEN" }"#),
+            ("literal", r#"{ body: "ok", headers: { x-env: "prod" } }"#),
+        ] {
+            compile_config(name, config).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
     }
 
     /// A body schema the gateway does not apply is reported (E1073).

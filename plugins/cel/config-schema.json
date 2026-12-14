@@ -13,6 +13,7 @@
       "description": "CEL expression that must evaluate to a boolean. Has access to a `request` object with fields: `method`, `path`, `query`, `headers`, `body`, `client_ip`, `path_params`, `consumer`, `claims`."
     },
     "deny_message": {
+      "x-barbacane-client-visible": true,
       "type": "string",
       "description": "Custom message returned in the 403 Forbidden response body when the expression evaluates to false (access-control mode only; ignored when `on_match` is set).",
       "default": "Access denied by policy"
@@ -30,6 +31,7 @@
           }
         },
         "deny": {
+          "x-barbacane-client-visible": true,
           "type": "object",
           "description": "Reject the request with the given problem+json status and code when the expression is true. The type is `urn:barbacane:policy:<code>`, outside the gateway's `urn:barbacane:error:*` types, and `code` is also a field of the response body.",
           "required": ["code"],

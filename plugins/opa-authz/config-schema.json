@@ -29,6 +29,7 @@
       "default": true
     },
     "deny_message": {
+      "x-barbacane-client-visible": true,
       "type": "string",
       "description": "Custom message returned in the 403 Forbidden response body when OPA denies access.",
       "default": "Authorization denied by policy"

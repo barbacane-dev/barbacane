@@ -10,6 +10,7 @@
       "description": "Map upstream status codes to new status codes (e.g., 200 → 201)"
     },
     "headers": {
+      "x-barbacane-client-visible": true,
       "type": "object",
       "additionalProperties": false,
       "description": "Response header transformations",
@@ -37,6 +38,7 @@
       }
     },
     "body": {
+      "x-barbacane-client-visible": true,
       "type": "object",
       "additionalProperties": false,
       "description": "JSON body transformations using JSON Pointer (RFC 6901)",

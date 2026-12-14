@@ -20,6 +20,7 @@
       "description": "Message key expression (supports $request.header.X-Key, $request.path.id, or literal value)"
     },
     "ack_response": {
+      "x-barbacane-client-visible": true,
       "type": "object",
       "additionalProperties": false,
       "description": "Custom 202 Accepted response",

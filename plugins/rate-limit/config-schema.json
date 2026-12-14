@@ -16,6 +16,7 @@
       "description": "Window duration in seconds"
     },
     "policy_name": {
+      "x-barbacane-client-visible": true,
       "type": "string",
       "default": "default",
       "description": "Policy name for RateLimit-Policy header"
