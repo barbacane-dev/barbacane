@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.10] - 2026-12-14
+
+Eleven security advisories are fixed, found by the third round of an in-house penetration test of a running gateway and by an independent code audit before 1.0.0: [GHSA-9qgp-xh7p-qhm3](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-9qgp-xh7p-qhm3) (high), [GHSA-7rg6-pxcw-rg3q](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-7rg6-pxcw-rg3q) (high), [GHSA-c6w5-r37p-c7qr](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-c6w5-r37p-c7qr) (medium), [GHSA-8gvm-jw4v-ph5f](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-8gvm-jw4v-ph5f) (medium), [GHSA-7fc4-4x8g-76q8](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-7fc4-4x8g-76q8) (medium), [GHSA-5f7g-jf26-v583](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-5f7g-jf26-v583) (medium), [GHSA-7g76-p75w-qw77](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-7g76-p75w-qw77) (medium), [GHSA-5x95-rqrf-qx4r](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-5x95-rqrf-qx4r) (medium), [GHSA-q53c-vjv4-pm54](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-q53c-vjv4-pm54) (medium), [GHSA-qgc6-f488-hm32](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-qgc6-f488-hm32) (medium) and [GHSA-mhhc-8w4v-hx9j](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-mhhc-8w4v-hx9j) (low). Artifacts must be recompiled (format 10), and a connected data plane that pins a key loads only signed deployments, so deploy again once the control plane is upgraded. Specs that compiled before can fail: an unknown `x-barbacane-*` extension (`E1015`), a secret reference in a field the client receives (`E1076`), and the checks listed below. Each breaking change has an **Upgrade note (breaking)** below, and the [migration guide](docs/guide/migrating-to-1.0.md) covers them.
+
 ### Security
 
 - **data plane**: a raw `\` in a request path is escaped as `%5C` in the path plugins and the upstream receive, as other bytes a path segment may not hold unescaped are, and a path parameter holding one answers 400 unless `x-barbacane-allow-encoded-slashes` is set, so the upstream's URL parser can no longer turn it into a `/` that reaches another operation ([GHSA-9qgp-xh7p-qhm3](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-9qgp-xh7p-qhm3)).
@@ -1454,7 +1458,8 @@ Headline: AI gateway extensions land — caller-owned model, glob-based dynamic 
 - Comprehensive documentation
 - GitHub Actions CI
 
-[Unreleased]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.9...HEAD
+[Unreleased]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.10...HEAD
+[1.0.0-rc.10]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.9...v1.0.0-rc.10
 [1.0.0-rc.9]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.8...v1.0.0-rc.9
 [1.0.0-rc.8]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.7...v1.0.0-rc.8
 [1.0.0-rc.7]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.6...v1.0.0-rc.7
