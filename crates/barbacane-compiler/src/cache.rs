@@ -65,30 +65,41 @@ impl PluginCache {
         self.cache_dir.join(Self::cache_key(url))
     }
 
-    /// Look up a cached plugin.
-    ///
-    /// If `expected_sha256` is provided, validates the cached WASM against it.
-    /// Returns `None` on cache miss or checksum mismatch.
-    pub fn get(&self, url: &str, expected_sha256: Option<&str>) -> Option<CachedPlugin> {
+    /// Look up a cached plugin whose wasm matches `wasm_sha256`, and whose
+    /// `plugin.toml`, if the entry holds one, matches `toml_sha256`. `None`
+    /// on a miss, a mismatch, or a cached `plugin.toml` the caller did not pin.
+    pub fn get(
+        &self,
+        url: &str,
+        wasm_sha256: &str,
+        toml_sha256: Option<&str>,
+    ) -> Option<CachedPlugin> {
         let dir = self.entry_dir(url);
-        let wasm_path = dir.join("plugin.wasm");
-        let wasm_bytes = std::fs::read(&wasm_path).ok()?;
+        let wasm_bytes = std::fs::read(dir.join("plugin.wasm")).ok()?;
+        let actual = hex::encode(digest(&SHA256, &wasm_bytes));
+        if actual != wasm_sha256 {
+            tracing::warn!(
+                url,
+                expected = wasm_sha256,
+                actual,
+                "cached plugin checksum mismatch, will re-download"
+            );
+            return None;
+        }
 
-        // Validate checksum if provided
-        if let Some(expected) = expected_sha256 {
-            let actual = hex::encode(digest(&SHA256, &wasm_bytes));
-            if actual != expected {
+        let plugin_toml = std::fs::read_to_string(dir.join("plugin.toml")).ok();
+        match (&plugin_toml, toml_sha256) {
+            (None, None) => {}
+            (Some(toml), Some(expected))
+                if hex::encode(digest(&SHA256, toml.as_bytes())) == expected => {}
+            _ => {
                 tracing::warn!(
                     url,
-                    expected,
-                    actual,
-                    "cached plugin checksum mismatch, will re-download"
+                    "cached plugin.toml is not the pinned one, will re-download"
                 );
                 return None;
             }
         }
-
-        let plugin_toml = std::fs::read_to_string(dir.join("plugin.toml")).ok();
 
         Some(CachedPlugin {
             wasm_bytes,
@@ -145,58 +156,84 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
+    const URL: &str = "https://example.com/plugin.wasm";
+    const WASM: [u8; 8] = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+    const TOML: &str = "[plugin]\nname = \"test\"\nversion = \"1.0.0\"\ntype = \"middleware\"";
+
     fn test_cache() -> (TempDir, PluginCache) {
         let temp = TempDir::new().expect("tempdir");
         let cache = PluginCache::with_dir(temp.path().join("cache")).expect("cache");
         (temp, cache)
     }
 
+    fn sha(bytes: &[u8]) -> String {
+        hex::encode(digest(&SHA256, bytes))
+    }
+
     #[test]
     fn cache_miss_returns_none() {
         let (_temp, cache) = test_cache();
-        assert!(cache.get("https://example.com/plugin.wasm", None).is_none());
+        assert!(cache.get(URL, &sha(&WASM), None).is_none());
     }
 
     #[test]
-    fn cache_put_and_get() {
+    fn a_pinned_entry_is_served_with_its_pinned_plugin_toml() {
         let (_temp, cache) = test_cache();
-        let url = "https://example.com/plugin.wasm";
-        let wasm = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
-        let toml_content = "[plugin]\nname = \"test\"\nversion = \"1.0.0\"\ntype = \"middleware\"";
+        cache.put(URL, &WASM, Some(TOML)).expect("put");
 
-        cache.put(url, &wasm, Some(toml_content)).expect("put");
-
-        let cached = cache.get(url, None).expect("cache hit");
-        assert_eq!(cached.wasm_bytes, wasm);
-        assert_eq!(cached.plugin_toml.as_deref(), Some(toml_content));
+        let cached = cache
+            .get(URL, &sha(&WASM), Some(&sha(TOML.as_bytes())))
+            .expect("cache hit");
+        assert_eq!(cached.wasm_bytes, WASM);
+        assert_eq!(cached.plugin_toml.as_deref(), Some(TOML));
     }
 
     #[test]
-    fn cache_sha256_mismatch_invalidates() {
+    fn a_wasm_that_is_not_the_pinned_one_is_a_miss() {
         let (_temp, cache) = test_cache();
-        let url = "https://example.com/plugin.wasm";
-        let wasm = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+        cache.put(URL, &WASM, None).expect("put");
 
-        cache.put(url, &wasm, None).expect("put");
-
-        // Wrong checksum should miss
-        assert!(cache.get(url, Some("deadbeef")).is_none());
-
-        // Correct checksum should hit
-        let correct = hex::encode(digest(&SHA256, &wasm));
-        assert!(cache.get(url, Some(&correct)).is_some());
+        assert!(cache.get(URL, "deadbeef", None).is_none());
+        assert!(cache.get(URL, &sha(&WASM), None).is_some());
     }
 
     #[test]
-    fn cache_without_plugin_toml() {
+    fn a_cached_plugin_toml_is_served_only_when_pinned() {
         let (_temp, cache) = test_cache();
-        let url = "https://example.com/plugin.wasm";
-        let wasm = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+        cache.put(URL, &WASM, Some(TOML)).expect("put");
 
-        cache.put(url, &wasm, None).expect("put");
+        assert!(
+            cache.get(URL, &sha(&WASM), None).is_none(),
+            "an unpinned plugin.toml"
+        );
+        assert!(
+            cache.get(URL, &sha(&WASM), Some("deadbeef")).is_none(),
+            "another plugin.toml"
+        );
+    }
 
-        let cached = cache.get(url, None).expect("cache hit");
-        assert_eq!(cached.wasm_bytes, wasm);
+    #[test]
+    fn a_plugin_toml_written_into_the_cache_is_not_served() {
+        let (temp, cache) = test_cache();
+        cache.put(URL, &WASM, Some(TOML)).expect("put");
+        let entry = temp.path().join("cache").join(PluginCache::cache_key(URL));
+        std::fs::write(entry.join("plugin.toml"), "[plugin]\nbody_access = true\n")
+            .expect("tamper");
+
+        assert!(cache
+            .get(URL, &sha(&WASM), Some(&sha(TOML.as_bytes())))
+            .is_none());
+    }
+
+    #[test]
+    fn a_pinned_plugin_toml_missing_from_the_entry_is_a_miss() {
+        let (_temp, cache) = test_cache();
+        cache.put(URL, &WASM, None).expect("put");
+
+        assert!(cache
+            .get(URL, &sha(&WASM), Some(&sha(TOML.as_bytes())))
+            .is_none());
+        let cached = cache.get(URL, &sha(&WASM), None).expect("cache hit");
         assert!(cached.plugin_toml.is_none());
     }
 }

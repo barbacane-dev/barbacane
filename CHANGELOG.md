@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - **cli**: `barbacane init` creates only the files that do not exist and keeps the rest, never writes through a symlink, and refuses a `plugins` or `specs` entry that is a symlink; it wrote `barbacane.yaml`, `specs/api.yaml` and `.gitignore` over an existing project's, and through a symlink to wherever it pointed ([GHSA-p9cf-rv45-m9f9](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-p9cf-rv45-m9f9)).
+- **compiler**: a remote plugin is downloaded over HTTPS only, redirects included, and read from the cache only when `barbacane.yaml` pins it: its `.wasm` with `sha256`, and its `plugin.toml`, which declares its capabilities and limits, with the new `plugin_toml_sha256`. A redirect could lead a download to plain HTTP, the `plugin.toml` was never checked, and an unpinned plugin was taken from the cache as found, so whoever could write `~/.barbacane/cache/plugins` chose it. Anything unpinned is downloaded on every compile, with a warning naming the digests to pin. `barbacane init --fetch-plugins` downloads over HTTPS only too ([GHSA-p9cf-rv45-m9f9](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-p9cf-rv45-m9f9)).
 
 ## [1.0.0-rc.11] - 2026-12-14
 

@@ -46,6 +46,8 @@ fn client() -> Result<&'static reqwest::blocking::Client, CompileError> {
                 .name("barbacane-http-init".into())
                 .spawn(|| {
                     reqwest::blocking::Client::builder()
+                        // Every request and redirect stays on HTTPS.
+                        .https_only(true)
                         .connect_timeout(Duration::from_secs(30))
                         .timeout(Duration::from_secs(120))
                         .user_agent(format!("barbacane-compiler/{}", env!("CARGO_PKG_VERSION")))
@@ -172,6 +174,39 @@ fn download_plugin_blocking(url: &str) -> Result<DownloadResult, CompileError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_client_never_sends_a_plain_http_request() {
+        // A redirect to http:// goes through the same check as a first request.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!(
+            "http://{}/plugin.wasm",
+            listener.local_addr().expect("addr")
+        );
+        let server = std::thread::spawn(move || {
+            listener.set_nonblocking(true).expect("nonblocking");
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while std::time::Instant::now() < deadline {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    use std::io::Write;
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n");
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            false
+        });
+
+        let sent = std::thread::spawn(move || client().map(|c| c.get(&url).send().is_ok()))
+            .join()
+            .expect("request thread");
+
+        assert!(
+            !server.join().expect("server thread"),
+            "a plain-HTTP request reached the server"
+        );
+        assert!(matches!(sent, Ok(false)));
+    }
 
     #[test]
     fn reject_http_url() {

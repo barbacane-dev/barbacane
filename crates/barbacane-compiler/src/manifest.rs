@@ -357,6 +357,21 @@ fn resolve_url_plugin(
     url_source: &UrlSource,
     no_cache: bool,
 ) -> Result<(Vec<u8>, Option<String>), CompileError> {
+    let cache = if no_cache {
+        None
+    } else {
+        Some(PluginCache::new()?)
+    };
+    resolve_url_plugin_with(name, url_source, cache.as_ref(), download::download_plugin)
+}
+
+/// [`resolve_url_plugin`] with the cache, if any, and the download given.
+fn resolve_url_plugin_with(
+    name: &str,
+    url_source: &UrlSource,
+    cache: Option<&PluginCache>,
+    download: impl Fn(&str) -> Result<download::DownloadResult, CompileError>,
+) -> Result<(Vec<u8>, Option<String>), CompileError> {
     let url = &url_source.url;
 
     if !url.starts_with("https://") {
@@ -365,31 +380,60 @@ fn resolve_url_plugin(
         )));
     }
 
-    // Check cache (unless --no-cache)
-    if !no_cache {
-        let cache = PluginCache::new()?;
-        if let Some(cached) = cache.get(url, url_source.sha256.as_deref()) {
+    // Only a pinned plugin is read from, or written to, the cache: anyone who
+    // can write the cache would otherwise choose an unpinned one.
+    let pinned = url_source.sha256.as_deref();
+    if let (Some(cache), Some(wasm_sha256)) = (cache, pinned) {
+        if let Some(cached) = cache.get(url, wasm_sha256, url_source.plugin_toml_sha256.as_deref())
+        {
             tracing::info!(name, url, "using cached plugin");
             return Ok((cached.wasm_bytes, cached.plugin_toml));
         }
     }
 
-    // Download
-    let downloaded = download::download_plugin(url)?;
+    let downloaded = download(url)?;
 
-    // Verify checksum if provided
-    if let Some(expected) = &url_source.sha256 {
-        let actual = hex::encode(digest(&SHA256, &downloaded.wasm_bytes));
-        if actual != *expected {
+    let wasm_digest = hex::encode(digest(&SHA256, &downloaded.wasm_bytes));
+    if let Some(expected) = pinned {
+        if wasm_digest != expected {
             return Err(CompileError::PluginResolution(format!(
-                "plugin '{name}' checksum mismatch: expected {expected}, got {actual}"
+                "plugin '{name}' checksum mismatch: expected {expected}, got {wasm_digest}"
             )));
         }
     }
+    let toml_digest = downloaded
+        .plugin_toml
+        .as_deref()
+        .map(|toml| hex::encode(digest(&SHA256, toml.as_bytes())));
+    if let Some(expected) = &url_source.plugin_toml_sha256 {
+        match &toml_digest {
+            Some(actual) if actual == expected => {}
+            Some(actual) => {
+                return Err(CompileError::PluginResolution(format!(
+                    "plugin '{name}' plugin.toml checksum mismatch: expected {expected}, got \
+                     {actual}"
+                )))
+            }
+            None => {
+                return Err(CompileError::PluginResolution(format!(
+                    "plugin '{name}' pins plugin_toml_sha256, but no plugin.toml was found \
+                     beside {url}"
+                )))
+            }
+        }
+    }
+    if pinned.is_none() || (toml_digest.is_some() && url_source.plugin_toml_sha256.is_none()) {
+        tracing::warn!(
+            name,
+            url,
+            sha256 = %wasm_digest,
+            plugin_toml_sha256 = toml_digest.as_deref().unwrap_or("none"),
+            "remote plugin not fully pinned: it is downloaded on every compile; pin it \
+             with these digests to check it and cache it"
+        );
+    }
 
-    // Store in cache (unless --no-cache)
-    if !no_cache {
-        let cache = PluginCache::new()?;
+    if let (Some(cache), Some(_)) = (cache, pinned) {
         cache.put(
             url,
             &downloaded.wasm_bytes,
@@ -441,9 +485,13 @@ pub struct PathSource {
 pub struct UrlSource {
     /// HTTPS URL to the .wasm file.
     pub url: String,
-    /// Optional SHA-256 checksum for integrity verification.
+    /// SHA-256 of the .wasm file. Only a pinned plugin is read from the cache.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    /// SHA-256 of the plugin's `plugin.toml` sidecar. Only a pinned sidecar
+    /// is read from the cache.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin_toml_sha256: Option<String>,
     /// Limits that replace the plugin's own, key by key.
     #[serde(skip_serializing_if = "DeclaredLimits::is_empty")]
     pub limits: DeclaredLimits,
@@ -508,8 +556,8 @@ enum EntryError {
     Limits(String),
 }
 
-/// Read one plugin entry: `path`, or `url` with an optional `sha256`, and
-/// optional `limits`.
+/// Read one plugin entry: `path`, or `url` with optional `sha256` and
+/// `plugin_toml_sha256`, and optional `limits`.
 fn parse_plugin_entry(entry: serde_json::Value) -> Result<PluginSource, EntryError> {
     let format = |reason: &str| EntryError::Format(reason.to_string());
     let serde_json::Value::Object(entry) = entry else {
@@ -518,12 +566,14 @@ fn parse_plugin_entry(entry: serde_json::Value) -> Result<PluginSource, EntryErr
     let mut path = None;
     let mut url = None;
     let mut sha256 = None;
+    let mut plugin_toml_sha256 = None;
     let mut limits = DeclaredLimits::default();
     for (key, value) in entry {
         match (key.as_str(), value) {
             ("path", serde_json::Value::String(v)) => path = Some(v),
             ("url", serde_json::Value::String(v)) => url = Some(v),
             ("sha256", serde_json::Value::String(v)) => sha256 = Some(v),
+            ("plugin_toml_sha256", serde_json::Value::String(v)) => plugin_toml_sha256 = Some(v),
             ("limits", serde_json::Value::Object(object)) => {
                 limits = DeclaredLimits::from_json(&object).map_err(EntryError::Limits)?;
             }
@@ -532,25 +582,26 @@ fn parse_plugin_entry(entry: serde_json::Value) -> Result<PluginSource, EntryErr
                     "limits are a mapping of memory_mib, fuel and timeout_ms".into(),
                 ))
             }
-            ("path" | "url" | "sha256", _) => {
+            ("path" | "url" | "sha256" | "plugin_toml_sha256", _) => {
                 return Err(EntryError::Format(format!("`{key}` must be a string")))
             }
             (other, _) => {
                 return Err(EntryError::Format(format!(
                     "unknown key `{other}`; a plugin entry takes `path` or `url`, `sha256` \
-                     with `url`, and `limits`"
+                     and `plugin_toml_sha256` with `url`, and `limits`"
                 )))
             }
         }
     }
     match (path, url) {
-        (Some(path), None) if sha256.is_none() => {
+        (Some(path), None) if sha256.is_none() && plugin_toml_sha256.is_none() => {
             Ok(PluginSource::Path(PathSource { path, limits }))
         }
-        (Some(_), None) => Err(format("`sha256` goes with `url`")),
+        (Some(_), None) => Err(format("`sha256` and `plugin_toml_sha256` go with `url`")),
         (None, Some(url)) => Ok(PluginSource::Url(UrlSource {
             url,
             sha256,
+            plugin_toml_sha256,
             limits,
         })),
         (Some(_), Some(_)) => Err(format("an entry has `path` or `url`, not both")),
@@ -917,7 +968,7 @@ mod tests {
             ("    sha256: abc\n", "needs `path` or `url`"),
             (
                 "    path: ./a.wasm\n    sha256: abc\n",
-                "`sha256` goes with `url`",
+                "`sha256` and `plugin_toml_sha256` go with `url`",
             ),
             ("    path: 3\n", "`path` must be a string"),
         ] {
@@ -1019,6 +1070,133 @@ plugins:
         }
     }
 
+    const PLUGIN_URL: &str = "https://plugins.example/p.wasm";
+
+    fn sha(bytes: &[u8]) -> String {
+        hex::encode(digest(&SHA256, bytes))
+    }
+
+    fn url_source(sha256: Option<String>, plugin_toml_sha256: Option<String>) -> UrlSource {
+        UrlSource {
+            url: PLUGIN_URL.to_string(),
+            sha256,
+            plugin_toml_sha256,
+            limits: DeclaredLimits::default(),
+        }
+    }
+
+    /// A download that serves `wasm` and `toml`.
+    fn serves(
+        wasm: &'static [u8],
+        toml: Option<&'static str>,
+    ) -> impl Fn(&str) -> Result<download::DownloadResult, CompileError> {
+        move |_| {
+            Ok(download::DownloadResult {
+                wasm_bytes: wasm.to_vec(),
+                plugin_toml: toml.map(str::to_string),
+            })
+        }
+    }
+
+    fn cache_in(temp: &TempDir) -> PluginCache {
+        PluginCache::with_dir(temp.path().join("cache")).expect("cache")
+    }
+
+    #[test]
+    fn an_unpinned_plugin_is_never_taken_from_the_cache() {
+        let temp = TempDir::new().expect("tempdir");
+        let cache = cache_in(&temp);
+        cache
+            .put(
+                PLUGIN_URL,
+                b"poisoned",
+                Some("[plugin]\nbody_access = true\n"),
+            )
+            .expect("put");
+
+        let (wasm, toml) = resolve_url_plugin_with(
+            "p",
+            &url_source(None, None),
+            Some(&cache),
+            serves(b"genuine", Some("genuine")),
+        )
+        .expect("resolved");
+
+        assert_eq!(wasm, b"genuine");
+        assert_eq!(toml.as_deref(), Some("genuine"));
+    }
+
+    #[test]
+    fn a_cached_plugin_toml_is_not_taken_unless_pinned() {
+        let temp = TempDir::new().expect("tempdir");
+        let cache = cache_in(&temp);
+        cache
+            .put(
+                PLUGIN_URL,
+                b"genuine",
+                Some("[plugin]\nbody_access = true\n"),
+            )
+            .expect("put");
+
+        let (_, toml) = resolve_url_plugin_with(
+            "p",
+            &url_source(Some(sha(b"genuine")), None),
+            Some(&cache),
+            serves(b"genuine", Some("genuine")),
+        )
+        .expect("resolved");
+
+        assert_eq!(toml.as_deref(), Some("genuine"));
+    }
+
+    #[test]
+    fn a_plugin_toml_that_is_not_the_pinned_one_fails_the_compile() {
+        let error = resolve_url_plugin_with(
+            "p",
+            &url_source(Some(sha(b"genuine")), Some(sha(b"expected"))),
+            None,
+            serves(b"genuine", Some("other")),
+        )
+        .expect_err("a mismatched plugin.toml");
+
+        assert!(
+            error.to_string().contains("plugin.toml checksum mismatch"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_fully_pinned_plugin_is_taken_from_the_cache() {
+        let temp = TempDir::new().expect("tempdir");
+        let cache = cache_in(&temp);
+        cache
+            .put(PLUGIN_URL, b"genuine", Some("toml"))
+            .expect("put");
+
+        let (wasm, toml) = resolve_url_plugin_with(
+            "p",
+            &url_source(Some(sha(b"genuine")), Some(sha(b"toml"))),
+            Some(&cache),
+            |_| Err(CompileError::PluginResolution("offline".to_string())),
+        )
+        .expect("served from the cache");
+
+        assert_eq!(wasm, b"genuine");
+        assert_eq!(toml.as_deref(), Some("toml"));
+    }
+
+    #[test]
+    fn plugin_toml_sha256_goes_with_url() {
+        let parse = |entry: serde_json::Value| parse_plugin_entry(entry);
+        let pinned = parse(serde_json::json!({"url": PLUGIN_URL, "plugin_toml_sha256": "ab"}));
+        assert!(
+            matches!(pinned, Ok(PluginSource::Url(ref u)) if u.plugin_toml_sha256.as_deref() == Some("ab"))
+        );
+        assert!(
+            parse(serde_json::json!({"path": "./p.wasm", "plugin_toml_sha256": "ab"})).is_err()
+        );
+    }
+
     #[test]
     fn parse_manifest_with_url_and_sha256() {
         let content = r#"
@@ -1039,6 +1217,7 @@ plugins:
     #[test]
     fn reject_http_url_in_resolve() {
         let source = PluginSource::Url(UrlSource {
+            plugin_toml_sha256: None,
             url: "http://example.com/plugin.wasm".to_string(),
             sha256: None,
             limits: DeclaredLimits::default(),

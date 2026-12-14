@@ -578,10 +578,11 @@ plugins:
   # Remote URL (production, CI/CD)
   jwt-auth:
     url: https://github.com/barbacane-dev/barbacane/releases/download/v0.5.2/jwt-auth.wasm
-    sha256: abc123...  # optional integrity check
+    sha256: abc123...              # pins the .wasm file
+    plugin_toml_sha256: def456...  # pins its plugin.toml
 ```
 
-Remote plugins are downloaded at compile time and cached at `~/.barbacane/cache/plugins/`. Use `--no-cache` to bypass the cache entirely (re-download without caching).
+Remote plugins are downloaded at compile time over HTTPS only. A pinned plugin is cached at `~/.barbacane/cache/plugins/` and read back only while it matches its pins; an unpinned one is downloaded on every compile. Use `--no-cache` to bypass the cache entirely (re-download without caching).
 
 ### Use in OpenAPI spec
 
@@ -828,7 +829,7 @@ my-plugin.plugin.toml
 Generate checksums for integrity verification:
 
 ```bash
-sha256sum my-plugin.wasm > checksums.txt
+sha256sum my-plugin.wasm my-plugin.plugin.toml > checksums.txt
 ```
 
 Users reference your plugin by URL in their `barbacane.yaml`:
@@ -837,7 +838,8 @@ Users reference your plugin by URL in their `barbacane.yaml`:
 plugins:
   my-plugin:
     url: https://github.com/your-org/my-plugin/releases/download/v1.0.0/my-plugin.wasm
-    sha256: <from checksums.txt>
+    sha256: <the .wasm line of checksums.txt>
+    plugin_toml_sha256: <the .plugin.toml line of checksums.txt>
 ```
 
 ### Official Plugins
