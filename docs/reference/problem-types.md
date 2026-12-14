@@ -15,6 +15,7 @@ The gateway answers an error with an RFC 9457 problem (`application/problem+json
 | `urn:barbacane:error:header-fields-too-large` | 431 | More header lines than `--max-headers`, or one larger than `--max-header-size` |
 | `urn:barbacane:error:waf-blocked` | 403, or the status the rule sets | A WAF rule blocked the request |
 | `urn:barbacane:error:internal-error` | 500 | The gateway or a plugin failed |
+| `urn:barbacane:error:overloaded` | 503 | The gateway handles `--max-requests-in-flight` requests already; `Retry-After` says when to retry |
 | `urn:barbacane:error:upstream-unavailable` | 502, 503 | The upstream could not be reached or answered with an error |
 | `urn:barbacane:error:upstream-timeout` | 504 | The upstream did not answer in time |
 
