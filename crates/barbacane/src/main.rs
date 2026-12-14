@@ -4463,7 +4463,14 @@ async fn run_init(name: &str, template: &str, fetch_plugins: bool) -> ExitCode {
     let mut downloaded_plugins = Vec::new();
     if fetch_plugins {
         eprintln!("Fetching official plugins...");
-        let client = reqwest::Client::new();
+        // Every request and redirect stays on HTTPS.
+        let client = match reqwest::Client::builder().https_only(true).build() {
+            Ok(client) => client,
+            Err(e) => {
+                eprintln!("error: failed to build the HTTP client: {e}");
+                return ExitCode::from(1);
+            }
+        };
         match plugin_checksums(&client, PLUGIN_RELEASE_BASE).await {
             Ok(checksums) => {
                 for (plugin_name, filename) in OFFICIAL_PLUGINS {

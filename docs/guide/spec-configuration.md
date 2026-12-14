@@ -114,6 +114,7 @@ plugins:
   jwt-auth:
     url: https://github.com/barbacane-dev/barbacane/releases/download/v0.7.0/jwt-auth.wasm
     sha256: abc123...
+    plugin_toml_sha256: def456...
   ip-restriction:
     path: ./plugins/ip-restriction.wasm
     limits:
@@ -135,10 +136,12 @@ Used by:
 Declares all WASM plugins used by your specs. Each plugin maps a name to a source:
 
 - **Local path**: `path: ./plugins/name.wasm` — relative to the manifest directory
-- **Remote URL**: `url: https://...` — downloaded at compile time, cached in `~/.barbacane/cache/plugins/`
-- **Checksum** (optional): `sha256: ...` — integrity verification for remote plugins
+- **Remote URL**: `url: https://...` — downloaded at compile time over HTTPS only, redirects included
+- **Checksums** (optional): `sha256: ...` pins the `.wasm` file, and `plugin_toml_sha256: ...` the `plugin.toml` beside it, which declares the plugin's capabilities and limits
 
-An entry has `path` or `url`, not both, and `sha256` only with `url`.
+A remote plugin is read from the cache, `~/.barbacane/cache/plugins/`, only when its entry pins it: the `.wasm` file with `sha256`, and the `plugin.toml` with `plugin_toml_sha256` when the plugin has one. Anything unpinned is downloaded on every compile, and the compiler warns with the digests to pin. A download that does not match its pin fails compilation.
+
+An entry has `path` or `url`, not both, and `sha256` and `plugin_toml_sha256` only with `url`.
 
 ### `limits` (optional)
 
