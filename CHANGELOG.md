@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **data plane**: a request takes its place under `--max-requests-in-flight` once its body has been read, and keeps it until its response is sent, so request bodies a client never finishes hold no place; in 1.0.0-rc.10 a client opening 1,024 HTTP/2 streams with unfinished bodies held every place, and every other request was answered 503 ([GHSA-58w5-gx6v-fx8q](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-58w5-gx6v-fx8q)).
+- **wasm runtime**: the host leaves out an upstream response's hop-by-hop fields, and the fields its `Connection` header names, before any dispatcher sees them, so they no longer reach the client through `http-upstream` or `s3`, which dropped `Connection` itself ([GHSA-mhhc-8w4v-hx9j](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-mhhc-8w4v-hx9j)).
+
 ### Fixed
 
 - **oidc-auth**: with `issuer_override` set, a discovery document naming `issuer_url` is used again, as OpenID Connect Discovery requires, besides one naming the override. 1.0.0-rc.10 accepted only the override, so a provider reached at an internal URL whose document names that URL (Docker setups, mock providers) refused every token; any other issuer is still refused.
