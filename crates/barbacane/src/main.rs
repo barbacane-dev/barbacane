@@ -653,6 +653,17 @@ enum Commands {
         #[arg(long, default_value = "127.0.0.1:8081")]
         admin_bind: String,
 
+        /// Origins whose pages may read /__barbacane/* (Swagger UI or Redoc
+        /// hosted elsewhere), comma-separated, or `*` for any. None by
+        /// default: a browser lets no other origin read them.
+        #[arg(
+            long,
+            env = "BARBACANE_INTROSPECTION_CORS_ORIGINS",
+            value_delimiter = ',',
+            value_parser = parse_cors_origin,
+        )]
+        introspection_cors_origins: Vec<String>,
+
         /// Debounce delay in milliseconds before recompiling after a file change.
         #[arg(long, default_value = "300")]
         debounce_ms: u64,
@@ -871,6 +882,17 @@ enum Commands {
         #[arg(long)]
         no_introspection: bool,
 
+        /// Origins whose pages may read /__barbacane/* (Swagger UI or Redoc
+        /// hosted elsewhere), comma-separated, or `*` for any. None by
+        /// default: a browser lets no other origin read them.
+        #[arg(
+            long,
+            env = "BARBACANE_INTROSPECTION_CORS_ORIGINS",
+            value_delimiter = ',',
+            value_parser = parse_cors_origin,
+        )]
+        introspection_cors_origins: Vec<String>,
+
         /// Proxies whose connections report the client address, as
         /// comma-separated addresses or CIDR ranges (10.0.0.0/8,192.0.2.7).
         /// Without it, every request is attributed to its TCP peer.
@@ -899,6 +921,43 @@ type SharedGateway = Arc<ArcSwap<Gateway>>;
 /// `--no-introspection`, for the life of the process.
 static INTROSPECTION_ENABLED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(true);
+
+/// The origins `--introspection-cors-origins` lets read `/__barbacane/*`,
+/// set once at startup. Unset or empty: none.
+static INTROSPECTION_CORS_ORIGINS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// `--introspection-cors-origins`: `*`, or an origin, `scheme://host[:port]`.
+fn parse_cors_origin(value: &str) -> Result<String, String> {
+    if value == "*" {
+        return Ok(value.to_string());
+    }
+    let authority = value
+        .strip_prefix("https://")
+        .or_else(|| value.strip_prefix("http://"))
+        .ok_or_else(|| format!("{value:?} is not `*` or an http(s) origin"))?;
+    if authority.is_empty() || authority.contains(['/', '?', '#', '@', ' ']) {
+        return Err(format!(
+            "{value:?} is not an origin: scheme://host[:port], no path"
+        ));
+    }
+    Ok(value.to_ascii_lowercase())
+}
+
+/// The `Access-Control-Allow-Origin` `/__barbacane/*` sends a request from
+/// `origin`: `*` when any origin is allowed, the origin when it is listed,
+/// otherwise none.
+fn introspection_allowed_origin(origin: Option<&str>) -> Option<HeaderValue> {
+    let allowed = INTROSPECTION_CORS_ORIGINS.get()?;
+    if allowed.iter().any(|a| a == "*") {
+        return Some(HeaderValue::from_static("*"));
+    }
+    let origin = origin?;
+    allowed
+        .iter()
+        .any(|a| a == origin)
+        .then(|| HeaderValue::from_str(origin).ok())
+        .flatten()
+}
 
 // Re-export from library for local use
 use hot_reload::HotReloadResult;
@@ -1682,7 +1741,9 @@ impl Gateway {
 
         // Reserved /__barbacane/* endpoints (skip other limits for internal endpoints)
         if path.starts_with("/__barbacane/") {
-            let response = self.handle_barbacane_endpoint(&path, &method, query_string.as_deref());
+            let origin = req.headers().get("origin").and_then(|v| v.to_str().ok());
+            let response =
+                self.handle_barbacane_endpoint(&path, &method, query_string.as_deref(), origin);
             return Ok(box_full(Self::add_standard_headers(
                 response,
                 &request_id,
@@ -3286,24 +3347,31 @@ impl Gateway {
 
     /// Handle reserved /__barbacane/* endpoints.
     ///
-    /// These endpoints always allow cross-origin requests (`Access-Control-Allow-Origin: *`)
-    /// so that Swagger UI, Redoc, or similar tools hosted on different domains can fetch specs.
+    /// Only the origins `--introspection-cors-origins` lists may read them
+    /// cross-origin, so that Swagger UI, Redoc, or similar tools hosted on
+    /// those domains can fetch specs.
     fn handle_barbacane_endpoint(
         &self,
         path: &str,
         method: &Method,
         query: Option<&str>,
+        origin: Option<&str>,
     ) -> Response<Full<Bytes>> {
-        // Handle CORS preflight for internal endpoints
+        let allowed_origin = introspection_allowed_origin(origin);
+
+        // A preflight, from an allowed origin only.
         if method == Method::OPTIONS {
-            return Response::builder()
-                .status(StatusCode::NO_CONTENT)
-                .header("access-control-allow-origin", "*")
-                .header("access-control-allow-methods", "GET, HEAD, OPTIONS")
-                .header("access-control-allow-headers", "content-type, accept")
-                .header("access-control-max-age", "86400")
-                .body(Full::new(Bytes::new()))
-                .expect("valid response");
+            if let Some(allowed) = allowed_origin {
+                return Response::builder()
+                    .status(StatusCode::NO_CONTENT)
+                    .header("access-control-allow-origin", allowed)
+                    .header("access-control-allow-methods", "GET, HEAD, OPTIONS")
+                    .header("access-control-allow-headers", "content-type, accept")
+                    .header("access-control-max-age", "86400")
+                    .header("vary", "origin")
+                    .body(Full::new(Bytes::new()))
+                    .expect("valid response");
+            }
         }
 
         // HEAD is answered like GET; the server sends no body.
@@ -3338,9 +3406,11 @@ impl Gateway {
             }
         };
 
-        response
-            .headers_mut()
-            .insert("access-control-allow-origin", HeaderValue::from_static("*"));
+        if let Some(allowed) = allowed_origin {
+            let headers = response.headers_mut();
+            headers.insert("access-control-allow-origin", allowed);
+            headers.insert("vary", HeaderValue::from_static("origin"));
+        }
 
         response
     }
@@ -6818,6 +6888,7 @@ async fn run(matches: clap::ArgMatches) -> ExitCode {
             spec,
             log_level,
             admin_bind,
+            introspection_cors_origins,
             debounce_ms,
             log_format,
             max_body_size,
@@ -6825,6 +6896,7 @@ async fn run(matches: clap::ArgMatches) -> ExitCode {
             max_header_size,
             max_uri_length,
         } => {
+            let _ = INTROSPECTION_CORS_ORIGINS.set(introspection_cors_origins);
             let log_fmt = barbacane_telemetry::LogFormat::parse(&log_format)
                 .unwrap_or(barbacane_telemetry::LogFormat::Pretty);
             let telemetry_config = barbacane_telemetry::TelemetryConfig::new()
@@ -6898,6 +6970,7 @@ async fn run(matches: clap::ArgMatches) -> ExitCode {
             control_plane_ca,
             admin_bind,
             no_introspection,
+            introspection_cors_origins,
             trusted_proxies,
             client_ip_header,
         } => {
@@ -6966,6 +7039,7 @@ async fn run(matches: clap::ArgMatches) -> ExitCode {
             if no_introspection {
                 INTROSPECTION_ENABLED.store(false, std::sync::atomic::Ordering::Relaxed);
             }
+            let _ = INTROSPECTION_CORS_ORIGINS.set(introspection_cors_origins);
 
             // Validate connected mode options
             let connected_mode = match (&control_plane, &project_id, &api_key) {
@@ -8707,5 +8781,28 @@ mod cli_flag_tests {
         assert!(parse("json").is_ok());
         assert!(parse("yaml").is_err());
         assert!(parse("JSON").is_err());
+    }
+}
+
+#[cfg(test)]
+mod introspection_cors_tests {
+    use super::parse_cors_origin;
+
+    #[test]
+    fn an_introspection_cors_origin_is_an_origin_or_a_wildcard() {
+        assert_eq!(parse_cors_origin("*").as_deref(), Ok("*"));
+        assert_eq!(
+            parse_cors_origin("https://Docs.Example.com:8443").as_deref(),
+            Ok("https://docs.example.com:8443")
+        );
+        for bad in [
+            "docs.example.com",
+            "https://",
+            "https://docs.example.com/ui",
+            "ftp://x",
+            "https://a@b",
+        ] {
+            assert!(parse_cors_origin(bad).is_err(), "{bad}");
+        }
     }
 }

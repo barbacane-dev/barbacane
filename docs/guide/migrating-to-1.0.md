@@ -37,6 +37,7 @@ An artifact compiled without a manifest, with `barbacane_compiler::compile` from
 - The gateway sets `Server: barbacane`, with no version, on a response that has no `Server` header. An upstream's `Server` reaches the client: remove it with `response-transformer` to keep the upstream's software out of responses. `X-Content-Type-Options` and `X-Frame-Options` are also set only where the response has none, so an upstream's `X-Frame-Options: SAMEORIGIN` is kept.
 - `/__barbacane/health` answers `{"status":"healthy"}` and nothing else. The artifact version, the compiler version and the route count are on the admin API's `/health` (`--admin-bind`, loopback by default). A probe that read those fields from the public endpoint reads them there.
 - `--no-introspection` makes every `/__barbacane/specs*` path answer 404, if you do not want the embedded specs served.
+- `/__barbacane/*` sends no `Access-Control-Allow-Origin`, so a page on another origin cannot read it from a browser. Swagger UI or Redoc served from another origin needs that origin listed with `--introspection-cors-origins` (`*` for any).
 
 ### Requests the gateway treats differently
 

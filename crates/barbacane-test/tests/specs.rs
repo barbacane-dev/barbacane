@@ -359,58 +359,116 @@ async fn test_specs_merged_asyncapi_empty() {
     assert_eq!(resp.status(), 404);
 }
 
-#[tokio::test]
-async fn test_specs_cors_headers_on_get() {
-    let gateway = TestGateway::from_spec(&fixture("minimal.yaml"))
-        .await
-        .expect("failed to start gateway");
-
-    let resp = gateway.get("/__barbacane/specs").await.unwrap();
-    assert_eq!(resp.status(), 200);
-    assert_eq!(
-        resp.headers().get("access-control-allow-origin").unwrap(),
-        "*"
-    );
-}
-
-#[tokio::test]
-async fn test_specs_cors_preflight() {
-    let gateway = TestGateway::from_spec(&fixture("minimal.yaml"))
-        .await
-        .expect("failed to start gateway");
-
-    let resp = gateway
-        .request_builder(Method::OPTIONS, "/__barbacane/specs/openapi")
-        .header("origin", "https://example.com")
+/// A request to `path` from the page at `origin`.
+async fn from_origin(
+    gateway: &TestGateway,
+    method: Method,
+    path: &str,
+    origin: &str,
+) -> reqwest::Response {
+    gateway
+        .request_builder(method, path)
+        .header("origin", origin)
         .header("access-control-request-method", "GET")
         .send()
         .await
-        .unwrap();
-
-    assert_eq!(resp.status(), 204);
-    assert_eq!(
-        resp.headers().get("access-control-allow-origin").unwrap(),
-        "*"
-    );
-    assert!(resp
-        .headers()
-        .get("access-control-allow-methods")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .contains("GET"));
+        .expect("request")
 }
 
 #[tokio::test]
-async fn test_health_cors_headers() {
+async fn the_built_in_endpoints_are_readable_from_no_other_origin_by_default() {
     let gateway = TestGateway::from_spec(&fixture("minimal.yaml"))
         .await
         .expect("failed to start gateway");
 
-    let resp = gateway.get("/__barbacane/health").await.unwrap();
-    assert_eq!(resp.status(), 200);
+    for path in [
+        "/__barbacane/health",
+        "/__barbacane/specs",
+        "/__barbacane/specs/openapi",
+    ] {
+        let resp = from_origin(&gateway, Method::GET, path, "https://evil.example").await;
+        assert_eq!(resp.status(), 200, "{path}");
+        assert!(
+            resp.headers().get("access-control-allow-origin").is_none(),
+            "{path}"
+        );
+
+        let preflight = from_origin(&gateway, Method::OPTIONS, path, "https://evil.example").await;
+        assert_eq!(preflight.status(), 405, "{path}");
+        assert!(
+            preflight
+                .headers()
+                .get("access-control-allow-origin")
+                .is_none(),
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_listed_origin_reads_the_built_in_endpoints() {
+    let gateway = TestGateway::from_spec_with_args(
+        &fixture("minimal.yaml"),
+        &["--introspection-cors-origins", "https://docs.example.com"],
+    )
+    .await
+    .expect("failed to start gateway");
+
+    let resp = from_origin(
+        &gateway,
+        Method::GET,
+        "/__barbacane/specs",
+        "https://docs.example.com",
+    )
+    .await;
     assert_eq!(
-        resp.headers().get("access-control-allow-origin").unwrap(),
-        "*"
+        resp.headers()["access-control-allow-origin"],
+        "https://docs.example.com"
     );
+    assert_eq!(resp.headers()["vary"], "origin");
+
+    let preflight = from_origin(
+        &gateway,
+        Method::OPTIONS,
+        "/__barbacane/specs/openapi",
+        "https://docs.example.com",
+    )
+    .await;
+    assert_eq!(preflight.status(), 204);
+    assert_eq!(
+        preflight.headers()["access-control-allow-origin"],
+        "https://docs.example.com"
+    );
+    assert!(preflight.headers()["access-control-allow-methods"]
+        .to_str()
+        .expect("ascii")
+        .contains("GET"));
+
+    let other = from_origin(
+        &gateway,
+        Method::GET,
+        "/__barbacane/specs",
+        "https://evil.example",
+    )
+    .await;
+    assert!(other.headers().get("access-control-allow-origin").is_none());
+}
+
+#[tokio::test]
+async fn a_wildcard_lets_any_origin_read_the_built_in_endpoints() {
+    let gateway = TestGateway::from_spec_with_args(
+        &fixture("minimal.yaml"),
+        &["--introspection-cors-origins", "*"],
+    )
+    .await
+    .expect("failed to start gateway");
+
+    let resp = from_origin(
+        &gateway,
+        Method::GET,
+        "/__barbacane/health",
+        "https://any.example",
+    )
+    .await;
+    assert_eq!(resp.headers()["access-control-allow-origin"], "*");
 }
