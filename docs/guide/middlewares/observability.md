@@ -57,7 +57,7 @@ x-barbacane-middlewares:
 | `timeout_ms` | integer | `2000` | Timeout for the log HTTP call (100-10000 ms) |
 | `content_type` | string | `application/json` | Content-Type header for the log request |
 | `include_headers` | boolean | `false` | Include request and response headers in log entries |
-| `redact_headers` | array | `["authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key"]` | Headers logged as `[REDACTED]` when `include_headers` is set, matched without case. A list replaces the default one. A header whose name contains `key`, `token`, `secret`, `password` or `signature` (other than `x-auth-*`) is always redacted |
+| `redact_headers` | array | `[]` | More headers logged as `[REDACTED]` when `include_headers` is set, matched without case. `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-API-Key` and any header whose name contains `key`, `token`, `secret`, `password` or `signature` (other than `x-auth-*`) are always redacted |
 | `redact_query_params` | array | `[]` | Query parameters whose value is logged as `[REDACTED]`, matched without case. A parameter whose name contains `key`, `token`, `secret`, `password` or `signature` is always redacted |
 | `include_body` | boolean | `false` | Include request and response body sizes in log entries |
 | `custom_fields` | object | `{}` | Static key-value fields included in every log entry |
