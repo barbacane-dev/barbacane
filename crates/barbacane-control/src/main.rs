@@ -64,6 +64,25 @@ enum Command {
             default_missing_value = "true"
         )]
         migrate: bool,
+
+        /// Most data-plane sessions served at once, registered or still
+        /// registering.
+        #[arg(
+            long,
+            env = "BARBACANE_CONTROL_MAX_SESSIONS",
+            default_value_t = api::DEFAULT_MAX_SESSIONS,
+            value_parser = clap::value_parser!(u32).range(1..),
+        )]
+        max_sessions: u32,
+
+        /// Most of those sessions one project's data planes hold at once.
+        #[arg(
+            long,
+            env = "BARBACANE_CONTROL_MAX_SESSIONS_PER_PROJECT",
+            default_value_t = api::DEFAULT_MAX_SESSIONS_PER_PROJECT,
+            value_parser = clap::value_parser!(u32).range(1..),
+        )]
+        max_sessions_per_project: u32,
     },
 
     /// Seed the plugin registry with built-in plugins.
@@ -102,7 +121,17 @@ fn main() -> ExitCode {
             listen,
             database_url,
             migrate,
+            max_sessions,
+            max_sessions_per_project,
         } => {
+            let session_limits =
+                match api::SessionLimits::new(max_sessions, max_sessions_per_project) {
+                    Ok(limits) => limits,
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return ExitCode::from(2);
+                    }
+                };
             // Initialize tracing
             tracing_subscriber::fmt()
                 .with_env_filter(
@@ -114,7 +143,7 @@ fn main() -> ExitCode {
             // Run async server
             let rt = tokio::runtime::Runtime::new().expect("Failed to create runtime");
             rt.block_on(async {
-                match run_server(listen, &database_url, migrate).await {
+                match run_server(listen, &database_url, migrate, session_limits).await {
                     Ok(()) => ExitCode::SUCCESS,
                     Err(e) => {
                         eprintln!("error: {}", e);
@@ -190,7 +219,12 @@ fn check_signing_key() -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn run_server(listen: SocketAddr, database_url: &str, migrate: bool) -> anyhow::Result<()> {
+async fn run_server(
+    listen: SocketAddr,
+    database_url: &str,
+    migrate: bool,
+    session_limits: api::SessionLimits,
+) -> anyhow::Result<()> {
     // Admin authentication is mandatory: the control plane can mint API keys,
     // upload plugin WASM, and deploy artifacts, so it must never run without a
     // credential. Fail closed if the token is not configured.
@@ -221,6 +255,7 @@ async fn run_server(listen: SocketAddr, database_url: &str, migrate: bool) -> an
         listen_addr: listen,
         pool,
         admin_auth,
+        session_limits,
     })
     .await
 }

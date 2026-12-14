@@ -213,6 +213,7 @@ Rebuild every plugin against `barbacane-plugin-sdk` 1.0 and check these.
 - `BARBACANE_CONTROL_ADMIN_TOKEN` is required and must be at least 32 bytes (`openssl rand -hex 32`). To rotate it, start with the new token and the old one in `BARBACANE_CONTROL_ADMIN_TOKEN_PREVIOUS`, move the clients, then restart without the previous one.
 - `GET /openapi` and `GET /docs` need no token; everything else but `/health`, `/ready` and the data-plane WebSocket does.
 - The web interface is gone; `barbacane control <resource> <command>` drives the API from the shell, with one command per operation, `push` and `deploy` for the common flow, and `--output json`.
+- A project's data planes hold at most 64 sessions on the control plane at once (`--max-sessions-per-project`, `BARBACANE_CONTROL_MAX_SESSIONS_PER_PROJECT`), within 1,024 in all (`--max-sessions`). A project that runs more data planes raises its share.
 
 ### API changes a client sees
 

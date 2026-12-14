@@ -8,7 +8,7 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use crate::api::{create_router, AdminAuth, ConnectionManager};
+use crate::api::{create_router, AdminAuth, ConnectionManager, SessionLimits};
 use crate::db::{CompilationsRepository, DataPlanesRepository};
 
 /// How often to check for stale data planes (seconds).
@@ -31,6 +31,7 @@ pub struct ServerConfig {
     pub listen_addr: SocketAddr,
     pub pool: PgPool,
     pub admin_auth: AdminAuth,
+    pub session_limits: SessionLimits,
 }
 
 /// Run the control plane server.
@@ -87,7 +88,9 @@ pub async fn run(config: ServerConfig) -> anyhow::Result<()> {
     });
 
     // Create connection manager for data planes
-    let connection_manager = Arc::new(ConnectionManager::new());
+    let connection_manager = Arc::new(ConnectionManager::with_session_limits(
+        config.session_limits,
+    ));
 
     // Create router
     let app = create_router(

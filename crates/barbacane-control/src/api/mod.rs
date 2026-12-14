@@ -19,7 +19,9 @@ pub mod ws;
 
 pub use auth::AdminAuth;
 pub use router::create_router;
-pub use ws::ConnectionManager;
+pub use ws::{
+    ConnectionManager, SessionLimits, DEFAULT_MAX_SESSIONS, DEFAULT_MAX_SESSIONS_PER_PROJECT,
+};
 
 #[cfg(test)]
 mod tests;
