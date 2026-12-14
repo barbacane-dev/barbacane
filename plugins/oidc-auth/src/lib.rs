@@ -622,8 +622,8 @@ impl OidcAuth {
     /// another issuer's.
     fn check_discovered_issuer(&self, discovered: &str) -> Result<(), OidcError> {
         let discovered_issuer = discovered.trim_end_matches('/');
-        let configured = std::iter::once(self.issuer_url.as_str())
-            .chain(self.issuer_override.as_deref());
+        let configured =
+            std::iter::once(self.issuer_url.as_str()).chain(self.issuer_override.as_deref());
         if configured
             .clone()
             .any(|issuer| issuer.trim_end_matches('/') == discovered_issuer)
