@@ -87,9 +87,15 @@ Released on 2026-12-14.
 
 Released on 2026-12-14.
 
+### 1.0.0-rc.12
+
+- [x] **The penetration test's remaining scenarios**: the admin listener's names, the built-in endpoints' CORS, client trace context, plugin metric labels, remote plugin downloads, `barbacane init` and WebSocket relays across a reload; one security advisory.
+
+Released on 2026-12-15.
+
 ### 1.0.0
 
-- [ ] 1.0.0 once 1.0.0-rc.11 has run without new findings: `latest` moves to 1.0, and the [stability policy](docs/reference/stability.md) applies.
+- [ ] 1.0.0 once 1.0.0-rc.12 has run without new findings: `latest` moves to 1.0, and the [stability policy](docs/reference/stability.md) applies.
 
 ---
 
