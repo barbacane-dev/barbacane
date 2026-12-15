@@ -8,6 +8,7 @@ The gateway answers an error with an RFC 9457 problem (`application/problem+json
 |------|--------|---------|
 | `urn:barbacane:error:not-found` | 404 | No operation serves the path |
 | `urn:barbacane:error:method-not-allowed` | 405 | An operation serves the path, not with this method; `Allow` lists the methods |
+| `urn:barbacane:error:misdirected` | 421 | `barbacane dev` does not answer for the request's `Host`: it answers an IP address, `localhost` and names under it, and the names `--allowed-hosts` lists |
 | `urn:barbacane:error:bad-request` | 400 | The request cannot be read: a malformed path, header or parameter, or a request a dispatcher cannot forward |
 | `urn:barbacane:error:validation-failed` | 400 | The request does not satisfy the operation's parameters or request body schema; `errors` lists each violation |
 | `urn:barbacane:error:request-timeout` | 408 | The request body did not arrive in time |
