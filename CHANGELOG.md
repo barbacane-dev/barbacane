@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.12] - 2026-12-15
+
+The penetration test's replay of its remaining scenarios against 1.0.0-rc.11 found seven issues, all low and all covered by [GHSA-p9cf-rv45-m9f9](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-p9cf-rv45-m9f9). Three of the fixes change a default: the admin listener answers only for an address, `localhost` and the names `--admin-allowed-hosts` lists; `/__barbacane/health` and `/__barbacane/specs*` allow no other origin unless `--introspection-cors-origins` lists it; and a client's trace context is continued only from a trusted proxy or with `--trust-client-trace-context`. The [migration guide](docs/guide/migrating-to-1.0.md) says what to set. Artifacts compiled by rc.11 load as they are.
+
 ### Security
 
 - **cli**: `barbacane init` creates only the files that do not exist and keeps the rest, never writes through a symlink, and refuses a `plugins` or `specs` entry that is a symlink; it wrote `barbacane.yaml`, `specs/api.yaml` and `.gitignore` over an existing project's, and through a symlink to wherever it pointed ([GHSA-p9cf-rv45-m9f9](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-p9cf-rv45-m9f9)).
@@ -1481,7 +1485,8 @@ Headline: AI gateway extensions land — caller-owned model, glob-based dynamic 
 - Comprehensive documentation
 - GitHub Actions CI
 
-[Unreleased]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.11...HEAD
+[Unreleased]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.12...HEAD
+[1.0.0-rc.12]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.11...v1.0.0-rc.12
 [1.0.0-rc.11]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.10...v1.0.0-rc.11
 [1.0.0-rc.10]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.9...v1.0.0-rc.10
 [1.0.0-rc.9]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.8...v1.0.0-rc.9
