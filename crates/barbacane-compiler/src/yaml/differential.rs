@@ -389,6 +389,19 @@ pub static KNOWN: &[KnownDivergence] = &[
         },
     },
     KnownDivergence {
+        name: "an empty explicit pair in a flow sequence",
+        reason: "YAML 1.2 reads `[? :]` as a sequence holding one pair whose key and value \
+                 are both empty, as libyaml does (`[{\"\": null}]`); serde-saphyr refuses it, \
+                 with or without whitespace around the `:` and with other entries beside it. \
+                 A bug in serde-saphyr, in 3.1.0 too",
+        example: "[? :]\n",
+        matches: |input, d| {
+            matches!(d, Difference::OnlyOursFailed { error }
+                if error.contains("unexpected EOF while parsing an implicit flow mapping"))
+                && empty_explicit_pair_in_flow_sequence(input)
+        },
+    },
+    KnownDivergence {
         name: "`:` followed by a character in flow collections",
         reason: "YAML 1.2 starts a plain scalar with `:` when a character it can hold \
                  follows, so `{!t :a}` and `{? :a}` have the key `:a`; after an empty key, \
@@ -509,6 +522,20 @@ fn empty_explicit_key_before_bracket(input: &str) -> bool {
     })
 }
 
+/// Whether `input` has a `?` and a `:` with nothing but whitespace after each,
+/// before a `,` or `]`, as an entry of a flow sequence.
+fn empty_explicit_pair_in_flow_sequence(input: &str) -> bool {
+    input.match_indices('?').any(|(at, _)| {
+        let after = &input[at + 1..];
+        input[..at].trim_end().ends_with(['[', ','])
+            && after.starts_with(char::is_whitespace)
+            && after
+                .trim_start()
+                .strip_prefix(':')
+                .is_some_and(|rest| rest.trim_start().starts_with([',', ']']))
+    })
+}
+
 /// Whether `input` gives the same anchor name to more than one node.
 fn has_reused_anchor(input: &str) -> bool {
     let mut names = std::collections::HashSet::new();
@@ -531,7 +558,8 @@ enum Scan {
     Plain,
     /// In a scalar quoted with this character.
     Quoted(char),
-    /// After a quoted scalar, a collection or an alias.
+    /// After a quoted scalar, a collection or an alias; outside flow
+    /// collections, a line break ends it.
     AfterNode,
 }
 
@@ -541,7 +569,9 @@ enum Scan {
 /// after a comment that ends a plain scalar, starts a node too. Inside a plain
 /// or quoted scalar, `?` and `:` are content; outside flow collections, both
 /// parsers read them alike, and a plain scalar holds `,`, `[`, `]`, `{` and `}`,
-/// and a `:` directly before one of them.
+/// and a `:` directly before one of them. There, a `?` or `:` directly followed
+/// by a character starts a plain scalar, and a line break ends a collection or
+/// a quoted scalar.
 fn unspaced_indicators(input: &str) -> Vec<(usize, char)> {
     let chars: Vec<(usize, char)> = input.char_indices().collect();
     let mut found = Vec::new();
@@ -582,12 +612,11 @@ fn unspaced_indicators(input: &str) -> Vec<(usize, char)> {
                 }
             }
             Scan::NodeStart => match c {
-                '?' | ':' if !spaced => {
-                    if depth > 0 {
-                        found.push((at + 1, c));
-                    }
+                '?' | ':' if !spaced && depth > 0 => {
+                    found.push((at + 1, c));
                     Scan::NodeStart
                 }
+                '?' | ':' if !spaced => Scan::Plain,
                 '?' | ':' | '-' if spaced => Scan::NodeStart,
                 ',' | '[' | '{' => Scan::NodeStart,
                 '!' | '&' => Scan::Property,
@@ -615,6 +644,7 @@ fn unspaced_indicators(input: &str) -> Vec<(usize, char)> {
             },
             Scan::AfterNode => match c {
                 ',' | '[' | '{' | ':' => Scan::NodeStart,
+                '\n' | '\r' if !in_flow => Scan::NodeStart,
                 _ => Scan::AfterNode,
             },
         };
@@ -784,7 +814,7 @@ fn written_keys(input: &str) -> impl Iterator<Item = &str> {
         .lines()
         .flat_map(|line| line.split([',', '{']))
         .map(|entry| {
-            let mut key = entry.split(':').next().unwrap_or("").trim();
+            let mut key = entry.split([':', '}']).next().unwrap_or("").trim();
             loop {
                 key = if let Some(rest) = key
                     .strip_prefix('-')
@@ -1022,6 +1052,15 @@ mod tests {
         assert_eq!(found("L[': {\"\",! :0}"), [':']);
         assert_eq!(found("L:}[': {\"\",! :0}"), [':']);
         assert_eq!(found("L :[[': {\"\",! :0}"), [':']);
+        // A line break at block level ends a collection or a quoted scalar.
+        assert_eq!(found("S: {}\nS[': {\"\",! :0}"), [':']);
+        assert_eq!(found("n: \"\"\np[': {\"\",! :0}"), [':']);
+        assert_eq!(found("1:\n  n: \"\"\n  d[': {\"\",! :0}"), [':']);
+        // At block level, `?` or `:` directly followed by a character starts
+        // a plain scalar.
+        assert_eq!(found("g: ?[\nS[': {\"\",! :0}"), [':']);
+        assert_eq!(found("k:\n  ! ??[[x\nS[': {\"\",! :0}"), [':']);
+        assert_eq!(found("g: :[x\nS[': {\"\",! :0}"), [':']);
         // Inside scalars, after a JSON-like key, and with whitespace after.
         for input in [
             "{\"a\":\"b\"}",
