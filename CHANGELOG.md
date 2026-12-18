@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **plugin SDK**: `barbacane-plugin-sdk`, `barbacane-plugin-macros` and `barbacane-sigv4` are licensed under the MIT License or the Apache License 2.0, at your option, and the AGPLv3 text carries an additional permission for plugins: a WebAssembly module that interacts with Barbacane only through its plugin interface may use any license, including a proprietary one. The gateway, the control plane and the official plugins stay under the AGPLv3 ([LICENSING.md](LICENSING.md#plugins)).
+
 ## [1.0.0-rc.12] - 2026-12-15
 
 The penetration test's replay of its remaining scenarios against 1.0.0-rc.11 found seven issues, all low and all covered by [GHSA-p9cf-rv45-m9f9](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-p9cf-rv45-m9f9). Three of the fixes change a default: the admin listener answers only for an address, `localhost` and the names `--admin-allowed-hosts` lists; `/__barbacane/health` and `/__barbacane/specs*` allow no other origin unless `--introspection-cors-origins` lists it; and a client's trace context is continued only from a trusted proxy or with `--trust-client-trace-context`. The [migration guide](docs/guide/migrating-to-1.0.md) says what to set. Artifacts compiled by rc.11 load as they are.

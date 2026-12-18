@@ -11,6 +11,10 @@ Barbacane plugins are WebAssembly (WASM) modules that extend gateway functionali
 | **Middleware** | Process requests/responses in a chain | `init`, `on_request`, `on_response` |
 | **Dispatcher** | Handle requests and generate responses | `init`, `dispatch` |
 
+## Licensing
+
+`barbacane-plugin-sdk`, `barbacane-plugin-macros` and `barbacane-sigv4` are licensed under the MIT License or the Apache License 2.0, at your option. A plugin may use any license, including a proprietary one: [LICENSING.md](https://github.com/barbacane-dev/barbacane/blob/main/LICENSING.md#plugins) gives the terms. The [official plugins](#official-plugins) are licensed under the AGPLv3, and so is code copied from them.
+
 ## Prerequisites
 
 - Rust stable with `wasm32-unknown-unknown` target
@@ -698,7 +702,7 @@ Barbacane includes these 29 official plugins in the `plugins/` directory:
 | `observability` | Middleware | SLO monitoring and detailed logging |
 | `http-log` | Middleware | Ship request logs to an HTTP endpoint |
 
-Use these as references for your own plugins.
+Use these as references for your own plugins; they are licensed under the AGPLv3 (see [Licensing](#licensing)).
 
 ## Best Practices
 

@@ -6,6 +6,7 @@ Barbacane is dual-licensed:
 |---------|----------------|
 | [GNU Affero General Public License v3](LICENSE) (AGPLv3) | Default for everyone |
 | [Commercial License](COMMERCIAL-LICENSE) | When you cannot or do not want to comply with AGPLv3 |
+| [MIT](crates/barbacane-plugin-sdk/LICENSE-MIT) or [Apache-2.0](crates/barbacane-plugin-sdk/LICENSE-APACHE), at your option | `barbacane-plugin-sdk`, `barbacane-plugin-macros` and `barbacane-sigv4`, the crates a plugin builds on: see [Plugins](#plugins) |
 
 ---
 
@@ -23,6 +24,8 @@ The AGPLv3 is a copyleft license: if you run a modified version of Barbacane ove
 
 - You want to offer Barbacane (or a product built on it) as a hosted/managed service without publishing your source modifications.
 - You cannot comply with the copyleft requirements of the AGPLv3 for business or legal reasons.
+
+Writing a plugin, selling it or keeping it private needs no Commercial License: see [Plugins](#plugins).
 
 ---
 
@@ -42,6 +45,27 @@ See [COMMERCIAL-LICENSE](COMMERCIAL-LICENSE) for the full terms.
 Larger organisations that do not qualify for the Free Tier must purchase a
 commercial license.  Pricing and enterprise agreements are available at
 **https://barbacane.dev/pricing** or by emailing **contact@barbacane.dev**.
+
+---
+
+## Plugins
+
+`barbacane-plugin-sdk`, `barbacane-plugin-macros` and `barbacane-sigv4`, the
+crates a plugin builds on, are licensed under the
+[MIT License](crates/barbacane-plugin-sdk/LICENSE-MIT) or the
+[Apache License 2.0](crates/barbacane-plugin-sdk/LICENSE-APACHE), at your
+option.
+
+A plugin you write may be under any license, open source or proprietary: you
+may sell it or keep it private. The AGPLv3 text in this repository includes an
+additional permission for plugins: a WebAssembly module that interacts with
+Barbacane only through its plugin interface does not become subject to the
+AGPLv3 by running in Barbacane, whether you run Barbacane under the AGPLv3 or
+the Commercial License. See the end of [LICENSE](LICENSE) for the exact
+wording.
+
+The official plugins in `plugins/` are licensed under the AGPLv3, and so is
+code copied from them.
 
 ---
 
