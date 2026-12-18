@@ -155,4 +155,4 @@ Barbacane/
 
 ## License
 
-By contributing, you agree that your contributions will be licensed under the GNU AGPLv3.
+By contributing, you agree that your contributions will be licensed under the GNU AGPLv3, except contributions to `crates/barbacane-plugin-sdk`, `crates/barbacane-plugin-macros` and `crates/barbacane-sigv4`, which will be licensed under the MIT License or the Apache License 2.0, like those crates.

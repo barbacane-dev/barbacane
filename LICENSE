@@ -673,3 +673,20 @@ You must obey the GNU Affero General Public License in all respects for all
 code used other than OpenSSL.  If you modify this file, you may extend this
 exception to your version of the file, but you are not obligated to do so.
 If you do not wish to do so, delete this exception statement from your version.
+
+As a special exception, the copyright holders of Barbacane give you
+permission to create, use, modify and convey a Plugin under terms of your
+choice, and to run Barbacane with any Plugin, without the Plugin becoming
+subject to the GNU Affero General Public License.  A "Plugin" is a
+WebAssembly module that Barbacane loads and that interacts with Barbacane only
+through its plugin interface: the functions and memory the module exports for
+Barbacane to call, the host functions Barbacane provides for the module to
+import, and the data they exchange.  A Plugin may include the crates
+barbacane-plugin-sdk, barbacane-plugin-macros and barbacane-sigv4, which are
+licensed under the MIT License or the Apache License, Version 2.0, at your
+option.  This exception does not apply to code taken from the official plugins
+or from any other part of Barbacane licensed under the GNU Affero General
+Public License: that code stays under that License, and so does Barbacane
+itself, modified or not.  If you modify this file, you may extend this
+exception to your version of the file, but you are not obligated to do so.
+If you do not wish to do so, delete this exception statement from your version.

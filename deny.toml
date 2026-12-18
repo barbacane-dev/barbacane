@@ -39,7 +39,7 @@ ignore = [
 # Apache-2.0 OR LGPL-2.1-or-later) are satisfied by the permissive alternative
 # below, so GPL/LGPL do not need to be allowed.
 allow = [
-    # Barbacane's own crates.
+    # Barbacane's own crates; the plugin SDK crates are MIT OR Apache-2.0.
     "AGPL-3.0-only",
     "0BSD",
     "Apache-2.0",
@@ -59,7 +59,8 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.9
-# Our own crates are AGPL-3.0-only; don't license-check the workspace members.
+# Workspace members that are not published (publish = false) are not
+# license-checked; the published ones are, against the list above.
 private = { ignore = true }
 
 [bans]

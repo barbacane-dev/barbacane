@@ -182,7 +182,7 @@ Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) for gu
 
 ## License
 
-Dual-licensed under AGPLv3 and a commercial license. See [LICENSING.md](LICENSING.md) for details.
+Dual-licensed under AGPLv3 and a commercial license. The plugin SDK is licensed under MIT or Apache-2.0, and plugins may use any license. See [LICENSING.md](LICENSING.md) for details.
 
 ## Trademark
 
