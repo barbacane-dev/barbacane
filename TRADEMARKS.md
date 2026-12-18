@@ -10,7 +10,7 @@ The Barbacane name, logo, and related marks are trademarks of Barbacane ("we", "
 
 ## Open Source vs. Trademarks
 
-Barbacane is open source software licensed under the [Apache License 2.0](LICENSE). This license grants you broad rights to use, modify, and distribute the **code**. However, it does not grant rights to use our trademarks except as described in this policy.
+Barbacane is open source software licensed under the [GNU Affero General Public License v3](LICENSE), with its plugin SDK under the MIT or Apache-2.0 license ([LICENSING.md](LICENSING.md)). These licenses grant you broad rights to use, modify, and distribute the **code**. However, they do not grant rights to use our trademarks except as described in this policy.
 
 ## Permitted Uses (No Permission Required)
 
