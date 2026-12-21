@@ -98,13 +98,6 @@ pub struct KnownDivergence {
 /// Every class of difference accepted.
 pub static KNOWN: &[KnownDivergence] = &[
     KnownDivergence {
-        name: "integers past 64 bits",
-        reason: "libyaml refuses the whole document when an integer does not fit in 64 bits; \
-                 the module reads it as the nearest float",
-        example: "a: 18446744073709551616\n",
-        matches: |_, d| reference_refused(d, "number out of range"),
-    },
-    KnownDivergence {
         name: "local tags",
         reason: "libyaml refuses a node carrying a local tag such as `!custom`; the module \
                  reads the node and ignores the tag",
@@ -207,20 +200,20 @@ pub static KNOWN: &[KnownDivergence] = &[
     KnownDivergence {
         name: "core tags on content of another type",
         reason: "YAML 1.2 makes a node tagged `!!int`, `!!float`, `!!bool`, `!!null` or \
-                 `!!binary` whose content is not of that type invalid; libyaml reads it as a \
-                 string, the module refuses the document. The module also reads the local \
-                 tags `!int`, `!float`, `!bool`, `!seq` and `!map` as those core tags, so \
-                 `!seq x: 1` is refused, where libyaml ignores a tag on a mapping key",
+                 `!!binary` whose content is not of that type invalid, as in `!!int 1_000` \
+                 and `!!null a`; libyaml reads it as a string, the module refuses the document",
         example: "!!int :\n",
         matches: |_, d| {
             matches!(d, Difference::OnlyOursFailed { error } if [
                 "invalid u64",
                 "invalid i64",
+                "invalid u128",
+                "invalid i128",
                 "invalid boolean",
                 "invalid floating point",
+                "unexpected value for unit",
+                "Underscores are disabled",
                 "unsupported tag `!!",
-                "unsupported tag `!seq`",
-                "unsupported tag `!map`",
                 "cannot deserialize tagged scalar into string",
             ]
             .iter()
@@ -294,21 +287,6 @@ pub static KNOWN: &[KnownDivergence] = &[
         },
     },
     KnownDivergence {
-        name: "integer keys written with underscores",
-        reason: "serde-saphyr reads `1_000` as the string `1_000`, as libyaml does, but its \
-                 duplicate-key check compares it as the integer 1000, so `1000:` and `1_000:` \
-                 are one key and the last is kept; libyaml keeps both. A key libyaml keeps can \
-                 then be the same text as an earlier one, as `\"1_0\"` and `1_0` are, and its \
-                 value replaces that key's value, which the module keeps. A bug in serde-saphyr: \
-                 the check does not honour `underscored_numbers_as_strings`",
-        example: "1000: a\n1_000: b\n",
-        matches: |input, d| {
-            has_keys_equal_with_underscores(input)
-                && matches!(d, Difference::Value { pointer, .. }
-                    if pointer.rsplit('/').next().and_then(integer_value_with_underscores).is_some())
-        },
-    },
-    KnownDivergence {
         name: "block content not indented past its key",
         reason: "YAML 1.2 indents a node that starts on the line after its key (`a:` or `?`) \
                  past the key; libyaml reads an unindented block scalar there, the module \
@@ -332,13 +310,13 @@ pub static KNOWN: &[KnownDivergence] = &[
         },
     },
     KnownDivergence {
-        name: "`!!null` and `!null` on mapping keys",
-        reason: "a JSON value's keys are strings, and serde-saphyr refuses a scalar tagged \
-                 `!!null` as a string, or tagged `!null`, which it reads as `!!null` \
-                 (`!!null a: 1`, `!null : 1`); libyaml reads the key as its text",
-        example: "!!null a: 1\n",
+        name: "`!!null` on mapping keys",
+        reason: "a JSON value's keys are strings, and serde-saphyr refuses a null tagged \
+                 `!!null` as a string (`!!null : 1`, `!!null ~: 1`); libyaml reads the key as \
+                 its text",
+        example: "!!null : 1\n",
         matches: |input, d| {
-            input.contains("!null")
+            input.contains("!!null")
                 && matches!(d, Difference::OnlyOursFailed { error }
                     if error.contains("cannot deserialize null into string"))
         },
@@ -386,20 +364,6 @@ pub static KNOWN: &[KnownDivergence] = &[
                             && question_mark_before_quote(input)
                     }
                 }
-        },
-    },
-    KnownDivergence {
-        name: "an empty explicit pair in a flow sequence",
-        reason: "YAML 1.2 reads `[? :]` as a sequence holding one pair whose key and value \
-                 are both empty, as libyaml does (`[{\"\": null}]`); serde-saphyr refuses it, \
-                 with or without whitespace around the `:` and with other entries beside it. \
-                 A bug in granit-parser, the parser under serde-saphyr, fixed in \
-                 granit-parser 3.1.1, which serde-saphyr 2.x does not use",
-        example: "[? :]\n",
-        matches: |input, d| {
-            matches!(d, Difference::OnlyOursFailed { error }
-                if error.contains("unexpected EOF while parsing an implicit flow mapping"))
-                && empty_explicit_pair_in_flow_sequence(input)
         },
     },
     KnownDivergence {
@@ -554,20 +518,6 @@ fn without_commas_after_empty_explicit_keys(input: &str, with_entry: bool) -> Op
         folded.replace_range(if with_entry { at } else { comma }..=comma, "");
     }
     Some(folded)
-}
-
-/// Whether `input` has a `?` and a `:` with nothing but whitespace after each,
-/// before a `,` or `]`, as an entry of a flow sequence.
-fn empty_explicit_pair_in_flow_sequence(input: &str) -> bool {
-    input.match_indices('?').any(|(at, _)| {
-        let after = &input[at + 1..];
-        input[..at].trim_end().ends_with(['[', ','])
-            && after.starts_with(char::is_whitespace)
-            && after
-                .trim_start()
-                .strip_prefix(':')
-                .is_some_and(|rest| rest.trim_start().starts_with([',', ']']))
-    })
 }
 
 /// Whether `input` gives the same anchor name to more than one node.
@@ -873,24 +823,6 @@ fn has_keys_equal_as_integers(input: &str) -> bool {
         integer_value(key)
             .is_some_and(|value| seen.insert(value, key).is_some_and(|other| other != key))
     })
-}
-
-/// Whether `input` has two keys that are the same integer once underscores are
-/// dropped, one of them written with an underscore.
-fn has_keys_equal_with_underscores(input: &str) -> bool {
-    let mut seen = std::collections::HashMap::new();
-    written_keys(input).any(|key| {
-        integer_value_with_underscores(key).is_some_and(|value| {
-            seen.insert(value, key)
-                .is_some_and(|other| other != key && (other.contains('_') || key.contains('_')))
-        })
-    })
-}
-
-/// The integer `text` writes once underscores are dropped, as YAML 1.1 reads
-/// `1_000`.
-fn integer_value_with_underscores(text: &str) -> Option<i128> {
-    integer_value(&text.replace('_', ""))
 }
 
 /// The integer `text` writes: decimal with an optional sign, or `0x`, `0o` or
