@@ -142,7 +142,7 @@ barbacane dev [OPTIONS]
 | `--max-body-size` | No | `1048576` | Maximum request body size in bytes, and maximum WebSocket message size in either direction |
 | `--max-headers` | No | `100` | Maximum number of request headers. See [Request Limits](#request-limits) |
 | `--max-header-size` | No | `8192` | Maximum size of a single header (name and value) in bytes |
-| `--max-uri-length` | No | `8192` | Maximum length in bytes of the request's path and query, on every protocol |
+| `--max-uri-length` | No | `8192` | Maximum length in bytes of the request's path and query, on every protocol; a longer one answers 414 |
 
 Dev mode is always enabled (verbose errors, plaintext HTTP upstreams allowed).
 
@@ -662,7 +662,7 @@ The examples below assume the key is set.
 | `--max-body-size` | No | `1048576` | Maximum request body size in bytes (1MB), and maximum WebSocket message size in either direction |
 | `--max-headers` | No | `100` | Maximum number of request headers. See [Request Limits](#request-limits) |
 | `--max-header-size` | No | `8192` | Maximum size of a single header (name and value) in bytes (8KB) |
-| `--max-uri-length` | No | `8192` | Maximum length in bytes of the request's path and query, on every protocol (8KB) |
+| `--max-uri-length` | No | `8192` | Maximum length in bytes of the request's path and query, on every protocol (8KB); a longer one answers 414 |
 | `--allow-plaintext-upstream` | No | `false` | Allow `http://` and `ws://` upstream URLs (dev only) |
 | `--allow-unsigned` | No | `false` | Load artifacts no trusted key has signed, when `BARBACANE_TRUSTED_PUBKEY` is unset (development and testing only; every load logs a warning) |
 | `--tls-cert` | No | - | Path to TLS certificate file (PEM format) |
@@ -906,7 +906,7 @@ The gateway enforces request limits to protect against abuse:
 | Body size | `--max-body-size` | 1 MB | `413`, `payload-too-large` |
 | Header count | `--max-headers` | 100 | `431`, `header-fields-too-large` |
 | Header size (name and value) | `--max-header-size` | 8 KB | `431`, `header-fields-too-large` |
-| URI length | `--max-uri-length` | 8 KB | `400`, `validation-failed` |
+| URI length | `--max-uri-length` | 8 KB | `414`, `uri-too-long` |
 
 Requests exceeding limits receive an RFC 9457 problem details response:
 
