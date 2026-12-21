@@ -1004,6 +1004,35 @@ async fn a_body_the_waf_reads_otherwise_than_applications_is_refused() {
     }
 }
 
+/// An HTTP/2 request carries its host in `:authority`, not in a Host header:
+/// the WAF sees it as the Host header an HTTP/1.1 client sends, so a rule on a
+/// missing Host (CRS 920280) passes both.
+#[tokio::test]
+async fn an_http2_request_shows_the_waf_its_host() {
+    let rules = tempfile::TempDir::new().expect("temp dir");
+    std::fs::write(
+        rules.path().join("010-host.conf"),
+        r#"SecRule &REQUEST_HEADERS:Host "@eq 0" "id:920280,phase:1,deny,status:403"
+"#,
+    )
+    .expect("write rules");
+    let (_temp, gateway) = body_gateway_with_rules(rules.path().to_str().expect("path")).await;
+    let http2 = reqwest::Client::builder()
+        .http2_prior_knowledge()
+        .build()
+        .expect("client");
+    for (name, client) in [("HTTP/1.1", reqwest::Client::new()), ("HTTP/2", http2)] {
+        let resp = client
+            .post(format!("{}/upload", gateway.base_url()))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body("a=1")
+            .send()
+            .await
+            .expect("request");
+        assert_eq!(resp.status(), 200, "{name}");
+    }
+}
+
 #[tokio::test]
 async fn a_chained_rule_reads_what_its_first_rule_set() {
     // The shape of CRS 920480: the first rule captures the charset into a TX

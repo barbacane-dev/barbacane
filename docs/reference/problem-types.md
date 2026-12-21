@@ -10,9 +10,11 @@ The gateway answers an error with an RFC 9457 problem (`application/problem+json
 | `urn:barbacane:error:method-not-allowed` | 405 | An operation serves the path, not with this method; `Allow` lists the methods |
 | `urn:barbacane:error:misdirected` | 421 | `barbacane dev` does not answer for the request's `Host`: it answers an IP address, `localhost` and names under it, and the names `--allowed-hosts` lists |
 | `urn:barbacane:error:bad-request` | 400 | The request cannot be read: a malformed path, header or parameter, or a request a dispatcher cannot forward |
-| `urn:barbacane:error:validation-failed` | 400 | The request does not satisfy the operation's parameters or request body schema; `errors` lists each violation |
+| `urn:barbacane:error:validation-failed` | 400 | The request does not satisfy the operation's parameters or request body schema; `detail` names the first violation, and under `--dev` `errors` lists the violations of the first location that fails |
 | `urn:barbacane:error:request-timeout` | 408 | The request body did not arrive in time |
 | `urn:barbacane:error:payload-too-large` | 413 | The request body is larger than `--max-body-size`, or than `request-size-limit` allows |
+| `urn:barbacane:error:uri-too-long` | 414 | The request's path and query are longer than `--max-uri-length` |
+| `urn:barbacane:error:unsupported-media-type` | 415 | The request body's content type is none the operation's `content` declares |
 | `urn:barbacane:error:header-fields-too-large` | 431 | More header lines than `--max-headers`, or one larger than `--max-header-size` |
 | `urn:barbacane:error:waf-blocked` | 403, or the status the rule sets | A WAF rule blocked the request |
 | `urn:barbacane:error:internal-error` | 500 | The gateway or a plugin failed |

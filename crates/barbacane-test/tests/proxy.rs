@@ -2497,6 +2497,40 @@ async fn test_a_dot_segment_never_reaches_the_upstream() {
     );
 }
 
+/// A HEAD request served by a GET operation reaches the plugins and the
+/// upstream as HEAD, so the upstream sends no body and policies can tell it
+/// from GET.
+#[tokio::test]
+async fn test_a_head_request_reaches_the_upstream_as_head() {
+    use wiremock::matchers::any;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let upstream = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&upstream)
+        .await;
+    let (_tmp, spec) = upstream_paths_spec(&upstream.uri());
+    let gateway = TestGateway::from_spec(spec.to_str().unwrap())
+        .await
+        .expect("failed to start gateway");
+
+    let response = reqwest::Client::new()
+        .head(format!("{}/files/report", gateway.base_url()))
+        .send()
+        .await
+        .expect("HEAD request");
+    assert_eq!(response.status(), 200);
+    let methods: Vec<String> = upstream
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|r| r.method.to_string())
+        .collect();
+    assert_eq!(methods, ["HEAD"]);
+}
+
 /// A path rewrite that consumes the leading `/` still reaches the upstream
 /// as a path under its URL, never as text after its host and port.
 #[tokio::test]

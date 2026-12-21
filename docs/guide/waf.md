@@ -18,6 +18,7 @@ Declare `x-barbacane-waf` at the root of your spec:
 
 ```yaml
 x-barbacane-waf:
+  enabled: true                # false turns the WAF off and needs no ruleset (default: true)
   ruleset: ./crs-4.9.0/rules   # directory of SecLang .conf files
   paranoia_level: 1            # 1-4
   mode: blocking               # blocking | detection-only

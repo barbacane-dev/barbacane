@@ -11,6 +11,7 @@ use serde::Deserialize;
 
 #[barbacane_dispatcher]
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BodyEcho {}
 
 impl BodyEcho {

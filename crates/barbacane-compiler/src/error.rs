@@ -66,6 +66,12 @@ pub enum CompileError {
     )]
     GlobalMiddlewareDisabled(String, String),
 
+    /// E1049: A plugin's `plugin.toml`, embedded in its WASM or beside it,
+    /// cannot be read: invalid TOML, a table or key the format does not have,
+    /// or a capability name that does not exist.
+    #[error("E1049: plugin '{plugin}' has a plugin.toml that cannot be read: {reason}")]
+    InvalidPluginManifest { plugin: String, reason: String },
+
     /// E1050: Ambiguous route - paths are structurally equivalent but differ in parameter names.
     #[error("E1050: ambiguous route: {0}")]
     AmbiguousRoute(String),
