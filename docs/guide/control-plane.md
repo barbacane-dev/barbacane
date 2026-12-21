@@ -23,7 +23,8 @@ docker run -d --name barbacane-db \
   -p 5432:5432 \
   postgres:16
 
-# Run the control plane
+# Run the control plane, with an admin token of at least 32 bytes
+export BARBACANE_CONTROL_ADMIN_TOKEN=$(openssl rand -hex 32)
 barbacane-control serve \
   --database-url postgres://postgres:barbacane@localhost/barbacane \
   --listen 127.0.0.1:9090
@@ -41,7 +42,7 @@ The `barbacane` binary carries a client for this API, [`barbacane control`](../r
 
 ```bash
 export BARBACANE_CONTROL_URL=http://localhost:9090
-export BARBACANE_CONTROL_ADMIN_TOKEN=<the token the server runs with>
+export BARBACANE_CONTROL_ADMIN_TOKEN=<the token the server runs with>   # already set in the shell above
 ```
 
 ### Upload, compile and download
@@ -460,7 +461,7 @@ services:
     volumes:
       - ./signing.pk8:/run/secrets/signing.pk8:ro
     ports:
-      - "9090:9090"  # API
+      - "127.0.0.1:9090:9090"  # API, on loopback: put a TLS proxy in front to reach it from elsewhere
     healthcheck:
       # The image has no shell: `barbacane-control health` calls GET /health.
       test: ["CMD", "/usr/local/bin/barbacane-control", "health"]

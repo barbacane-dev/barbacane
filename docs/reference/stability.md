@@ -8,7 +8,7 @@ Pre-releases (`1.0.0-rc.1` and the like) are outside the promise: anything may c
 
 ### Specs
 
-- The `x-barbacane-*` extensions ([reference](extensions.md)): their names, where they go, and what they mean.
+- The `x-barbacane-*` extensions and the lifecycle extensions `x-deprecation` and `x-sunset` ([reference](extensions.md)): their names, where they go, and what they mean.
 - Each official plugin's configuration, as its `config-schema.json` describes it: field names, types, defaults and meaning.
 - What the compiler accepts: a spec and a `barbacane.yaml` that compile with one 1.x release compile with a later one.
 
@@ -49,7 +49,8 @@ CI holds the plugin API to this. `cargo-semver-checks` compares the SDK with its
 
 ## What is not covered
 
-- The Rust APIs of every other crate: `barbacane`, `barbacane-compiler`, `barbacane-wasm`, `barbacane-telemetry`, `barbacane-control` and `barbacane-test`. They are published so the binaries can be installed with `cargo install`, not as libraries.
+- The Rust APIs of every other crate: `barbacane`, `barbacane-compiler`, `barbacane-wasm`, `barbacane-telemetry` and `barbacane-control`. They are published so the binaries can be installed with `cargo install`, not as libraries.
+- The Rust API of `barbacane-sigv4`, the AWS Signature Version 4 helper a plugin may build on: a plugin compiles in the version it pins, so a later release changes nothing it runs, and a minor release may change the API.
 - The artifact's internal layout, beyond what [Artifacts](#artifacts) promises.
 - Log message text, and the fields of log lines other than `timestamp`, `level`, `target`, `message`, `trace_id` and `request_id`.
 - Performance characteristics, resource use, and defaults this page does not name.

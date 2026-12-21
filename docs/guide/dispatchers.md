@@ -318,6 +318,8 @@ x-barbacane-dispatch:
 1. Enable Lambda Function URLs in AWS Console or via CLI
 2. Use the generated URL in your OpenAPI spec
 
+A Function URL created with `--auth-type NONE` is public: whoever learns it invokes the function directly, past the gateway's authentication, rate limits and firewall. The `lambda` dispatcher does not sign its requests, so `AWS_IAM` Function URLs cannot be used. Have the gateway add a secret header the function checks: a `request-transformer` entry that sets, for example, `x-gateway-secret` from `env://LAMBDA_GATEWAY_SECRET`, and a function that refuses requests without it.
+
 ```bash
 # Enable Function URL for your Lambda
 aws lambda create-function-url-config \
@@ -480,14 +482,20 @@ On successful publish, returns 202 Accepted:
 
 ```json
 {
+  "status": "accepted"
+}
+```
+
+With `include_metadata: true` it also carries the record's place:
+
+```json
+{
   "status": "accepted",
   "topic": "order-events",
   "partition": 3,
   "offset": 12345
 }
 ```
-
-(partition/offset only included if `include_metadata: true`)
 
 #### Error Handling
 
@@ -1011,7 +1019,7 @@ The dispatcher never returns an error to the client. Upstream failures are logge
 
 - Fast endpoints (health, simple reads): 5-10s
 - Normal operations: 30s (default)
-- Long operations (reports, uploads): 60-120s
+- Long operations (reports, uploads): up to 60s, the most `timeout` accepts
 
 ```yaml
 x-barbacane-dispatch:
@@ -1053,13 +1061,15 @@ Barbacane enforces HTTPS for upstream connections at two levels:
 
 | Flag | Command | Purpose |
 |------|---------|---------|
-| `--allow-plaintext` | `compile` | Allow `http://` and `ws://` URLs in spec (bypasses E1031 validation) |
-| `--allow-plaintext-upstream` | `serve` | Allow the gateway to connect to `http://` and `ws://` upstreams |
+| `--allow-plaintext` | `compile` | Allow `http://`, `ws://` and `nats://` URLs, and Kafka without `tls: true`, in the spec (bypasses E1031 validation) |
+| `--allow-plaintext-upstream` | `serve` | Allow the gateway to connect to `http://` and `ws://` upstreams. Kafka and NATS connections are checked at compile time only |
 
 **Why two flags?**
 
 - **Compile-time validation** catches insecure URLs early in your CI pipeline
-- **Runtime enforcement** provides defense-in-depth, even if specs are modified
+- **Runtime enforcement** provides defense-in-depth for HTTP and WebSocket upstreams, even if specs are modified
+
+Upstreams on private addresses (loopback, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and the others [configuration](../reference/configuration.md) lists) are refused by the outbound guard, in `serve` and `dev` alike, unless `BARBACANE_ALLOW_INTERNAL_EGRESS=1` is set. Set it for a local WireMock or container, and on a gateway whose upstreams sit on a private network.
 
 For local development with services like WireMock or Docker containers:
 
@@ -1067,8 +1077,8 @@ For local development with services like WireMock or Docker containers:
 # Allow http:// URLs during compilation
 barbacane compile --spec api.yaml --manifest barbacane.yaml --output api.bca --allow-plaintext
 
-# Allow plaintext connections at runtime
-barbacane serve --artifact api.bca --dev --allow-plaintext-upstream
+# Allow plaintext connections and private addresses at runtime
+BARBACANE_ALLOW_INTERNAL_EGRESS=1 barbacane serve --artifact api.bca --dev --allow-plaintext-upstream
 ```
 
 In production, omit both flags to ensure all upstream connections use TLS.

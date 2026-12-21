@@ -44,7 +44,7 @@ x-barbacane-middlewares:
       client_secret: "file:///etc/secrets/oauth2-client-secret"
 ```
 
-The gateway reads the file content, trims whitespace, and uses the result. This works well with:
+The gateway reads the file content, trims whitespace, and uses the result. It reads only files inside the directory `BARBACANE_SECRETS_DIR` names, and refuses every `file://` reference when that variable is not set (the gateway exits with code 13), so set it to the folder your secrets are mounted in, `BARBACANE_SECRETS_DIR=/etc/secrets` for the example above. This works well with:
 - Kubernetes Secrets (mounted as files)
 - Docker secrets
 - HashiCorp Vault Agent (file injection)
@@ -220,6 +220,9 @@ kind: Pod
 spec:
   containers:
     - name: gateway
+      env:
+        - name: BARBACANE_SECRETS_DIR
+          value: /etc/secrets
       volumeMounts:
         - name: secrets
           mountPath: /etc/secrets
@@ -261,6 +264,7 @@ error: failed to resolve secrets: file not found: /path/to/secret
 ```
 
 **Solutions:**
+- Set `BARBACANE_SECRETS_DIR` to the directory holding the file: every `file://` reference must be inside it
 - Verify the file exists: `ls -la /path/to/secret`
 - Check file permissions: the gateway process must be able to read it
 - Use absolute paths starting with `/`

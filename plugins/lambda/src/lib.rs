@@ -135,8 +135,6 @@ impl LambdaDispatcher {
     fn error_response(&self, status: u16, title: &str, detail: &str) -> Response {
         let error_type = match status {
             502 => "urn:barbacane:error:lambda-invocation-failed",
-            503 => "urn:barbacane:error:lambda-unavailable",
-            504 => "urn:barbacane:error:lambda-timeout",
             _ => "urn:barbacane:error:internal-error",
         };
 
@@ -199,53 +197,6 @@ mod tests {
         assert_eq!(body["title"], "Lambda invocation failed");
         assert_eq!(body["status"], 502);
         assert_eq!(body["detail"], "host_http_call returned error");
-    }
-
-    #[test]
-    fn test_error_response_503() {
-        let config = LambdaDispatcher {
-            url: "https://example.lambda-url.us-east-1.on.aws/".to_string(),
-            timeout: 30.0,
-            pass_through_headers: true,
-        };
-
-        let response =
-            config.error_response(503, "Lambda unavailable", "service temporarily unavailable");
-
-        assert_eq!(response.status, 503);
-        assert_eq!(
-            response.header("content-type").unwrap(),
-            "application/problem+json"
-        );
-
-        let body: serde_json::Value = serde_json::from_slice(&response.body.unwrap()).unwrap();
-        assert_eq!(body["type"], "urn:barbacane:error:lambda-unavailable");
-        assert_eq!(body["title"], "Lambda unavailable");
-        assert_eq!(body["status"], 503);
-        assert_eq!(body["detail"], "service temporarily unavailable");
-    }
-
-    #[test]
-    fn test_error_response_504() {
-        let config = LambdaDispatcher {
-            url: "https://example.lambda-url.us-east-1.on.aws/".to_string(),
-            timeout: 30.0,
-            pass_through_headers: true,
-        };
-
-        let response = config.error_response(504, "Lambda timeout", "function execution timed out");
-
-        assert_eq!(response.status, 504);
-        assert_eq!(
-            response.header("content-type").unwrap(),
-            "application/problem+json"
-        );
-
-        let body: serde_json::Value = serde_json::from_slice(&response.body.unwrap()).unwrap();
-        assert_eq!(body["type"], "urn:barbacane:error:lambda-timeout");
-        assert_eq!(body["title"], "Lambda timeout");
-        assert_eq!(body["status"], 504);
-        assert_eq!(body["detail"], "function execution timed out");
     }
 
     #[test]

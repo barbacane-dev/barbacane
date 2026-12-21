@@ -209,7 +209,7 @@ barbacane/
 │   ├── barbacane-telemetry/# OpenTelemetry tracing + Prometheus metrics
 │   ├── barbacane-plugin-sdk/  # Plugin SDK (types + log/http/errors/jwt helpers)
 │   ├── barbacane-plugin-macros/ # #[barbacane_middleware] / #[barbacane_dispatcher]
-│   ├── barbacane-sigv4/    # AWS SigV4 signing (s3 / lambda dispatchers)
+│   ├── barbacane-sigv4/    # AWS SigV4 signing (s3 dispatcher)
 │   └── barbacane-test/     # Integration tests (+ adversarial security suite)
 │
 ├── plugins/                # The 29 official WASM plugins, one directory each

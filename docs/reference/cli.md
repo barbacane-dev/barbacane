@@ -144,7 +144,7 @@ barbacane dev [OPTIONS]
 | `--max-header-size` | No | `8192` | Maximum size of a single header (name and value) in bytes |
 | `--max-uri-length` | No | `8192` | Maximum length in bytes of the request's path and query, on every protocol |
 
-Dev mode is always enabled (verbose errors, plaintext HTTP upstreams allowed).
+Dev mode is always enabled (verbose errors, plaintext HTTP upstreams allowed). Upstreams on private addresses still need `BARBACANE_ALLOW_INTERNAL_EGRESS=1`.
 
 ### Spec Discovery
 
@@ -876,7 +876,7 @@ The gateway supports both HTTP/1.1 and HTTP/2 with automatic protocol detection:
 **HTTP/2 Features:**
 - Multiplexed streams over a single connection
 - Header compression (HPACK)
-- Keep-alive with configurable ping intervals (20 seconds)
+- Keep-alive pings every 20 seconds
 - Full support for all gateway features (routing, validation, middlewares)
 
 No configuration is needed—HTTP/2 works automatically when TLS is enabled. To verify HTTP/2 is working:
@@ -1072,7 +1072,7 @@ Dispatcher and middleware configs can reference secrets using special URI scheme
 | Scheme | Example | Description |
 |--------|---------|-------------|
 | `env://` | `env://API_KEY` | Read from environment variable |
-| `file://` | `file:///etc/secrets/key` | Read from file |
+| `file://` | `file:///etc/secrets/key` | Read from a file inside `BARBACANE_SECRETS_DIR` |
 
 Example config with secrets:
 ```yaml

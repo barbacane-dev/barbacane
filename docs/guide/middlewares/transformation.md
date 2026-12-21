@@ -142,7 +142,7 @@ x-barbacane-middlewares:
           Authorization: "Bearer $cookie.sso_token"
 ```
 
-An operation passes on only the request headers it admits: the `Cookie` header when it declares an `in: cookie` parameter, and a header a `$header.<name>` variable reads when it declares that header (`in: header`) or a security scheme names it. Without the declaration the variable resolves empty.
+An operation passes on only the request headers it admits: the `Cookie` header when it declares an `in: cookie` parameter, a header it declares (`in: header`) or a security scheme names, and a header a `$header.<name>` variable in the transformer's configuration reads, which the compiler admits for it. The upstream receives each admitted header.
 
 | `Authorization` in | `Cookie` in | `Authorization` out |
 |--------------------|-------------|---------------------|
