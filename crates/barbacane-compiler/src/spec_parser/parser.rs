@@ -1054,11 +1054,26 @@ fn extract_middlewares(
                     at()
                 )));
             }
+            if !config_is_an_object(fields) {
+                return Err(ParseError::InvalidMiddleware(format!(
+                    "{}: `config` must be an object",
+                    at()
+                )));
+            }
             serde_json::from_value(entry.clone())
                 .map_err(|e| ParseError::InvalidMiddleware(format!("{}: {e}", at())))
         })
         .collect::<Result<Vec<_>, _>>()
         .map(Some)
+}
+
+/// Whether an entry's `config`, when it sets one, is an object. A null
+/// `config` is an omitted one.
+fn config_is_an_object(fields: &serde_json::Map<String, Value>) -> bool {
+    matches!(
+        fields.get("config"),
+        None | Some(Value::Null | Value::Object(_))
+    )
 }
 
 /// The keys a dispatcher entry may set.
@@ -1087,6 +1102,12 @@ fn extract_dispatch(
     {
         return Err(ParseError::InvalidDispatch(format!(
             "{} sets unknown key '{key}' (expected name, config)",
+            at()
+        )));
+    }
+    if !config_is_an_object(fields) {
+        return Err(ParseError::InvalidDispatch(format!(
+            "{}: `config` must be an object",
             at()
         )));
     }
@@ -1170,7 +1191,12 @@ fn parse_openapi_paths(
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string());
 
-                let request_body = parse_request_body(op_obj, spec_root, defs)?;
+                let request_body = parse_request_body(
+                    op_obj,
+                    spec_root,
+                    defs,
+                    &format!("{} {}", method.to_uppercase(), path),
+                )?;
                 let responses = parse_responses(op_obj, spec_root, defs)?;
 
                 let location = format!("{} {}", method.to_uppercase(), path);
@@ -1255,7 +1281,12 @@ fn parse_openapi_paths(
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string());
 
-                let request_body = parse_request_body(op_obj, spec_root, defs)?;
+                let request_body = parse_request_body(
+                    op_obj,
+                    spec_root,
+                    defs,
+                    &format!("{} {}", method_name.to_uppercase(), path),
+                )?;
                 let responses = parse_responses(op_obj, spec_root, defs)?;
                 let location = format!("{} {}", method_name.to_uppercase(), path);
                 let dispatch = extract_dispatch(op_obj, &location)?;
@@ -1423,8 +1454,14 @@ fn parse_parameters(
     defs: &mut SchemaDefs,
     context: &str,
 ) -> Result<Vec<Parameter>, ParseError> {
-    let Some(arr) = obj.get("parameters").and_then(|v| v.as_array()) else {
-        return Ok(Vec::new());
+    let arr = match obj.get("parameters") {
+        None => return Ok(Vec::new()),
+        Some(Value::Array(arr)) => arr,
+        Some(_) => {
+            return Err(ParseError::SchemaError(format!(
+                "the 'parameters' of {context} is not a list"
+            )))
+        }
     };
 
     let mut params = Vec::with_capacity(arr.len());
@@ -1518,13 +1555,16 @@ fn parse_parameters(
             .map(|s| resolve_schema(&s, spec_root, defs))
             .transpose()?;
 
+        let required = match param_obj.get("required") {
+            None => false,
+            Some(Value::Bool(required)) => *required,
+            Some(_) => return Err(invalid("has a 'required' that is not a boolean")),
+        };
+
         params.push(Parameter {
             name: name.to_string(),
             location: location.to_string(),
-            required: param_obj
-                .get("required")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
+            required,
             schema,
             style,
             explode,
@@ -1539,29 +1579,35 @@ fn parse_request_body(
     obj: &serde_json::Map<String, Value>,
     spec_root: &Value,
     defs: &mut SchemaDefs,
+    context: &str,
 ) -> Result<Option<RequestBody>, ParseError> {
     let Some(body) = obj.get("requestBody") else {
         return Ok(None);
     };
+    let invalid =
+        |reason: &str| ParseError::SchemaError(format!("the 'requestBody' of {context} {reason}"));
     let mut visited = HashSet::new();
-    let Some(body) =
-        resolve_component_ref(body, spec_root, &mut visited)?.and_then(Value::as_object)
-    else {
-        return Ok(None);
+    let body = resolve_component_ref(body, spec_root, &mut visited)?
+        .and_then(Value::as_object)
+        .ok_or_else(|| invalid("is not an object"))?;
+
+    let required = match body.get("required") {
+        None => false,
+        Some(Value::Bool(required)) => *required,
+        Some(_) => return Err(invalid("has a 'required' that is not a boolean")),
     };
 
-    let required = body
-        .get("required")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-
-    let Some(content_obj) = body.get("content").and_then(|v| v.as_object()) else {
-        return Ok(None);
-    };
+    let content_obj = body
+        .get("content")
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| invalid("has no 'content' map of media types"))?;
 
     let mut content = BTreeMap::new();
     for (media_type, media_obj) in content_obj {
-        let raw_schema = media_obj.as_object().and_then(|o| o.get("schema").cloned());
+        let media_obj = media_obj
+            .as_object()
+            .ok_or_else(|| invalid(&format!("has a '{media_type}' entry that is not an object")))?;
+        let raw_schema = media_obj.get("schema").cloned();
         let schema = raw_schema
             .map(|s| resolve_schema(&s, spec_root, defs))
             .transpose()?;
@@ -1670,6 +1716,12 @@ fn parse_asyncapi_channels(
         // Resolve channel reference
         let (address, channel_messages, channel_params, channel_bindings) =
             resolve_channel_ref(op_obj, &channel_lookup, spec_root, defs)?;
+        if address.is_empty() {
+            return Err(ParseError::SchemaError(format!(
+                "operation '{op_id}' is on a channel without an address; the gateway routes an \
+                 operation at its channel's address"
+            )));
+        }
 
         // AsyncAPI declares the credential on the server the channel is reached
         // through, so the operation inherits it from there.
@@ -1992,12 +2044,13 @@ fn build_channel_lookup(
             continue;
         };
 
-        // Extract address (defaults to channel name if not specified)
+        // A channel without an address has an unknown one (AsyncAPI 3), so
+        // an operation on it has no route: the empty address says so.
         let address = channel_obj
             .get("address")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string())
-            .unwrap_or_else(|| name.clone());
+            .unwrap_or_default();
 
         // Parse messages
         let messages = parse_channel_messages(channel_obj, spec_root, defs)?;
@@ -3762,6 +3815,102 @@ paths:
             err.starts_with("E1004") && err.contains("servers of the document root"),
             "{err}"
         );
+    }
+
+    /// A parameter list, a `required` flag or a request body of the wrong
+    /// shape is E1004: read leniently, it would leave the operation without
+    /// the check it declares.
+    #[test]
+    fn malformed_parameters_and_bodies_are_e1004() {
+        let spec = |operation: &str| {
+            format!(
+                "openapi: \"3.1.0\"\ninfo: {{ title: T, version: \"1\" }}\npaths:\n  /x/{{id}}:\n    post:\n      x-barbacane-dispatch: {{ name: mock }}\n{operation}"
+            )
+        };
+        for (operation, expected) in [
+            (
+                "      parameters:\n        name: id\n        in: path\n",
+                "'parameters' of POST /x/{id} is not a list",
+            ),
+            (
+                "      parameters:\n        - { name: id, in: path, required: yes, schema: { type: string } }\n",
+                "has a 'required' that is not a boolean",
+            ),
+            (
+                "      requestBody:\n        required: true\n",
+                "has no 'content' map of media types",
+            ),
+            ("      requestBody: [a]\n", "'requestBody' of POST /x/{id} is not an object"),
+            (
+                "      requestBody:\n        required: \"true\"\n        content: {}\n",
+                "has a 'required' that is not a boolean",
+            ),
+            (
+                "      requestBody:\n        content:\n          application/json: 42\n",
+                "has a 'application/json' entry that is not an object",
+            ),
+        ] {
+            let err = parse_spec(&spec(operation)).unwrap_err().to_string();
+            assert!(
+                err.starts_with("E1004") && err.contains(expected),
+                "{operation}: {err}"
+            );
+        }
+    }
+
+    /// A middleware or dispatcher `config` that is not an object is E1011 or
+    /// E1019; a null one is an omitted one.
+    #[test]
+    fn a_config_that_is_not_an_object_is_refused() {
+        let spec = |extensions: &str| {
+            format!(
+                "openapi: \"3.1.0\"\ninfo: {{ title: T, version: \"1\" }}\npaths:\n  /x:\n    get:\n{extensions}"
+            )
+        };
+        for (extensions, code) in [
+            (
+                "      x-barbacane-dispatch: { name: mock, config: 42 }\n",
+                "E1019",
+            ),
+            (
+                "      x-barbacane-dispatch: { name: mock, config: \"x\" }\n",
+                "E1019",
+            ),
+            (
+                "      x-barbacane-dispatch: { name: mock }\n      x-barbacane-middlewares: [{ name: cors, config: [1] }]\n",
+                "E1011",
+            ),
+        ] {
+            let err = parse_spec(&spec(extensions)).unwrap_err().to_string();
+            assert!(
+                err.starts_with(code) && err.contains("`config` must be an object"),
+                "{extensions}: {err}"
+            );
+        }
+        parse_spec(&spec(
+            "      x-barbacane-dispatch: { name: mock, config: ~ }\n      x-barbacane-middlewares: [{ name: cors, config: ~ }]\n",
+        ))
+        .expect("a null config is an omitted one");
+    }
+
+    /// An AsyncAPI operation on a channel without an address has no route:
+    /// E1004, never the channel's key or `/`.
+    #[test]
+    fn an_operation_on_a_channel_without_an_address_is_refused() {
+        for channels in [
+            "channels:\n  orders:\n    messages: {}\noperations:\n  send:\n    action: send\n    channel: { $ref: '#/channels/orders' }\n    x-barbacane-dispatch: { name: mock }\n",
+            "channels: {}\noperations:\n  send:\n    action: send\n    channel: { messages: {} }\n    x-barbacane-dispatch: { name: mock }\n",
+        ] {
+            let err = parse_spec(&format!(
+                "asyncapi: \"3.0.0\"\ninfo: {{ title: T, version: \"1\" }}\n{channels}"
+            ))
+            .unwrap_err()
+            .to_string();
+            assert!(
+                err.starts_with("E1004") && err.contains("channel without an address"),
+                "{channels}: {err}"
+            );
+        }
     }
 
     // ── $ref resolution tests ────────────────────────────────────────────

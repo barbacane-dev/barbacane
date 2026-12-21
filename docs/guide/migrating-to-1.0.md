@@ -114,19 +114,19 @@ An operation's middleware entry matches the global one by plugin name, without t
 
 ### Schemas the gateway cannot build are errors
 
-A request schema may reach 1024 properties, counted through its `$ref`s; one that reaches more fails compilation with `E1052`.
+A request schema may reach 1024 properties, counted through its `$ref`s; one that reaches more fails compilation with `E1052`. Nesting (`E1051`) and properties count under every keyword that holds a subschema, `not`, `if`, `then`, `else`, `prefixItems`, `patternProperties`, `dependentSchemas` and the `unevaluated` keywords included.
 
 No schema makes the compiler, the data plane or the control plane fetch a URL or read a file. A request schema the gateway cannot build (another `$schema` dialect, a reference outside the spec, an invalid `pattern`) fails compilation with `E1059` where it was accepted and failed at runtime. Keywords beside a `$ref` apply in OpenAPI 3.1 and later, as JSON Schema 2020-12 defines.
 
 ### Parameters the gateway cannot read are errors
 
-A parameter without `name` or `in`, with an `in` other than `path`, `query`, `header`, `cookie` and `querystring`, with a `style` its location does not take, with both `schema` and `content`, or with a `content` that names more or fewer than one media type fails compilation with `E1004`. Such a parameter was skipped, or checked as a plain string.
+A parameter without `name` or `in`, with an `in` other than `path`, `query`, `header`, `cookie` and `querystring`, with a `style` its location does not take, with both `schema` and `content`, or with a `content` that names more or fewer than one media type fails compilation with `E1004`. Such a parameter was skipped, or checked as a plain string. So do a `parameters` that is not a list, a `required` that is not a boolean (a YAML `yes` is a string), and a `requestBody` that is not an object, has no `content` map, or holds a media type entry that is not an object: each was read as no check.
 
 ### Extensions are checked where they are set
 
 An `x-barbacane-waf` rule set must be in the rule set folder: the one `--waf-ruleset-root` or `BARBACANE_WAF_RULESET_ROOT` names, or else the folder of `barbacane.yaml`. A rule set elsewhere, such as an absolute path outside the project, fails compilation with `E1080`: name its folder with `--waf-ruleset-root`. On the control plane, set `BARBACANE_WAF_RULESET_ROOT` to the folder holding the rule sets specs name.
 
-`x-barbacane-dispatch` outside an operation, `x-barbacane-middlewares` anywhere but the document root and operations, and `x-barbacane-waf` anywhere but the document root fail compilation with `E1017`, on servers, webhooks and AsyncAPI channels, servers and messages as on path items; they had no effect. An unknown `x-barbacane-*` extension in any of those places fails compilation with `E1015`, where it was ignored: a misspelled extension no longer drops what it was meant to set, so remove or correct each one the error names. Every `x-barbacane-waf` key is checked (`E1080`): an unknown key or a value of the wrong type or out of range is refused, where it fell back to a default. An `x-sunset` that is not a date fails with `E1018`; a valid one is sent as a `Sunset` header even on an operation that is not deprecated.
+`x-barbacane-dispatch` outside an operation, `x-barbacane-middlewares` anywhere but the document root and operations, and `x-barbacane-waf` anywhere but the document root fail compilation with `E1017`, on servers, webhooks and AsyncAPI channels, servers and messages as on path items; they had no effect. An unknown `x-barbacane-*` extension in any of those places fails compilation with `E1015`, where it was ignored: a misspelled extension no longer drops what it was meant to set, so remove or correct each one the error names. Every `x-barbacane-waf` key is checked (`E1080`): an unknown key or a value of the wrong type or out of range is refused, where it fell back to a default. An `x-sunset` that is not a date fails with `E1018`; a valid one is sent as a `Sunset` header even on an operation that is not deprecated. `x-barbacane-waf` `mode` is `blocking` or `detection-only`; `detection_only` and `detectiononly` fail with `E1080`. A middleware or dispatcher `config` that is not an object fails with `E1011` or `E1019`. An AsyncAPI operation on a channel without an `address` fails with `E1004`, where it was routed at the channel's key or at `/`.
 
 ### The Deprecation header is a date
 
@@ -163,6 +163,7 @@ Rebuild every plugin against `barbacane-plugin-sdk` 1.0 and check these.
 - **`init` runs once** per plugin and configuration, and each request runs in a fresh instance started from the memory `init` left. Nothing one request writes is seen by the next. State that must carry across requests goes through the host (`context`, `cache`, `rate_limit`). The [plugin guide](../contributing/plugins.md#instances-and-state) states the contract.
 - **`body_access`** must be declared by a middleware that reads the request or response body; without it the host hands it no body.
 - **`type`** in `plugin.toml` is `middleware` or `dispatcher`; another value fails compilation with `E1048`.
+- **`plugin.toml` is read strictly**: a table or key the format does not have, a `host_functions` name that is not a capability, or a file that is not TOML fails compilation with `E1049`, where it was ignored (`body_access` under `[plugin]` gave the middleware no body).
 - **A failure in `on_response`** stops the chain and answers 500, as a failure in `on_request` does. A plugin that let `on_response` fail silently now fails the request.
 - **`host_http_stream`** forwards the upstream body to the client and no longer retains it: `host_http_read_result` returns the status and headers only. A plugin that read the streamed body afterwards (for token counting, say) uses `host_http_call` instead, within `max_response_bytes`.
 - **Timeouts.** `timeout_ms` on an outbound call is cut to 60 seconds and a WebSocket `connect_timeout_ms` to 30.

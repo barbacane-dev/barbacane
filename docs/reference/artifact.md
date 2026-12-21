@@ -183,7 +183,7 @@ Files retain their original names.
 | 8 | 1.0.0-rc.1, rc.2 | The MCP configuration is out of `artifact_hash`; a 1.0 data plane refuses it |
 | 1 to 7 | 0.x | Earlier formats; a 1.0 data plane refuses them |
 
-A 1.x data plane loads every format from 9 up to the one its own compiler writes. An artifact's plugins must also be built for the gateway's plugin ABI, which the release candidates' plugins are not: recompile an artifact a release candidate wrote.
+A 1.x data plane loads every format from 9 up to the one its own compiler writes. It reads the format version before anything else in the manifest, so it refuses a format it does not read with the message to recompile or to upgrade, whatever else that format changed. An artifact's plugins must also be built for the gateway's plugin ABI, which the release candidates' plugins are not: recompile an artifact a release candidate wrote.
 
 ## Inspecting Artifacts
 
