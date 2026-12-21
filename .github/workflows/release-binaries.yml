@@ -3,7 +3,8 @@ name: Release binaries
 # Builds `barbacane` and `barbacane-control` for every release target with
 # `cargo auditable`, on a runner of the target's architecture, and checks each
 # binary: it carries the list of crates it was built from, a musl binary is
-# statically linked, and a binary for the runner's own architecture runs. The
+# statically linked, a glibc binary needs glibc 2.34 at most, and a binary for
+# the runner's own architecture runs. The
 # release calls it; a pull request that changes it runs it too.
 
 on:
@@ -22,10 +23,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # The glibc builds link against the runner's glibc symbol versions:
+          # Ubuntu 22.04 keeps them at 2.34 or older (checked below), so the
+          # binaries run on RHEL 9, Amazon Linux 2023, Debian 12 and later.
           - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
+            os: ubuntu-22.04
           - target: aarch64-unknown-linux-gnu
-            os: ubuntu-24.04-arm
+            os: ubuntu-22.04-arm
           # Static, with musl-gcc for the C dependencies (aws-lc, lz4, zstd).
           - target: x86_64-unknown-linux-musl
             os: ubuntu-latest
@@ -90,6 +94,15 @@ jobs:
               file "$path"
               file "$path" | grep -E -q 'statically linked|static-pie linked'
             fi
+            # A glibc build runs on glibc 2.34 or later: the newest symbol
+            # version it needs is the floor installation.md states.
+            case "$TARGET" in
+              *-linux-gnu)
+                newest=$(objdump -T "$path" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -t. -k2,2n -u | tail -1)
+                echo "$bin needs $newest"
+                [ "$(printf '%s\n' "$newest" GLIBC_2.34 | sort -t. -k2,2n | tail -1)" = GLIBC_2.34 ]
+                ;;
+            esac
             if [ "${TARGET%%-*}" = "$native" ]; then
               "$path" --version
             fi

@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **release binaries**: the Linux glibc builds run on glibc 2.34 or later (RHEL 9, Amazon Linux 2023, Debian 12, Ubuntu 22.04); they are built on Ubuntu 22.04, and the release checks the newest glibc symbol each needs. The 1.0.0 release candidates' glibc builds needed glibc 2.38.
 - **YAML**: serde-saphyr 3.1.0, on granit-parser 3.1.1. Three constructs now read as libyaml reads them: `1000` and `1_000` are two mapping keys; a flow sequence entry `? :` is a pair whose key and value are empty (`[? :]` reads as `[{"": null}]`); and a local tag on a mapping key is ignored (`!seq x: 1`, `!null a: 1`). An integer between 2^64 and 2^128 refuses the document, as libyaml does, and so does `!!int 1_000`, as YAML 1.2 requires. Twenty-six kinds of construct read differently from libyaml, listed in `barbacane_compiler::yaml::differential`; the [migration guide](docs/guide/migrating-to-1.0.md#yaml-is-read-by-a-different-parser) lists those a spec can meet.
 - **plugin SDK**: `barbacane-plugin-sdk`, `barbacane-plugin-macros` and `barbacane-sigv4` are licensed under the MIT License or the Apache License 2.0, at your option, and the AGPLv3 text carries an additional permission for plugins: a WebAssembly module that interacts with Barbacane only through its plugin interface may use any license, including a proprietary one. The gateway, the control plane and the official plugins stay under the AGPLv3 ([LICENSING.md](LICENSING.md#plugins)).
 
