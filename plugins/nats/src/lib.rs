@@ -174,7 +174,6 @@ impl NatsDispatcher {
     fn error_response(&self, status: u16, title: &str, detail: &str) -> Response {
         let error_type = match status {
             502 => "urn:barbacane:error:nats-publish-failed",
-            503 => "urn:barbacane:error:nats-unavailable",
             _ => "urn:barbacane:error:internal-error",
         };
 
@@ -412,26 +411,6 @@ mod tests {
         assert_eq!(parsed["title"], "NATS publish failed");
         assert_eq!(parsed["status"], 502);
         assert_eq!(parsed["detail"], "connection timeout");
-    }
-
-    #[test]
-    fn test_error_response_503() {
-        let dispatcher = create_test_config();
-        let response = dispatcher.error_response(503, "NATS unavailable", "service down");
-
-        assert_eq!(response.status, 503);
-        assert_eq!(
-            response.header("content-type").unwrap(),
-            "application/problem+json"
-        );
-
-        let body = response.body.unwrap();
-        let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
-
-        assert_eq!(parsed["type"], "urn:barbacane:error:nats-unavailable");
-        assert_eq!(parsed["title"], "NATS unavailable");
-        assert_eq!(parsed["status"], 503);
-        assert_eq!(parsed["detail"], "service down");
     }
 
     #[test]

@@ -281,7 +281,7 @@ A request whose body did not arrive in time answers `urn:barbacane:error:request
 
 | Removed | What to do |
 |---|---|
-| The AI gateway: `ai-proxy`, `ai-prompt-guard`, `ai-token-limit`, `ai-cost-tracker`, `ai-response-guard`, `schemas/ai-gateway.yaml` | A spec dispatching to `ai-proxy` or using these middlewares no longer compiles against the official plugins. Route LLM traffic through `http-upstream`, or keep a 0.12 gateway for it. Drop `barbacane-validate-ai-regex.js` from ruleset downloads. |
+| The AI gateway: `ai-proxy`, `ai-prompt-guard`, `ai-token-limit`, `ai-cost-tracker`, `ai-response-guard`, `schemas/ai-gateway.yaml` | A spec dispatching to `ai-proxy` or using these middlewares no longer compiles against the official plugins. Route LLM traffic through `http-upstream`. Drop `barbacane-validate-ai-regex.js` from ruleset downloads. |
 | The MCP server: `/__barbacane/mcp`, `x-barbacane-mcp`, `E1060`, `E1061` | A spec that still sets `x-barbacane-mcp` fails compilation with `E1015`. Remove the extension; drop `barbacane-mcp-requires-fields.js` from ruleset downloads. |
 | The control plane's web interface and the nginx server in the `barbacane-control` image | Use `barbacane control` and the interactive documentation at `/docs`. |
 

@@ -531,7 +531,7 @@ result. The result's `code` field (`invalid_credentials`, `connection_failed`,
 directory failure. A password crosses a plaintext `ldap://` connection only
 when `allow_plaintext` is set. Escape any user-supplied value per RFC 4515
 before placing it in a filter. See
-[ADR-0032](../../adr/0032-native-ldap-host-functions.md) for the design.
+[ADR-0032](https://github.com/barbacane-dev/barbacane/blob/main/adr/0032-native-ldap-host-functions.md) for the design.
 
 ### WASI
 

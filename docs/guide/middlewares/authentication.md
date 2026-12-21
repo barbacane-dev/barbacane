@@ -310,7 +310,8 @@ x-barbacane-middlewares:
       bind_password: "env://LDAP_BIND_PASSWORD"
       user_base_dn: "ou=people,dc=example,dc=com"
       user_filter: "(uid={username})"
-      required_groups: ["api-users"]
+      # A group is its DN unless group_name_from_dn or group_name_attr is set.
+      required_groups: ["cn=api-users,ou=groups,dc=example,dc=com"]
 ```
 
 Active Directory uses different attribute names:

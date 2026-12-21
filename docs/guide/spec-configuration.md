@@ -112,7 +112,7 @@ plugins:
   http-upstream:
     path: ./plugins/http-upstream.wasm
   jwt-auth:
-    url: https://github.com/barbacane-dev/barbacane/releases/download/v0.7.0/jwt-auth.wasm
+    url: https://github.com/barbacane-dev/barbacane/releases/download/v1.0.0/jwt-auth.wasm
     sha256: abc123...
     plugin_toml_sha256: def456...
   ip-restriction:
@@ -173,7 +173,7 @@ paths:
 
 An entry without `config`, dispatcher or middleware, runs the plugin as `config: {}`, with its defaults. A plugin whose schema requires a field refuses it at compile time (`E1023`).
 
-Built-in dispatchers: `mock`, `http-upstream`, `lambda`, `kafka`, `nats`, `s3`. See [Dispatchers](dispatchers.md) for configuration details.
+Built-in dispatchers: `mock`, `http-upstream`, `ws-upstream`, `lambda`, `kafka`, `nats`, `s3`, `fire-and-forget`. See [Dispatchers](dispatchers.md) for configuration details.
 
 Config values support secret references: `env://VAR_NAME` (environment variable) or `file:///path/to/secret` (file). See [Secrets](secrets.md).
 
@@ -610,7 +610,7 @@ Errors you might see (the [CLI reference](../reference/cli.md#error-codes) lists
 - A parameter described by `content` instead of `schema` is read as its media type: under a JSON media type the value is parsed as a JSON document. An OpenAPI 3.2 `querystring` parameter with `application/x-www-form-urlencoded` and an object schema is checked as the object the query string's fields make.
 - A request path is routed in one canonical form, and plugins and the upstream receive that form: empty segments and a trailing `/` are dropped, and an escaped character a path segment may hold unescaped (letters, digits and `-._~!$&'()*+,=:@`) is decoded, so `/orders/%65xport` and `//orders/export/` are both `/orders/export` and run that operation's middlewares. Other escapes stay, in upper-case hex: `%2F` stays inside its segment, and `%3B` stays data. A character a segment may not hold unescaped and sent raw, such as `\`, a space or a non-ASCII byte, is escaped: `/files/a\b` is `/files/a%5Cb`.
 - A path parameter that holds an encoded `/` or `\` (`%2F`, `%5C`, in either case), or a raw `\`, answers `400` unless the operation, or the document root, sets [`x-barbacane-allow-encoded-slashes: true`](../reference/extensions.md#x-barbacane-allow-encoded-slashes): an upstream that decodes it before routing, or a URL parser that reads `\` as `/`, reads more segments than the gateway routed.
-- A `;` in a path segment answers `400` unless a `matrix`-style path parameter holds it: servlet containers read `export;x=1` as `export`.
+- A `;` in a path parameter's value answers `400` unless the parameter is `matrix`-style: servlet containers read `export;x=1` as `export`. In a static segment it matches no route (`404`).
 - Path segments match case-sensitively, as OpenAPI and RFC 3986 define paths, so `/orders/Export` routes to `/orders/{id}` with `id` = `Export`, not to `/orders/export`. An upstream that routes case-insensitively (Express by default, ASP.NET) serves its `/orders/export` handler for it, past the middlewares of the `/orders/export` operation. Make the upstream route case-sensitively (in Express, `app.set('case sensitive routing', true)`), or give the parameter a `pattern` that excludes its static siblings in any case.
 - Path parameter values are percent-decoded and keep `+` as `+`; in a query, `+` is a space.
 - A parameter the gateway cannot read fails compilation (`E1004`): one without `name` or `in`, an `in` other than `path`, `query`, `header`, `cookie` and `querystring`, a `style` its location does not take, both `schema` and `content`, a `content` that names more or fewer than one media type, or a `querystring` parameter with `schema`. So do a `parameters` that is not a list, a `required` that is not a boolean, and a `requestBody` that is not an object, has no `content` map, or holds a media type entry that is not an object: read leniently, each would leave the operation without the check it declares.

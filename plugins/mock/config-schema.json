@@ -9,7 +9,7 @@
       "type": "integer",
       "description": "HTTP status code to return",
       "default": 200,
-      "minimum": 100,
+      "minimum": 200,
       "maximum": 599
     },
     "body": {

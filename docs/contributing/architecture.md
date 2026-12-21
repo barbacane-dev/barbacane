@@ -52,7 +52,7 @@ crates/
 ├── barbacane-telemetry/    # OpenTelemetry tracing + Prometheus metrics
 ├── barbacane-plugin-sdk/   # WASM plugin SDK (Request/Response/Action + log/http/errors/jwt helpers)
 ├── barbacane-plugin-macros/# Proc macros (#[barbacane_middleware] / #[barbacane_dispatcher])
-├── barbacane-sigv4/        # AWS SigV4 request signing (used by the s3 / lambda dispatchers)
+├── barbacane-sigv4/        # AWS SigV4 request signing (used by the s3 dispatcher)
 └── barbacane-test/         # Integration test harness (incl. the adversarial security suite)
 ```
 

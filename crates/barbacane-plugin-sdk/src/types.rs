@@ -301,9 +301,10 @@ pub enum Action<T> {
 /// of a normal `Response`. The host recognises `status == 0` and skips
 /// building a new HTTP response (the client received chunks in real time).
 ///
-/// The on_response middleware chain still runs with the buffered copy for
-/// observability (logging, metrics), but any header/body modifications are
-/// silently discarded since the response was already sent.
+/// The on_response middleware chain still runs, for observability (logging,
+/// metrics), with the response's status and headers and no body: the host
+/// does not keep the streamed body. Any header or body change it makes is
+/// discarded, since the response was already sent.
 pub fn streamed_response() -> Response {
     Response::new(0)
 }
