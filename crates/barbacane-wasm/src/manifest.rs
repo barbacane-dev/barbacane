@@ -150,7 +150,7 @@ impl PluginManifest {
 }
 
 /// Known host function capability names.
-const KNOWN_CAPABILITIES: &[&str] = &[
+pub const KNOWN_CAPABILITIES: &[&str] = &[
     "log",
     "context_get",
     "context_set",

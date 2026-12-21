@@ -6,5 +6,4 @@ description = "Test fixture: echoes request body/headers/metadata for body integ
 wasm = "body_echo.wasm"
 
 [capabilities]
-log = true
 body_access = true

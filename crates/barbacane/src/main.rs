@@ -7528,21 +7528,7 @@ fn max_upstream_response_bytes(value: Option<&str>) -> Result<usize, String> {
 /// hash covers the files whose shape changed. That names the wrong cause and
 /// sends the operator looking for tampering.
 fn check_artifact_version(found: u32) -> Result<(), String> {
-    let oldest = barbacane_compiler::OLDEST_ARTIFACT_VERSION;
-    let newest = barbacane_compiler::ARTIFACT_VERSION;
-    if found > newest {
-        return Err(format!(
-            "artifact format version {found} is newer than this build reads (up to version \
-             {newest}): it was compiled by a newer barbacane. Upgrade the data plane."
-        ));
-    }
-    if found < oldest {
-        return Err(format!(
-            "artifact format version {found} is older than this build reads (from version \
-             {oldest}). Recompile the spec with this version of barbacane."
-        ));
-    }
-    Ok(())
+    barbacane_compiler::check_format_version(found).map_err(|e| e.to_string())
 }
 
 /// The limits one plugin runs with: those it declares, the defaults for the
@@ -7969,6 +7955,21 @@ mod listener_checks_tests {
         assert!(open_file_limit_too_low(1024, Some(1024)));
         assert!(!open_file_limit_too_low(1024, Some(1025)));
         assert!(!open_file_limit_too_low(10_000, None));
+    }
+}
+
+#[cfg(test)]
+mod capability_list_tests {
+    /// The compiler checks a plugin's declared capabilities against its list
+    /// and the data plane grants them from its own: both name the same
+    /// capabilities.
+    #[test]
+    fn the_compiler_and_the_data_plane_know_the_same_capabilities() {
+        let mut compiler = barbacane_compiler::manifest::KNOWN_CAPABILITIES.to_vec();
+        let mut data_plane = barbacane_wasm::KNOWN_CAPABILITIES.to_vec();
+        compiler.sort_unstable();
+        data_plane.sort_unstable();
+        assert_eq!(compiler, data_plane);
     }
 }
 
