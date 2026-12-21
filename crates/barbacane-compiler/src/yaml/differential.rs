@@ -393,7 +393,8 @@ pub static KNOWN: &[KnownDivergence] = &[
         reason: "YAML 1.2 reads `[? :]` as a sequence holding one pair whose key and value \
                  are both empty, as libyaml does (`[{\"\": null}]`); serde-saphyr refuses it, \
                  with or without whitespace around the `:` and with other entries beside it. \
-                 A bug in serde-saphyr, in 3.1.0 too",
+                 A bug in granit-parser, the parser under serde-saphyr, fixed in \
+                 granit-parser 3.1.1, which serde-saphyr 2.x does not use",
         example: "[? :]\n",
         matches: |input, d| {
             matches!(d, Difference::OnlyOursFailed { error }
@@ -486,16 +487,29 @@ pub static KNOWN: &[KnownDivergence] = &[
         },
     },
     KnownDivergence {
-        name: "an empty explicit key before `]`",
+        name: "an empty explicit key before `]` or `,`",
         reason: "in a flow sequence, libyaml reads a `?` followed by nothing but whitespace and \
-                 `]` as a pair with an empty key, and takes that `]` for the end of the pair: \
-                 `[? ]]` reads as `[{\"\": null}]` and `[? ]` is refused. YAML 1.2 ends the \
-                 sequence at the first `]`, so the module reads `[? ]` and refuses `[? ]]`",
+                 a `]` or `,` as a pair with an empty key, and takes that `]` or `,` for part \
+                 of the pair: `[? ]]` reads as `[{\"\": null}]`, `[? ]` is refused, \
+                 `[? , : a]` reads as `[{\"\": \"a\"}]` and `[? , , a]` as \
+                 `[{\"\": null}, \"a\"]`. YAML 1.2 ends the pair before it, so the module reads \
+                 `[? ]`, refuses `[? ]]`, reads `[? , : a]` as two pairs, \
+                 `[{\"\": null}, {\"\": \"a\"}]`, and refuses the empty entry of `[? , , a]`",
         example: "[? ]]\n",
-        matches: |input, d| {
-            matches!(d, Difference::OnlyOursFailed { error }
-                if error.contains("misplaced bracket") || error.contains("mismatched bracket"))
-                && empty_explicit_key_before_bracket(input)
+        matches: |input, d| match d {
+            Difference::OnlyOursFailed { error } => {
+                ((error.contains("misplaced bracket") || error.contains("mismatched bracket"))
+                    && empty_explicit_keys_before(input, ']').next().is_some())
+                    || without_commas_after_empty_explicit_keys(input, false)
+                        .is_some_and(|folded| crate::yaml::from_str::<Value>(&folded).is_ok())
+            }
+            Difference::Value {
+                pointer, reference, ..
+            } => without_commas_after_empty_explicit_keys(input, true).is_some_and(|folded| {
+                crate::yaml::from_str::<Value>(&folded)
+                    .is_ok_and(|value| value.pointer(pointer) == Some(reference))
+            }),
+            Difference::OnlyReferenceFailed { .. } => false,
         },
     },
     KnownDivergence {
@@ -513,13 +527,33 @@ pub static KNOWN: &[KnownDivergence] = &[
     },
 ];
 
-/// Whether `input` has a `?` starting an entry of a flow sequence with nothing
-/// but whitespace between it and a `]`.
-fn empty_explicit_key_before_bracket(input: &str) -> bool {
-    input.match_indices('?').any(|(at, _)| {
-        input[..at].trim_end().ends_with(['[', ','])
-            && input[at + 1..].trim_start().starts_with(']')
+/// Each `?` starting an entry of a flow sequence with nothing but whitespace
+/// between it and `next`, as the byte offsets of the `?` and of `next`.
+fn empty_explicit_keys_before(
+    input: &str,
+    next: char,
+) -> impl Iterator<Item = (usize, usize)> + '_ {
+    input.match_indices('?').filter_map(move |(at, _)| {
+        let rest = input[at + 1..].trim_start();
+        (input[..at].trim_end().ends_with(['[', ',']) && rest.starts_with(next))
+            .then(|| (at, input.len() - rest.len()))
     })
+}
+
+/// `input` without the `,` after each flow sequence entry of a `?` and nothing
+/// but whitespace, the `,` libyaml reads as part of that pair; without the
+/// whole entry too when `with_entry`, so the module reads the entry after it as
+/// libyaml's pair. `None` when it has none.
+fn without_commas_after_empty_explicit_keys(input: &str, with_entry: bool) -> Option<String> {
+    let entries: Vec<_> = empty_explicit_keys_before(input, ',').collect();
+    if entries.is_empty() {
+        return None;
+    }
+    let mut folded = input.to_string();
+    for (at, comma) in entries.into_iter().rev() {
+        folded.replace_range(if with_entry { at } else { comma }..=comma, "");
+    }
+    Some(folded)
 }
 
 /// Whether `input` has a `?` and a `:` with nothing but whitespace after each,
