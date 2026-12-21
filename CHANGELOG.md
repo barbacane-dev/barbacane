@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **data plane**: a request whose path and query exceed `--max-uri-length` answers `414` (`urn:barbacane:error:uri-too-long`), and a body of a media type the operation's `content` does not declare answers `415` (`urn:barbacane:error:unsupported-media-type`), as RFC 9110 assigns them.
+  > **Upgrade note (breaking):** both answered `400` with `urn:barbacane:error:validation-failed`; a client or dashboard matching them reads the new statuses and types.
+- **data plane**: a `HEAD` request served by a `GET` operation reaches plugins and the upstream as `HEAD`, where they saw `GET`: a policy can tell them apart, and `http-upstream` asks the upstream for no body.
+- **data plane**: a command line the gateway cannot use exits with code 2, as for any other usage error: `--tls-cert` without `--tls-key` and the reverse, a `--tls-min-version` other than `1.2` or `1.3`, a `--project-id` that is not a UUID, a `--listen` that is not an address and port, and `--control-plane`, `--project-id` and `--api-key` not given together. They exited with 1.
+- **WAF**: an HTTP/2 request's host, from `:authority`, reaches the rules as a `Host` header, as on HTTP/1.1, so a rule on a missing Host (CRS 920280) no longer scores every HTTP/2 request.
 - **release binaries**: the Linux glibc builds run on glibc 2.34 or later (RHEL 9, Amazon Linux 2023, Debian 12, Ubuntu 22.04); they are built on Ubuntu 22.04, and the release checks the newest glibc symbol each needs. The 1.0.0 release candidates' glibc builds needed glibc 2.38.
 - **compiler**: malformed declarations that were read as no check are refused. A `parameters` that is not a list, a `required` that is not a boolean, and a `requestBody` that is not an object, has no `content` map or holds a media type entry that is not an object are `E1004`; a middleware or dispatcher `config` that is not an object is `E1011` or `E1019`; an AsyncAPI operation on a channel without an `address` is `E1004`, where it was routed at the channel's key or at `/`.
   > **Upgrade note (breaking):** correct each declaration the error names; a YAML `yes` is a string, so write `required: true`.

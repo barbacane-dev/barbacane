@@ -42,7 +42,7 @@ An artifact compiled without a manifest, with `barbacane_compiler::compile` from
 
 ### Requests the gateway treats differently
 
-- `HEAD` on a route declared for `GET` is answered like the `GET`, with no body, where it was 405.
+- `HEAD` on a route declared for `GET` is answered like the `GET`, with no body, where it was 405. Plugins and the upstream receive it as `HEAD`, so a policy can tell it from `GET` and `http-upstream` asks the upstream for no body.
 - An OpenAPI operation is served under the path of its servers' URLs: with `servers: [{url: https://api.example.com/v1}]`, `/users` is served at `/v1/users`, where it was served at `/users`. `http-upstream` without `path` forwards the request's path, base path included. A spec whose servers carry a path that its clients do not send, because a proxy in front of the gateway strips it, sets each server's URL to the path the gateway receives (or removes the path).
 - A request path is routed in one canonical form, and plugins and the upstream receive that form: empty segments and a trailing `/` are dropped, and escaped letters, digits and `-._~!$&'()*+,=:@` are decoded. `http-upstream` without `path` and `lambda` send `/users` for `/users/` and `/users/42` for `//users/%34%32`. A `redirect` rule, a `cel` or `opa-authz` policy, or a `cache` key written with a trailing `/` or an escape no longer matches: write them in the canonical form. A `;` in a path segment answers `400` unless a `matrix`-style path parameter holds it.
 - `cache` keys each entry to the consumer an authentication middleware admitted, and a chain that runs `cache` before an authentication middleware fails compilation with `E1034`, root chain included: move `cache` into the operation's chain, after authentication.

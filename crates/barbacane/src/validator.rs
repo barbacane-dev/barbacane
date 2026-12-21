@@ -167,10 +167,28 @@ impl ProblemDetails {
             Some(format!("{} validation errors", errors.len()))
         };
 
+        // A target past the URI limit and a body of a media type the operation
+        // does not declare have their own statuses (RFC 9110 15.5.15, 15.5.16).
+        let (error_type, title, status) = match errors {
+            [ValidationError2::UriTooLong { .. }] => {
+                ("urn:barbacane:error:uri-too-long", "URI Too Long", 414)
+            }
+            [ValidationError2::UnsupportedContentType(_)] => (
+                "urn:barbacane:error:unsupported-media-type",
+                "Unsupported Media Type",
+                415,
+            ),
+            _ => (
+                "urn:barbacane:error:validation-failed",
+                "Request validation failed",
+                400,
+            ),
+        };
+
         ProblemDetails {
-            error_type: "urn:barbacane:error:validation-failed".into(),
-            title: "Request validation failed".into(),
-            status: 400,
+            error_type: error_type.into(),
+            title: title.into(),
+            status,
             detail,
             instance: None,
             extensions,
