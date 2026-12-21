@@ -2375,6 +2375,9 @@ impl Gateway {
                         &headers,
                         client_ip,
                         upgrade_handle,
+                        in_flight
+                            .as_ref()
+                            .map(|in_flight| Arc::clone(&in_flight.admission)),
                     )
                     .await?;
 
@@ -2559,6 +2562,7 @@ impl Gateway {
         headers: &HashMap<String, String>,
         client_ip: Option<IpAddr>,
         upgrade_handle: Option<PendingUpgrade>,
+        admission: Option<Admission>,
     ) -> Result<Response<AnyBody>, Infallible> {
         let dispatch = &operation.dispatch;
 
@@ -2643,6 +2647,7 @@ impl Gateway {
                 middleware_instances,
                 middleware_context,
                 upgrade_handle,
+                admission,
             )
             .await
         {
@@ -3029,6 +3034,7 @@ impl Gateway {
         middleware_instances: Vec<barbacane_wasm::PluginInstance>,
         middleware_context: barbacane_wasm::RequestContext,
         upgrade_handle: Option<PendingUpgrade>,
+        admission: Option<Admission>,
     ) -> Result<Response<AnyBody>, Response<Full<Bytes>>> {
         use barbacane_wasm::StreamEvent;
         use futures_util::stream;
@@ -3082,7 +3088,9 @@ impl Gateway {
         let mut dispatch_span = barbacane_telemetry::tracing::start_dispatch_span(plugin_name);
         let (dispatch_metrics, dispatcher) = (Arc::clone(&self.metrics), plugin_name.to_string());
         let dispatch_started = Instant::now();
+        let dispatch_admission = admission.clone();
         let mut wasm_handle = tokio::task::spawn_blocking(move || {
+            let _admission = dispatch_admission;
             let _entered = span.enter();
             let result = instance.dispatch(&request_json);
             if result.is_err() {
@@ -3171,7 +3179,9 @@ impl Gateway {
                 let wh = wasm_handle;
                 let metrics = Arc::clone(&self.metrics);
                 let span = tracing::Span::current();
+                let task_admission = admission.clone();
                 background().spawn(async move {
+                    let _admission = task_admission;
                     match wh.await {
                         Ok((Ok(_), _, _, Some(last_http), _, post_ctx))
                             if !middleware_instances.is_empty() =>
@@ -5906,8 +5916,13 @@ fn parse_max_requests_in_flight(value: &str) -> Result<usize, String> {
 #[derive(Clone)]
 struct InFlight {
     cap: Arc<tokio::sync::Semaphore>,
-    admission: Arc<std::sync::OnceLock<tokio::sync::OwnedSemaphorePermit>>,
+    admission: Admission,
 }
+
+/// A request's place under `--max-requests-in-flight`, set once it is
+/// admitted. Every task that runs plugins for the request holds a clone, so the
+/// place is free only when the last of them ends, not when the client leaves.
+type Admission = Arc<std::sync::OnceLock<tokio::sync::OwnedSemaphorePermit>>;
 
 /// Default size of the plugin instance pool, in instances alive at once.
 /// Override with `--plugin-instance-pool` or `BARBACANE_PLUGIN_INSTANCE_POOL`.

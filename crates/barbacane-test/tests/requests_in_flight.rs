@@ -129,6 +129,59 @@ async fn a_request_past_the_cap_is_answered_503_at_once() {
     assert_eq!(admitted.status(), 200);
 }
 
+/// A request whose client goes away keeps its place under the cap until its
+/// dispatch ends: resetting streams cannot run more dispatches than the cap.
+#[tokio::test]
+async fn an_abandoned_request_keeps_its_place_until_its_dispatch_ends() {
+    let upstream = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_delay(UPSTREAM_DELAY))
+        .mount(&upstream)
+        .await;
+    let (_temp, spec) = create_spec(&upstream.uri());
+    let gateway = TestGateway::from_spec_with_args(
+        spec.to_str().expect("path"),
+        &["--max-requests-in-flight", "2"],
+    )
+    .await
+    .expect("gateway");
+
+    let client = reqwest::Client::builder()
+        .http2_prior_knowledge()
+        .build()
+        .expect("client");
+    let url = format!("{}/slow", gateway.base_url());
+    let held: Vec<_> = (0..2)
+        .map(|_| tokio::spawn(client.get(&url).send()))
+        .collect();
+    let reached = tokio::time::timeout(Duration::from_secs(5), async {
+        while upstream.received_requests().await.unwrap_or_default().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        reached.is_ok(),
+        "the two requests never reached the upstream"
+    );
+    // Dropping the requests resets their streams; their dispatches still run.
+    for request in held {
+        request.abort();
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let refused = client.get(&url).send().await.expect("third request");
+    assert_eq!(
+        refused.status(),
+        503,
+        "an abandoned request gave up its place while its dispatch ran"
+    );
+    assert_eq!(
+        upstream.received_requests().await.unwrap_or_default().len(),
+        2
+    );
+}
+
 /// A request takes its place under the cap once its body is read: bodies a
 /// client never finishes hold none, so other requests are still served.
 #[tokio::test]
