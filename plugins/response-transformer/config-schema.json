@@ -45,19 +45,19 @@
       "properties": {
         "add": {
           "type": "object",
-          "propertyNames": { "pattern": "^/" },
+          "propertyNames": { "pattern": "^(/([^~]|~[01])*)+$" },
           "additionalProperties": { "type": "string" },
           "description": "Add or overwrite JSON fields using JSON Pointer paths (each starts with `/`). Only works on JSON bodies."
         },
         "remove": {
           "type": "array",
-          "items": { "type": "string", "pattern": "^/" },
+          "items": { "type": "string", "pattern": "^(/([^~]|~[01])*)+$" },
           "description": "Remove JSON fields using JSON Pointer paths (each starts with `/`). A response whose body is not JSON is refused with 502, unless `allow_non_json` is set."
         },
         "rename": {
           "type": "object",
-          "propertyNames": { "pattern": "^/" },
-          "additionalProperties": { "type": "string", "pattern": "^/" },
+          "propertyNames": { "pattern": "^(/([^~]|~[01])*)+$" },
+          "additionalProperties": { "type": "string", "pattern": "^(/([^~]|~[01])*)+$" },
           "description": "Rename JSON fields (old-pointer → new-pointer, each starts with `/`). Only works on JSON bodies."
         },
         "allow_non_json": {

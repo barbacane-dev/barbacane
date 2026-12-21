@@ -234,6 +234,67 @@ async fn a_plugin_without_config_is_checked_against_its_schema() {
     assert!(error.contains("allowed_origins"), "{error}");
 }
 
+/// A transformer body rule whose pointer is not an RFC 6901 JSON Pointer does
+/// not compile (E1023): skipping it at run time would let the field through.
+#[tokio::test]
+async fn a_transformer_body_pointer_that_is_not_a_json_pointer_does_not_compile() {
+    let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    for (middleware, config) in [
+        (
+            "request-transformer",
+            r#"{ body: { remove: ["password"] } }"#,
+        ),
+        (
+            "request-transformer",
+            r#"{ body: { rename: { "/a": "b" } } }"#,
+        ),
+        ("request-transformer", r#"{ body: { add: { "a": "x" } } }"#),
+        ("response-transformer", r#"{ body: { remove: ["/a~2b"] } }"#),
+    ] {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        std::fs::write(
+            dir.path().join("barbacane.yaml"),
+            format!(
+                "plugins:\n  mock:\n    path: {}\n  {middleware}:\n    path: {}\n",
+                plugins.join("mock/mock.wasm").display(),
+                plugins
+                    .join(format!("{middleware}/{middleware}.wasm"))
+                    .display(),
+            ),
+        )
+        .expect("write manifest");
+        let spec = dir.path().join("api.yaml");
+        std::fs::write(
+            &spec,
+            format!(
+                r#"openapi: "3.1.0"
+info:
+  title: Transformer pointers
+  version: "1.0.0"
+x-barbacane-middlewares:
+  - name: {middleware}
+    config: {config}
+paths:
+  /test:
+    post:
+      operationId: postTest
+      x-barbacane-dispatch:
+        name: mock
+      responses:
+        "200":
+          description: Success
+"#
+            ),
+        )
+        .expect("write spec");
+        let error = match TestGateway::from_spec(spec.to_str().unwrap()).await {
+            Ok(_) => panic!("{middleware} {config} compiled"),
+            Err(e) => e.to_string(),
+        };
+        assert!(error.contains("E1023"), "{middleware} {config}: {error}");
+    }
+}
+
 // =========================================================================
 // CORS Middleware Tests (Automatic Preflight Handling)
 // =========================================================================

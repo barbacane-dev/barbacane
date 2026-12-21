@@ -90,6 +90,8 @@ Path operations are applied in order: strip prefix, add prefix, regex replace. A
 
 JSON body transformations use [JSON Pointer (RFC 6901)](https://tools.ietf.org/html/rfc6901) paths.
 
+Every pointer is an RFC 6901 JSON Pointer: a `/` before each segment, `~0` for a `~` and `~1` for a `/` in a key. One that is not, such as `password` or `/a~2b`, is a compile error (`E1023`).
+
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
 | `add` | object | `{}` | Add or overwrite JSON fields. Supports variable interpolation |
@@ -264,7 +266,7 @@ JSON body transformations use [JSON Pointer (RFC 6901)](https://tools.ietf.org/h
 | `rename` | object | `{}` | Rename JSON fields (old-pointer to new-pointer) |
 | `allow_non_json` | boolean | `false` | Pass a body that is not JSON through unchanged even when `remove` is set |
 
-Every pointer starts with `/`; one that does not is a compile error (`E1023`).
+Every pointer is an RFC 6901 JSON Pointer: a `/` before each segment, `~0` for a `~` and `~1` for a `/` in a key. One that is not, such as `password` or `/a~2b`, is a compile error (`E1023`).
 
 Body transformations only apply to responses with JSON bodies. A body that is not JSON passes through unchanged, with one exception: when `remove` is set, the plugin answers `502 Bad Gateway` (`application/problem+json`, type `urn:barbacane:error:response-transform-failed`) instead, because the fields it must strip could not be found. Set `allow_non_json: true` on operations whose upstream legitimately returns other content types alongside JSON.
 
