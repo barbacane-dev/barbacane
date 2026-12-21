@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **release binaries**: the Linux glibc builds run on glibc 2.34 or later (RHEL 9, Amazon Linux 2023, Debian 12, Ubuntu 22.04); they are built on Ubuntu 22.04, and the release checks the newest glibc symbol each needs. The 1.0.0 release candidates' glibc builds needed glibc 2.38.
 - **compiler**: malformed declarations that were read as no check are refused. A `parameters` that is not a list, a `required` that is not a boolean, and a `requestBody` that is not an object, has no `content` map or holds a media type entry that is not an object are `E1004`; a middleware or dispatcher `config` that is not an object is `E1011` or `E1019`; an AsyncAPI operation on a channel without an `address` is `E1004`, where it was routed at the channel's key or at `/`.
   > **Upgrade note (breaking):** correct each declaration the error names; a YAML `yes` is a string, so write `required: true`.
 - **compiler**: the request schema limits (`E1051` depth, `E1052` properties) count under every keyword that holds a subschema, `not`, `if`, `then`, `else`, `prefixItems`, `patternProperties`, `dependentSchemas` and the `unevaluated` keywords included.
