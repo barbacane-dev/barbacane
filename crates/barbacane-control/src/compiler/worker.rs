@@ -148,7 +148,9 @@ async fn process_compilation(pool: &PgPool, compilation_id: Uuid) -> anyhow::Res
         match resolve_project_plugins(pool, project_id, &spec_paths).await {
             Ok(bundles) => bundles,
             Err(e) => {
-                let (code, message) = parse_error_code(&e.to_string(), "E1040");
+                // E1040 carries its own code; a spec that no longer parses
+                // keeps its parser code; anything else could not finish.
+                let (code, message) = parse_error_code(&e.to_string(), "E1000");
 
                 compilations_repo
                     .mark_failed(
@@ -302,8 +304,8 @@ async fn resolve_project_plugins(
     let referenced_plugins = tokio::task::spawn_blocking(move || {
         let mut api_specs = Vec::with_capacity(sources.len());
         for (path, content) in &sources {
-            let spec = barbacane_compiler::parse_spec(content)
-                .map_err(|e| anyhow::anyhow!("Failed to parse spec {}: {}", path.display(), e))?;
+            let spec =
+                barbacane_compiler::parse_spec(content).map_err(|e| spec_parse_error(path, e))?;
             api_specs.push(spec);
         }
         Ok::<_, anyhow::Error>(barbacane_compiler::extract_plugin_names(&api_specs))
@@ -447,6 +449,16 @@ fn with_project_limits(
     Ok(bundle)
 }
 
+/// A stored spec that no longer parses, as the compilation reports it: the
+/// parser's message, which leads with its code, and the spec's file name, not
+/// the path of the worker's temporary copy.
+fn spec_parse_error(path: &std::path::Path, error: impl std::fmt::Display) -> anyhow::Error {
+    let name = path
+        .file_name()
+        .map_or_else(|| "the spec".into(), |name| name.to_string_lossy());
+    anyhow::anyhow!("{error} (in {name})")
+}
+
 /// Extract an error code and clean message from an error string like "E1040: some message".
 /// Returns `(code, message)` where the code prefix is stripped from the message.
 fn parse_error_code(error_str: &str, default_code: &str) -> (String, String) {
@@ -461,6 +473,23 @@ fn parse_error_code(error_str: &str, default_code: &str) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A spec that no longer parses keeps its parser code and names its file,
+    /// not the temporary copy the worker compiled.
+    #[test]
+    fn a_spec_parse_error_keeps_its_code_and_hides_the_temporary_path() {
+        let error = barbacane_compiler::parse_spec("openapi: \"3.1.0\"\npaths: [1]\n")
+            .expect_err("a spec that does not parse");
+        let path = std::path::Path::new("/tmp/.tmpAbC123/0/orders.yaml");
+        let (code, message) =
+            parse_error_code(&spec_parse_error(path, &error).to_string(), "E1000");
+        assert!(
+            code.starts_with("E10") && code != "E1000" && code != "E1040",
+            "the parser's code: {code}: {message}"
+        );
+        assert!(message.contains("orders.yaml"), "{message}");
+        assert!(!message.contains(".tmpAbC123"), "{message}");
+    }
 
     /// A module whose `barbacane_manifest` custom section holds `manifest`, as
     /// the plugin macros embed `plugin.toml`.
