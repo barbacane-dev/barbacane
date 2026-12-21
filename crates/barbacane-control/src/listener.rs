@@ -1,14 +1,17 @@
 //! The control plane's HTTP listener: HTTP/1.1 with WebSocket upgrades, and
 //! HTTP/2, at most [`Limits::max_connections`] connections, and a deadline for
-//! each request's headers and for a connection's first byte, so a client
-//! cannot hold sockets by sending nothing or sending headers slowly.
+//! each request's headers and for a connection's first byte. A connection with
+//! no request in flight for [`Limits::header_read_timeout`] is closed, so a
+//! client cannot hold sockets by sending nothing, part of the HTTP/2 preface,
+//! headers slowly, or nothing after its last request.
 
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
@@ -47,7 +50,7 @@ pub async fn serve(
     grace: Duration,
 ) {
     let permits = Arc::new(tokio::sync::Semaphore::new(limits.max_connections));
-    let graceful = hyper_util::server::graceful::GracefulShutdown::new();
+    let (stopping, stopped) = tokio::sync::watch::channel(false);
     tokio::pin!(shutdown);
     loop {
         let (stream, peer) = tokio::select! {
@@ -66,29 +69,126 @@ pub async fn serve(
             continue;
         };
         let io = TokioIo::new(FirstByteDeadline::new(stream, limits.header_read_timeout));
-        let service = TowerToHyperService::new(app.clone());
-        let mut builder = auto::Builder::new(TokioExecutor::new());
-        builder
-            .http1()
-            .timer(TokioTimer::new())
-            .header_read_timeout(limits.header_read_timeout);
-        let connection = builder
-            .serve_connection_with_upgrades(io, service)
-            .into_owned();
-        let connection = graceful.watch(connection);
+        let activity = Activity::new();
+        let service = {
+            let activity = Arc::clone(&activity);
+            let inner = TowerToHyperService::new(app.clone());
+            hyper::service::service_fn(move |req| {
+                let request = activity.request();
+                let response = hyper::service::Service::call(&inner, req);
+                async move {
+                    let response = response.await;
+                    drop(request);
+                    response
+                }
+            })
+        };
+        let mut stopped = stopped.clone();
+        let idle_limit = limits.header_read_timeout;
         tokio::spawn(async move {
             let _permit = permit;
-            if let Err(e) = connection.await {
-                tracing::debug!(error = %e, "connection ended with an error");
+            let mut builder = auto::Builder::new(TokioExecutor::new());
+            builder
+                .http1()
+                .timer(TokioTimer::new())
+                .header_read_timeout(idle_limit);
+            // A peer that stops answering pings is closed, including one that
+            // leaves a graceful shutdown waiting for its acknowledgement.
+            builder
+                .http2()
+                .timer(TokioTimer::new())
+                .keep_alive_interval(Some(idle_limit))
+                .keep_alive_timeout(idle_limit);
+            let connection = builder.serve_connection_with_upgrades(io, service);
+            tokio::pin!(connection);
+            let mut idle_check = tokio::time::interval(check_period(idle_limit));
+            let mut closing = false;
+            loop {
+                tokio::select! {
+                    result = connection.as_mut() => {
+                        if let Err(e) = result {
+                            tracing::debug!(error = %e, "connection ended with an error");
+                        }
+                        break;
+                    }
+                    changed = stopped.changed(), if !closing => {
+                        if changed.is_err() || *stopped.borrow() {
+                            closing = true;
+                            connection.as_mut().graceful_shutdown();
+                        }
+                    }
+                    _ = idle_check.tick(), if !closing => {
+                        if activity.idle_for().is_some_and(|idle| idle >= idle_limit) {
+                            closing = true;
+                            connection.as_mut().graceful_shutdown();
+                        }
+                    }
+                }
             }
         });
     }
-    if tokio::time::timeout(grace, graceful.shutdown())
+    let _ = stopping.send(true);
+    // Every connection holds a permit until it ends.
+    let all = u32::try_from(limits.max_connections).unwrap_or(u32::MAX);
+    if tokio::time::timeout(grace, permits.acquire_many(all))
         .await
         .is_err()
     {
         tracing::warn!("Connections still open after the shutdown grace period; stopping");
     }
+}
+
+/// When a connection last had a request in flight. A connection that has
+/// had none for the idle limit is closed: one that sent part of the HTTP/2
+/// preface, a bare preface, or nothing after its last response.
+struct Activity {
+    in_flight: AtomicUsize,
+    opened: Instant,
+    /// Milliseconds from `opened` to the end of the last request.
+    last_ms: AtomicU64,
+}
+
+impl Activity {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            in_flight: AtomicUsize::new(0),
+            opened: Instant::now(),
+            last_ms: AtomicU64::new(0),
+        })
+    }
+
+    /// Records a request until the returned guard is dropped.
+    fn request(self: &Arc<Self>) -> RequestGuard {
+        self.in_flight.fetch_add(1, Ordering::SeqCst);
+        RequestGuard(Arc::clone(self))
+    }
+
+    /// How long the connection has had no request in flight; `None` while
+    /// one is.
+    fn idle_for(&self) -> Option<Duration> {
+        if self.in_flight.load(Ordering::SeqCst) > 0 {
+            return None;
+        }
+        let last = Duration::from_millis(self.last_ms.load(Ordering::SeqCst));
+        Some(self.opened.elapsed().saturating_sub(last))
+    }
+}
+
+/// A request in flight on a connection; see [`Activity::request`].
+struct RequestGuard(Arc<Activity>);
+
+impl Drop for RequestGuard {
+    fn drop(&mut self) {
+        let elapsed = u64::try_from(self.0.opened.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.0.last_ms.store(elapsed, Ordering::SeqCst);
+        self.0.in_flight.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// How often a connection checks its idle time: a quarter of the limit,
+/// between 100 ms and 5 s.
+fn check_period(limit: Duration) -> Duration {
+    (limit / 4).clamp(Duration::from_millis(100), Duration::from_secs(5))
 }
 
 /// An I/O stream whose first byte must arrive within a deadline; a read that
@@ -165,7 +265,15 @@ mod tests {
     async fn started(limits: Limits) -> (std::net::SocketAddr, tokio::sync::oneshot::Sender<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let app = Router::new().route("/health", get(|| async { "ok" }));
+        let app = Router::new()
+            .route("/health", get(|| async { "ok" }))
+            .route(
+                "/slow",
+                get(|| async {
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    "slow"
+                }),
+            );
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         tokio::spawn(serve(
             listener,
@@ -252,5 +360,60 @@ mod tests {
         let response = String::from_utf8_lossy(&response);
         assert!(response.starts_with("HTTP/1.1 200"), "{response}");
         assert!(response.ends_with("ok"), "{response}");
+    }
+    /// Protocol detection reads until it can tell HTTP/1 from the HTTP/2
+    /// preface, and an HTTP/2 connection waits for its first stream: a client
+    /// that stops after one byte, or after the preface, is closed all the same.
+    #[tokio::test]
+    async fn a_connection_that_stops_inside_or_after_the_http2_preface_is_closed() {
+        let (addr, _stop) = started(short()).await;
+        let mut one_byte = TcpStream::connect(addr).await.unwrap();
+        one_byte.write_all(b"P").await.unwrap();
+        let mut preface = TcpStream::connect(addr).await.unwrap();
+        preface
+            .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+            .await
+            .unwrap();
+        assert!(
+            closed_within(&mut one_byte, Duration::from_secs(5)).await,
+            "a connection that sent one byte stayed open"
+        );
+        assert!(
+            closed_within(&mut preface, Duration::from_secs(5)).await,
+            "a connection that sent only the HTTP/2 preface stayed open"
+        );
+    }
+
+    /// A keep-alive connection with nothing after its last response is
+    /// closed once it has been idle for the limit.
+    #[tokio::test]
+    async fn an_idle_keep_alive_connection_is_closed() {
+        let (addr, _stop) = started(short()).await;
+        let mut socket = TcpStream::connect(addr).await.unwrap();
+        socket
+            .write_all(b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .unwrap();
+        assert!(
+            closed_within(&mut socket, Duration::from_secs(5)).await,
+            "an idle keep-alive connection stayed open"
+        );
+    }
+
+    /// The idle limit counts from the end of the last request: a request that
+    /// takes longer than the limit is still answered.
+    #[tokio::test]
+    async fn a_request_longer_than_the_idle_limit_is_answered() {
+        let (addr, _stop) = started(short()).await;
+        let mut socket = TcpStream::connect(addr).await.unwrap();
+        socket
+            .write_all(b"GET /slow HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = Vec::new();
+        socket.read_to_end(&mut response).await.unwrap();
+        let response = String::from_utf8_lossy(&response);
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        assert!(response.ends_with("slow"), "{response}");
     }
 }

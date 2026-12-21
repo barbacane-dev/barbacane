@@ -372,7 +372,7 @@ To rotate the admin token: start the control plane with the new token in `BARBAC
 
 ### Connections
 
-The control plane serves at most 4,096 connections at once; one past that is closed as soon as it is accepted. A connection's first byte, and each request's headers, must arrive within 30 seconds, and an HTTP/1.1 connection waiting for its next request is closed after 30 seconds, so a client that sends nothing, or sends headers slowly, does not hold a socket. A data plane's WebSocket session is not bound by this: it ends after three heartbeat intervals without a message.
+The control plane serves at most 4,096 connections at once; one past that is closed as soon as it is accepted. A connection's first byte, and each request's headers, must arrive within 30 seconds, and a connection with no request in flight for 30 seconds is closed, HTTP/1.1 and HTTP/2 alike; an HTTP/2 peer that stops answering pings is closed too. So a client that sends nothing, part of the HTTP/2 preface, headers slowly, or nothing after its last response does not hold a socket. A data plane's WebSocket session is not bound by this: it ends after three heartbeat intervals without a message.
 
 ### PostgreSQL over TLS
 
