@@ -913,8 +913,10 @@ pub fn percent_decode_path(input: &str) -> String {
 /// a segment may hold unescaped (RFC 3986 `pchar`), `;` excepted, decoded.
 /// Other escapes stay, in upper-case hex: `%2F` stays inside its segment, and
 /// `%3B` stays distinct from a `;` parameter. A raw byte a segment may not hold
-/// unescaped is escaped, `;` and `%` excepted: a raw `\`, which a URL parser
-/// reads as `/`, is `%5C` like its escape.
+/// unescaped is escaped, `;` excepted: a raw `\`, which a URL parser reads as
+/// `/`, is `%5C` like its escape, and a `%` that starts no escape is `%25`, so
+/// decoding the escapes after it cannot assemble a new one (`%2%65` is
+/// `%252e`, not `%2e`). The form is idempotent.
 pub fn canonical_path(path: &str) -> String {
     let mut out = Vec::with_capacity(path.len() + 1);
     for segment in path.split('/').filter(|segment| !segment.is_empty()) {
@@ -937,7 +939,7 @@ pub fn canonical_path(path: &str) -> String {
                 }
                 None => {
                     let byte = bytes[i];
-                    if stands_for_itself(byte) || byte == b';' || byte == b'%' {
+                    if stands_for_itself(byte) || byte == b';' {
                         out.push(byte);
                     } else {
                         out.extend_from_slice(&[
@@ -1060,9 +1062,16 @@ mod tests {
             ("/a%20b", "/a%20b"),
             ("/caf%c3%a9", "/caf%C3%A9"),
             ("/a%25b", "/a%25b"),
-            ("/a%zzb", "/a%zzb"),
-            ("/a%4", "/a%4"),
-            ("/a%", "/a%"),
+            ("/a%zzb", "/a%25zzb"),
+            ("/a%4", "/a%254"),
+            ("/a%", "/a%25"),
+            // A `%` that starts no escape stays data: the escapes after it
+            // never join it into a new one.
+            ("/orders/%6%35xport", "/orders/%2565xport"),
+            ("/orders/%%36%35xport", "/orders/%2565xport"),
+            ("/public/%2%65%2%65/admin", "/public/%252e%252e/admin"),
+            ("/public/.%2%65/admin", "/public/.%252e/admin"),
+            ("/public/%%32%65%%32%65/admin", "/public/%252e%252e/admin"),
             ("/a\\b", "/a%5Cb"),
             ("/a%5cb", "/a%5Cb"),
             ("/caf\u{e9}", "/caf%C3%A9"),
@@ -1070,6 +1079,35 @@ mod tests {
             ("/a^`{}", "/a%5E%60%7B%7D"),
         ] {
             assert_eq!(canonical_path(path), canonical, "{path}");
+        }
+    }
+
+    /// Canonicalising twice gives the canonical form, and no path whose raw
+    /// spelling holds no dot segment gains one in its canonical form.
+    #[test]
+    fn the_canonical_form_is_a_fixed_point_and_adds_no_dot_segment() {
+        let pieces = [
+            "%", "%%", "%2", "%2%65", "%%32%65", "%6%35", "%5", "%c", "%2e", "%2E", "%25", "%2F",
+            "%5c", ".", "..", "e", "x", ";", "\\", "a", "/", "//",
+        ];
+        let mut paths = Vec::new();
+        for a in pieces {
+            for b in pieces {
+                for c in pieces {
+                    paths.push(format!("/{a}{b}{c}/x"));
+                    paths.push(format!("/p/{a}{b}/{c}"));
+                }
+            }
+        }
+        for path in paths {
+            let canonical = canonical_path(&path);
+            assert_eq!(canonical_path(&canonical), canonical, "{path}");
+            if !has_dot_segment(&path) {
+                assert!(
+                    !has_dot_segment(&canonical),
+                    "{path} has no dot segment, its canonical form {canonical} has one"
+                );
+            }
         }
     }
 

@@ -1776,9 +1776,16 @@ impl Gateway {
             }
         }
 
+        // Routing, the plugins and the upstream all see the canonical path, so
+        // an escaped or doubled spelling cannot route to one operation and be
+        // judged or served as another.
+        let canonical = barbacane_lib::validator::canonical_path(&path);
+
         // A `.` or `..` segment, in any spelling, would name another path to
         // a dispatcher or upstream that resolves it than the route matched.
-        if barbacane_lib::validator::has_dot_segment(&path) {
+        if barbacane_lib::validator::has_dot_segment(&path)
+            || barbacane_lib::validator::has_dot_segment(&canonical)
+        {
             let response = self.bad_request_response("the path holds a `.` or `..` segment");
             self.record_request_metrics(
                 &method_str,
@@ -1796,10 +1803,7 @@ impl Gateway {
             )));
         }
 
-        // Routing, the plugins and the upstream all see the canonical path, so
-        // an escaped or doubled spelling cannot route to one operation and be
-        // judged or served as another.
-        let path = barbacane_lib::validator::canonical_path(&path);
+        let path = canonical;
 
         // Check URI length limit early
         if let Err(e) = self.limits.validate_uri(&uri_string) {
