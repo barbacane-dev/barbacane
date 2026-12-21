@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **wasm runtime**: Wasmtime 48.0.12, for RUSTSEC-2026-0691 to RUSTSEC-2026-0693. None of them reaches the gateway: one needs the component model on an async fiber, and the gateway loads core modules and runs them without fibers; one is in the Winch compiler, which it does not build; one needs a host function that moves its `Caller` or `Store` to another thread during a call, and none does.
+
 ### Changed
 
 - **plugin SDK**: `barbacane-plugin-sdk`, `barbacane-plugin-macros` and `barbacane-sigv4` are licensed under the MIT License or the Apache License 2.0, at your option, and the AGPLv3 text carries an additional permission for plugins: a WebAssembly module that interacts with Barbacane only through its plugin interface may use any license, including a proprietary one. The gateway, the control plane and the official plugins stay under the AGPLv3 ([LICENSING.md](LICENSING.md#plugins)).
