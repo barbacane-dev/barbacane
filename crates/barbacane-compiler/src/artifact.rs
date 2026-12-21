@@ -806,6 +806,15 @@ impl ArtifactArchive {
                 .ok_or_else(|| IntegrityError::MissingEntry {
                     path: "manifest.json".to_string(),
                 })?;
+        // The format version says how to read the rest, so it is read alone
+        // first: a format this build does not read is refused with what to
+        // do, before a field or a value this build does not know.
+        let version: FormatVersion =
+            serde_json::from_slice(&manifest).map_err(|e| IntegrityError::Malformed {
+                path: "manifest.json".to_string(),
+                reason: e.to_string(),
+            })?;
+        check_format_version(version.barbacane_artifact_version)?;
         let manifest =
             serde_json::from_slice(&manifest).map_err(|e| IntegrityError::Malformed {
                 path: "manifest.json".to_string(),
@@ -1947,6 +1956,32 @@ fn compute_sha256(content: &[u8]) -> String {
     hex::encode(digest(&SHA256, content))
 }
 
+/// The one manifest field every format has, read before the rest. A manifest
+/// without it predates the field and is older than any format this build reads.
+#[derive(Deserialize)]
+struct FormatVersion {
+    #[serde(default)]
+    barbacane_artifact_version: u32,
+}
+
+/// Whether this build reads artifact format `found`: from
+/// [`OLDEST_ARTIFACT_VERSION`] to [`ARTIFACT_VERSION`].
+pub fn check_format_version(found: u32) -> Result<(), IntegrityError> {
+    if found > ARTIFACT_VERSION {
+        return Err(IntegrityError::FormatTooNew {
+            found,
+            newest: ARTIFACT_VERSION,
+        });
+    }
+    if found < OLDEST_ARTIFACT_VERSION {
+        return Err(IntegrityError::FormatTooOld {
+            found,
+            oldest: OLDEST_ARTIFACT_VERSION,
+        });
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // AR-1: artifact integrity & Ed25519 signing
 // ---------------------------------------------------------------------------
@@ -1954,6 +1989,16 @@ fn compute_sha256(content: &[u8]) -> String {
 /// Errors from artifact integrity / signature verification.
 #[derive(Debug, thiserror::Error)]
 pub enum IntegrityError {
+    #[error(
+        "artifact format version {found} is newer than this build reads (up to version \
+         {newest}): it was compiled by a newer barbacane. Upgrade the data plane."
+    )]
+    FormatTooNew { found: u32, newest: u32 },
+    #[error(
+        "artifact format version {found} is older than this build reads (from version \
+         {oldest}). Recompile the spec with this version of barbacane."
+    )]
+    FormatTooOld { found: u32, oldest: u32 },
     #[error("artifact hash mismatch: manifest claims {expected}, recomputed {actual}")]
     ArtifactHashMismatch { expected: String, actual: String },
     #[error("plugin '{name}' checksum mismatch: manifest {expected}, actual {actual}")]
@@ -3251,47 +3296,65 @@ fn validate_schema_complexity(
     Ok(())
 }
 
-/// Measure schema complexity: returns (max_depth, total_property_count).
+/// Keywords whose value is one subschema.
+const ONE_SUBSCHEMA: &[&str] = &[
+    "items",
+    "additionalItems",
+    "additionalProperties",
+    "not",
+    "if",
+    "then",
+    "else",
+    "contains",
+    "propertyNames",
+    "unevaluatedItems",
+    "unevaluatedProperties",
+    "contentSchema",
+];
+
+/// Keywords whose value is a list of subschemas (`items` in its list form too).
+const SUBSCHEMA_LISTS: &[&str] = &["allOf", "anyOf", "oneOf", "prefixItems", "items"];
+
+/// Keywords whose value maps names to subschemas, and whether each name counts
+/// as a property.
+const NAMED_SUBSCHEMAS: &[(&str, bool)] = &[
+    ("properties", true),
+    ("patternProperties", true),
+    ("dependentSchemas", false),
+];
+
+/// Measure schema complexity: returns (max_depth, total_property_count). Every
+/// keyword that holds a subschema is walked, so nesting and properties count
+/// wherever JSON Schema places them.
 fn measure_schema_complexity(value: &serde_json::Value, current_depth: usize) -> (usize, usize) {
     match value {
         serde_json::Value::Object(obj) => {
             let mut max_depth = current_depth;
-            let mut total_props = 0;
-
-            // Count properties in "properties" field
-            if let Some(serde_json::Value::Object(props)) = obj.get("properties") {
-                total_props += props.len();
-                for prop_value in props.values() {
-                    let (d, p) = measure_schema_complexity(prop_value, current_depth + 1);
-                    max_depth = max_depth.max(d);
-                    total_props += p;
-                }
-            }
-
-            // Handle items (for arrays)
-            if let Some(items) = obj.get("items") {
-                let (d, p) = measure_schema_complexity(items, current_depth + 1);
+            let mut total_props: usize = NAMED_SUBSCHEMAS
+                .iter()
+                .filter(|(_, counts)| *counts)
+                .filter_map(|(key, _)| obj.get(*key).and_then(serde_json::Value::as_object))
+                .map(serde_json::Map::len)
+                .sum();
+            let mut measure = |schema: &serde_json::Value| {
+                let (d, p) = measure_schema_complexity(schema, current_depth + 1);
                 max_depth = max_depth.max(d);
                 total_props += p;
-            }
+            };
 
-            // Handle allOf, oneOf, anyOf
-            for key in ["allOf", "oneOf", "anyOf"] {
-                if let Some(serde_json::Value::Array(schemas)) = obj.get(key) {
-                    for schema in schemas {
-                        let (d, p) = measure_schema_complexity(schema, current_depth + 1);
-                        max_depth = max_depth.max(d);
-                        total_props += p;
-                    }
+            for (key, _) in NAMED_SUBSCHEMAS {
+                if let Some(serde_json::Value::Object(named)) = obj.get(*key) {
+                    named.values().for_each(&mut measure);
                 }
             }
-
-            // Handle additionalProperties if it's a schema
-            if let Some(additional) = obj.get("additionalProperties") {
-                if additional.is_object() {
-                    let (d, p) = measure_schema_complexity(additional, current_depth + 1);
-                    max_depth = max_depth.max(d);
-                    total_props += p;
+            for key in ONE_SUBSCHEMA {
+                if let Some(schema @ serde_json::Value::Object(_)) = obj.get(*key) {
+                    measure(schema);
+                }
+            }
+            for key in SUBSCHEMA_LISTS {
+                if let Some(serde_json::Value::Array(schemas)) = obj.get(*key) {
+                    schemas.iter().for_each(&mut measure);
                 }
             }
 
@@ -3299,11 +3362,13 @@ fn measure_schema_complexity(value: &serde_json::Value, current_depth: usize) ->
             // walk, so a definition is only measured here. They sit beside the
             // schema rather than inside it, so they do not add depth of their
             // own.
-            if let Some(serde_json::Value::Object(defs)) = obj.get("$defs") {
-                for def in defs.values() {
-                    let (d, p) = measure_schema_complexity(def, current_depth);
-                    max_depth = max_depth.max(d);
-                    total_props += p;
+            for key in ["$defs", "definitions"] {
+                if let Some(serde_json::Value::Object(defs)) = obj.get(key) {
+                    for def in defs.values() {
+                        let (d, p) = measure_schema_complexity(def, current_depth);
+                        max_depth = max_depth.max(d);
+                        total_props += p;
+                    }
                 }
             }
 
@@ -3557,15 +3622,7 @@ fn extract_root_waf_config(specs: &[(ApiSpec, String, String)]) -> Result<WafCon
         ruleset,
         // CRS's own default.
         paranoia_level: integer(config, "paranoia_level", 1, 4, 1)? as u8,
-        mode: match word(
-            "mode",
-            &[
-                "blocking",
-                "detection-only",
-                "detection_only",
-                "detectiononly",
-            ],
-        )? {
+        mode: match word("mode", &["blocking", "detection-only"])? {
             None | Some("blocking") => WafMode::Blocking,
             Some(_) => WafMode::DetectionOnly,
         },
@@ -4644,6 +4701,36 @@ mod tests {
         // And the limits actually bite on what the definition holds.
         assert!(validate_schema_complexity(&schema, None, 10, 2, "test").is_err());
         assert!(validate_schema_complexity(&schema, None, 10, 10, "test").is_ok());
+    }
+
+    /// Nesting and properties count under every keyword that holds a
+    /// subschema, not only under `properties`, `items` and the combinators.
+    #[test]
+    fn every_subschema_keyword_counts_towards_the_limits() {
+        for key in [
+            "not",
+            "if",
+            "then",
+            "else",
+            "contains",
+            "propertyNames",
+            "unevaluatedProperties",
+            "unevaluatedItems",
+            "additionalItems",
+            "contentSchema",
+        ] {
+            let schema = serde_json::json!({ key: { key: { key: { "type": "string" } } } });
+            assert_eq!(measure_schema_complexity(&schema, 0).0, 3, "{key}");
+        }
+        for key in ["prefixItems", "items"] {
+            let schema = serde_json::json!({ key: [ { key: [ { "type": "string" } ] } ] });
+            assert_eq!(measure_schema_complexity(&schema, 0).0, 2, "{key}");
+        }
+        let schema = serde_json::json!({
+            "patternProperties": { "^a": {}, "^b": {} },
+            "dependentSchemas": { "x": { "properties": { "y": {} } } }
+        });
+        assert_eq!(measure_schema_complexity(&schema, 0), (2, 3));
     }
     use std::io::Write;
     use tempfile::TempDir;
@@ -8243,6 +8330,14 @@ mod waf_tests {
                 "`mode` must be one of",
             ),
             (
+                serde_json::json!({"ruleset": "r", "mode": "detection_only"}),
+                "`mode` must be one of",
+            ),
+            (
+                serde_json::json!({"ruleset": "r", "mode": "detectiononly"}),
+                "`mode` must be one of",
+            ),
+            (
                 serde_json::json!({"ruleset": "r", "audit": true}),
                 "`audit` must be one of",
             ),
@@ -8859,6 +8954,70 @@ mod archive_verification_tests {
     /// A member that expands past the limit out of a few hundred bytes of
     /// gzip, which the gzip-level limit never sees, is refused before it is
     /// expanded.
+    /// An artifact holding only `manifest.json` with `manifest`.
+    fn artifact_with_manifest(dir: &TempDir, manifest: &str) -> std::path::PathBuf {
+        let path = dir.path().join("only-manifest.bca");
+        let mut raw = Vec::new();
+        {
+            let mut archive = tar::Builder::new(&mut raw);
+            archive.mode(tar::HeaderMode::Deterministic);
+            add_file_to_tar(&mut archive, "manifest.json", manifest.as_bytes()).unwrap();
+            archive.finish().unwrap();
+        }
+        let mut encoder = flate2::write::GzEncoder::new(
+            File::create(&path).unwrap(),
+            flate2::Compression::default(),
+        );
+        encoder.write_all(&raw).unwrap();
+        encoder.finish().unwrap();
+        path
+    }
+
+    /// A newer format is refused with the message to upgrade, even when its
+    /// manifest holds a value this build does not know.
+    #[test]
+    fn a_newer_format_is_refused_before_its_fields_are_read() {
+        let dir = TempDir::new().unwrap();
+        let newer = ARTIFACT_VERSION + 1;
+        let path = artifact_with_manifest(
+            &dir,
+            &format!(
+                r#"{{"barbacane_artifact_version":{newer},"waf":{{"mode":"a-future-mode"}}}}"#
+            ),
+        );
+        match ArtifactArchive::read(&path) {
+            Err(e @ IntegrityError::FormatTooNew { .. }) => {
+                assert!(e.to_string().contains("Upgrade the data plane"), "{e}");
+            }
+            Err(other) => panic!("refused for another reason: {other}"),
+            Ok(_) => panic!("read a newer format"),
+        }
+    }
+
+    /// An older format, including one whose manifest has no version field,
+    /// is refused with the message to recompile, not as a malformed manifest.
+    #[test]
+    fn an_older_format_is_refused_with_the_message_to_recompile() {
+        let dir = TempDir::new().unwrap();
+        for manifest in [
+            r#"{"barbacane_artifact_version":1,"compiler_version":"0.1.0"}"#.to_string(),
+            r#"{"compiler_version":"0.1.0"}"#.to_string(),
+            format!(
+                r#"{{"barbacane_artifact_version":{}}}"#,
+                OLDEST_ARTIFACT_VERSION - 1
+            ),
+        ] {
+            let path = artifact_with_manifest(&dir, &manifest);
+            match ArtifactArchive::read(&path) {
+                Err(e @ IntegrityError::FormatTooOld { .. }) => {
+                    assert!(e.to_string().contains("Recompile"), "{e}");
+                }
+                Err(other) => panic!("{manifest}: refused for another reason: {other}"),
+                Ok(_) => panic!("{manifest}: read an older format"),
+            }
+        }
+    }
+
     #[test]
     fn a_sparse_member_is_refused() {
         let dir = TempDir::new().unwrap();
