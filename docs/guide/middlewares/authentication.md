@@ -337,7 +337,7 @@ Active Directory uses different attribute names:
 | `group_attr` | string | `memberOf` | Attribute of the user entry holding group DNs |
 | `group_base_dn` | string | `""` | When set, groups come from a search under this base with `group_filter` instead of `group_attr` |
 | `group_filter` | string | `(member={dn})` | Group search filter; `{dn}` and `{username}` are replaced with escaped values |
-| `group_name_attr` | string | `cn` | Attribute naming a group entry in group-search mode |
+| `group_name_attr` | string | `""` | Attribute naming a group entry in group-search mode. Empty names a group by its DN, as `group_attr` mode does; when set (for example `cn`), a group of that name anywhere under `group_base_dn` matches `required_groups` and `acl`, so set it only when the directory holds one group per name |
 | `group_name_from_dn` | boolean | `false` | Emit the first RDN value of each group DN (`admins` for `cn=admins,ou=groups,dc=example,dc=com`) instead of the full DN. A group of that name in any OU then matches `required_groups` and `acl`, so turn it on only when the directory holds one group per name |
 | `required_groups` | array | `[]` | Groups the user must belong to (any of); otherwise `403`. Use `acl` for richer policy |
 | `timeout` | number | `5` | Per-operation timeout in seconds |

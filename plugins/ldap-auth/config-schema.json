@@ -52,8 +52,8 @@
     },
     "group_name_attr": {
       "type": "string",
-      "description": "Attribute naming each group entry in group-search mode. Falls back to the first RDN of the group DN when the entry lacks it.",
-      "default": "cn"
+      "description": "Attribute naming each group entry in group-search mode. Empty (the default) names each group by its DN, as group_attr mode does. When set (for example cn), a group of that name anywhere under group_base_dn matches required_groups and acl, so set it only when the directory holds one group per name; an entry lacking the attribute is named by its DN.",
+      "default": ""
     },
     "group_base_dn": {
       "type": "string",
