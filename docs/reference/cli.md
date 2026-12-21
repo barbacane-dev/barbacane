@@ -1428,10 +1428,12 @@ Errors are RFC 9457 problems (`application/problem+json`), including a body that
 
 ### Codes
 
-Uploading a spec (`POST /specs`, `POST /projects/{id}/specs`) and `GET /specs/{id}/compliance` return warnings about the plugins the spec uses. A compilation fails with the codes `barbacane compile` reports, and with E1041.
+Uploading a spec (`POST /specs`, `POST /projects/{id}/specs`) and `GET /specs/{id}/compliance` return warnings about the plugins the spec uses. A compilation fails with the codes `barbacane compile` reports, and with E1041. Two of those codes have a control-plane meaning:
 
 | Code | Category | Description |
 |------|----------|-------------|
+| E1000 | Compilation | The control plane could not finish the compilation: a spec to bundle no longer exists, the compiler stopped, or a database or file error; its log has the cause |
+| E1040 | Plugin | A plugin the spec uses is not in the project, or is disabled there |
 | E1041 | Plugin | A registered plugin carries no embedded manifest, so its capabilities are unknown; rebuild it with the current `barbacane-plugin-sdk` |
 | W1001 | Plugin | A plugin the spec uses is not registered (warning) |
 | W1002 | Plugin | A plugin is used in a role its type does not have: a middleware in `x-barbacane-dispatch`, or a dispatcher in `x-barbacane-middlewares` (warning) |

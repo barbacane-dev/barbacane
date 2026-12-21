@@ -333,7 +333,7 @@ All errors follow RFC 9457 Problem Details format:
 | `urn:barbacane:error:conflict` | 409 | Resource already exists or is in use |
 | `urn:barbacane:error:content-too-large` | 413 | The request body is over the limit |
 | `urn:barbacane:error:unsupported-media-type` | 415 | The body is not `application/json` where JSON is expected |
-| `urn:barbacane:error:internal-error` | 500 | Server error |
+| `urn:barbacane:error:internal-error` | 500, 503 | Server error; 503 when the key of a data plane connecting to `/ws/data-plane` cannot be checked |
 
 ## Database Schema
 
