@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **data plane**: `serve` and `dev` register SIGTERM and SIGINT before they bind the listener, so a signal sent once the `listening on` line is out drains the gateway and exits 0; during startup, until the handler was registered, the signal ended the process at once.
+
 ## [1.0.0-rc.13] - 2026-12-21
 
 A review of the whole repository before 1.0.0 found five security issues, fixed here: [GHSA-qhx3-m732-qm49](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-qhx3-m732-qm49) (critical), [GHSA-c23x-g2cp-ff5v](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-c23x-g2cp-ff5v) and [GHSA-c3v7-4ch6-v78m](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-c3v7-4ch6-v78m) (high), [GHSA-xhhr-gp2x-234j](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-xhhr-gp2x-234j) (medium) and [GHSA-vp4x-q6vv-m42h](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-vp4x-q6vv-m42h) (low). It also settles parts of the surface the [stability policy](https://github.com/barbacane-dev/barbacane/blob/v1.0.0-rc.13/docs/reference/stability.md) freezes at 1.0: what the compiler accepts in specs, plugin manifests and artifacts, the data plane's statuses and exit codes, and the control plane's error codes. The upgrade notes below say what to change. The Linux glibc binaries now run on glibc 2.34 or later. Artifacts compiled by rc.12 load as they are.
