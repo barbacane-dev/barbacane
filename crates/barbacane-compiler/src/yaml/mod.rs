@@ -45,9 +45,10 @@ fn options() -> Options {
     options.ignore_binary_tag_for_string = true;
     // `.inf` and `.nan` are read, and become `null` in a JSON value.
     options.non_finite_float_policy = NonFiniteFloatPolicy::PassThrough;
-    // libyaml keeps `0755`, `007`, `1_000` and `0xFF_FF` as strings.
+    // libyaml keeps `0755`, `007`, `1_000`, `0xFF_FF` and `0X1F` as strings.
     options.leading_zero_numbers_as_strings = true;
-    options.underscored_numbers_as_strings = true;
+    options.allow_numeric_underscores = false;
+    options.lowercase_radix_prefixes_only = true;
     // libyaml reads a plain `null`, `~` or empty scalar as its text where a
     // string is expected.
     options.null_as_string = true;
