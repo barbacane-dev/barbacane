@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **wasm runtime**: Wasmtime 48.0.12, for RUSTSEC-2026-0691 to RUSTSEC-2026-0693. None of them reaches the gateway: one needs the component model on an async fiber, and the gateway loads core modules and runs them without fibers; one is in the Winch compiler, which it does not build; one needs a host function that moves its `Caller` or `Store` to another thread during a call, and none does.
+
 ### Changed
 
 - **YAML**: serde-saphyr 3.1.0, on granit-parser 3.1.1. Three constructs now read as libyaml reads them: `1000` and `1_000` are two mapping keys; a flow sequence entry `? :` is a pair whose key and value are empty (`[? :]` reads as `[{"": null}]`); and a local tag on a mapping key is ignored (`!seq x: 1`, `!null a: 1`). An integer between 2^64 and 2^128 refuses the document, as libyaml does, and so does `!!int 1_000`, as YAML 1.2 requires. Twenty-six kinds of construct read differently from libyaml, listed in `barbacane_compiler::yaml::differential`; the [migration guide](docs/guide/migrating-to-1.0.md#yaml-is-read-by-a-different-parser) lists those a spec can meet.
