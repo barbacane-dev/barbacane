@@ -7598,8 +7598,13 @@ paths:
         )
         .unwrap();
 
+        // The hash covers `compiled_at`, whose resolution is one second, so
+        // the second compile is hashed with the first one's time.
+        let mut second = r2.manifest.clone();
+        second.compiled_at = r1.manifest.compiled_at.clone();
         assert_eq!(
-            r1.manifest.artifact_hash, r2.manifest.artifact_hash,
+            r1.manifest.artifact_hash,
+            recompute_artifact_hash(&second),
             "Compiling the same spec twice must produce the same artifact hash"
         );
     }
