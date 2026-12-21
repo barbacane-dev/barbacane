@@ -97,15 +97,6 @@ pub async fn init_project(
     Ok((StatusCode::OK, Json(InitResponse { files, next_steps })))
 }
 
-fn slug(name: &str) -> String {
-    name.to_lowercase()
-        .chars()
-        .map(|c| if c.is_alphanumeric() { c } else { '-' })
-        .collect::<String>()
-        .trim_matches('-')
-        .to_string()
-}
-
 fn generate_manifest() -> String {
     r#"# Barbacane project manifest
 plugins:
