@@ -293,9 +293,9 @@ fn a_plugin_that_cannot_read_its_configuration_fails() {
         "tests/fixture-plugins/body-echo/target/wasm32-unknown-unknown/release/body_echo.wasm",
     );
 
-    // body-echo has no config schema; its config is an empty struct, so a
-    // string is not one.
-    let artifact = compile(dir.path(), "body-echo", &echo, r#""text""#, None);
+    // body-echo has no config schema and reads an empty object that refuses
+    // unknown fields, so this one compiles and fails its init.
+    let artifact = compile(dir.path(), "body-echo", &echo, "{ unknown: 1 }", None);
     let output = check(&artifact, &["--allow-unsigned"], &[]);
     let (stdout, stderr) = text(&output);
     assert_eq!(output.status.code(), Some(1), "{stdout}{stderr}");
@@ -306,7 +306,7 @@ fn a_plugin_that_cannot_read_its_configuration_fails() {
         "names the plugin and the operation: {stderr}"
     );
 
-    let artifact = compile(dir.path(), "body-echo", &echo, "{ any: 1 }", None);
+    let artifact = compile(dir.path(), "body-echo", &echo, "{}", None);
     let output = check(&artifact, &["--allow-unsigned"], &[]);
     let (stdout, stderr) = text(&output);
     assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");

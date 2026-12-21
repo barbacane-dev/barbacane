@@ -22,12 +22,12 @@ pub mod yaml;
 
 pub use artifact::compile_with_capabilities;
 pub use artifact::{
-    check_disabled_middlewares, compile, compile_with_manifest, load_manifest, load_routes,
-    recompute_artifact_hash, verify_artifact_hash, verify_artifact_signature, ArtifactArchive,
-    BundledPlugin, CompileOptions, CompileResult, CompiledOperation, CompiledRoutes,
-    IntegrityError, LoadedPlugin, Manifest, PluginBundle, PluginCapabilities, Provenance,
-    SourceSpec, VerifiedArtifact, ARTIFACT_VERSION, COMPILER_VERSION, MAX_ARTIFACT_BYTES,
-    OLDEST_ARTIFACT_VERSION,
+    check_disabled_middlewares, check_format_version, compile, compile_with_manifest,
+    load_manifest, load_routes, recompute_artifact_hash, verify_artifact_hash,
+    verify_artifact_signature, ArtifactArchive, BundledPlugin, CompileOptions, CompileResult,
+    CompiledOperation, CompiledRoutes, IntegrityError, LoadedPlugin, Manifest, PluginBundle,
+    PluginCapabilities, Provenance, SourceSpec, VerifiedArtifact, ARTIFACT_VERSION,
+    COMPILER_VERSION, MAX_ARTIFACT_BYTES, OLDEST_ARTIFACT_VERSION,
 };
 pub use error::{CompileError, CompileWarning};
 pub use limits::DeclaredLimits;

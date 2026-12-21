@@ -105,15 +105,16 @@ async fn test_validation_unsupported_content_type() {
         .await
         .expect("failed to start gateway");
 
-    // POST with wrong content type
+    // A media type the operation's `content` does not declare: 415.
     let resp = gateway
         .post_with_content_type("/users", r#"name=Test"#, "text/plain")
         .await
         .unwrap();
-    assert_eq!(resp.status(), 400);
+    assert_eq!(resp.status(), 415);
 
     let body: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(body["type"], "urn:barbacane:error:validation-failed");
+    assert_eq!(body["type"], "urn:barbacane:error:unsupported-media-type");
+    assert_eq!(body["status"], 415);
 }
 
 #[tokio::test]

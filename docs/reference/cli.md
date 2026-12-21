@@ -142,7 +142,7 @@ barbacane dev [OPTIONS]
 | `--max-body-size` | No | `1048576` | Maximum request body size in bytes, and maximum WebSocket message size in either direction |
 | `--max-headers` | No | `100` | Maximum number of request headers. See [Request Limits](#request-limits) |
 | `--max-header-size` | No | `8192` | Maximum size of a single header (name and value) in bytes |
-| `--max-uri-length` | No | `8192` | Maximum length in bytes of the request's path and query, on every protocol |
+| `--max-uri-length` | No | `8192` | Maximum length in bytes of the request's path and query, on every protocol; a longer one answers 414 |
 
 Dev mode is always enabled (verbose errors, plaintext HTTP upstreams allowed).
 
@@ -280,9 +280,10 @@ plugins and builds an artifact.
 | E1046 | Plugin | A plugin reference pins a version (`name@1.2.0`) other than the version of the plugin bundled under that name |
 | E1047 | Plugin | A plugin is used in a role its type does not have: a middleware in `x-barbacane-dispatch`, or a dispatcher in `x-barbacane-middlewares` |
 | E1048 | Plugin | A plugin's `plugin.toml` sets a `type` other than `middleware` or `dispatcher` |
+| E1049 | Plugin | A plugin's `plugin.toml`, embedded in its WASM or beside it, cannot be read: not TOML, a table or key the format does not have (`body_access` under `[plugin]`), or a `host_functions` name that is not a capability |
 | E1050 | Routing | Two paths match the same requests and differ only in their parameter names (`/users/{id}` and `/users/{userId}`) |
-| E1051 | Schema | A request schema nests more than 32 levels deep, within it or within a definition it references |
-| E1052 | Schema | A request schema holds more than 1024 properties, counting the definitions it references |
+| E1051 | Schema | A request schema nests more than 32 levels deep, under any keyword that holds a subschema, within it or within a definition it references |
+| E1052 | Schema | A request schema holds more than 1024 properties (`properties` and `patternProperties` entries), counting the definitions it references |
 | E1054 | Routing | Invalid path template (unbalanced braces, empty param name, duplicate param, `{param+}` not last segment, multiple wildcards, more than one parameter in a segment), or a path parameter the template does not name |
 | E1055 | Spec validity | Two operations share an `operationId`, in one spec or several |
 | E1056 | Headers | A declared header name, or one `request-transformer` writes (`headers.add`, `headers.set`, the new name of `headers.rename`), is in the reserved `x-auth-*` namespace |
@@ -662,7 +663,7 @@ The examples below assume the key is set.
 | `--max-body-size` | No | `1048576` | Maximum request body size in bytes (1MB), and maximum WebSocket message size in either direction |
 | `--max-headers` | No | `100` | Maximum number of request headers. See [Request Limits](#request-limits) |
 | `--max-header-size` | No | `8192` | Maximum size of a single header (name and value) in bytes (8KB) |
-| `--max-uri-length` | No | `8192` | Maximum length in bytes of the request's path and query, on every protocol (8KB) |
+| `--max-uri-length` | No | `8192` | Maximum length in bytes of the request's path and query, on every protocol (8KB); a longer one answers 414 |
 | `--allow-plaintext-upstream` | No | `false` | Allow `http://` and `ws://` upstream URLs (dev only) |
 | `--allow-unsigned` | No | `false` | Load artifacts no trusted key has signed, when `BARBACANE_TRUSTED_PUBKEY` is unset (development and testing only; every load logs a warning) |
 | `--tls-cert` | No | - | Path to TLS certificate file (PEM format) |
@@ -906,7 +907,7 @@ The gateway enforces request limits to protect against abuse:
 | Body size | `--max-body-size` | 1 MB | `413`, `payload-too-large` |
 | Header count | `--max-headers` | 100 | `431`, `header-fields-too-large` |
 | Header size (name and value) | `--max-header-size` | 8 KB | `431`, `header-fields-too-large` |
-| URI length | `--max-uri-length` | 8 KB | `400`, `validation-failed` |
+| URI length | `--max-uri-length` | 8 KB | `414`, `uri-too-long` |
 
 Requests exceeding limits receive an RFC 9457 problem details response:
 

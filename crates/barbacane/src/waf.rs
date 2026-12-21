@@ -181,6 +181,7 @@ impl WafStage {
         &'r self,
         method: &str,
         uri: &str,
+        authority: Option<&str>,
         protocol: &str,
         headers: &[(String, String)],
         body: &[u8],
@@ -226,7 +227,7 @@ impl WafStage {
             .iter()
             .any(|(name, _)| name.eq_ignore_ascii_case("host"))
         {
-            if let Some(authority) = authority_of(uri) {
+            if let Some(authority) = authority {
                 tx.add_request_header("Host", authority);
             }
         }
@@ -348,19 +349,6 @@ impl WafInspection<'_> {
     }
 }
 
-/// The authority (host and optional port) of an absolute URI, or `None` for an
-/// origin-form URI (`/path`) that carries no authority. HTTP/2 request URIs are
-/// absolute, so this recovers the `:authority` value hyper places on the URI.
-fn authority_of(uri: &str) -> Option<&str> {
-    let after_scheme = uri.split_once("://")?.1;
-    let end = after_scheme
-        .find(['/', '?', '#'])
-        .unwrap_or(after_scheme.len());
-    // Strip any userinfo; the h2 :authority has none, but be defensive.
-    let authority = after_scheme[..end].rsplit('@').next().unwrap_or("");
-    (!authority.is_empty()).then_some(authority)
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -393,6 +381,7 @@ SecRule REMOTE_ADDR "@rx ." "id:5,phase:5,pass,nolog,msg:'phase 5 ran'"
         stage.inspect_request(
             "GET",
             uri,
+            None,
             "HTTP/1.1",
             &[("Host".to_string(), "example.test".to_string())],
             b"",
@@ -437,6 +426,7 @@ SecRule REMOTE_ADDR "@rx ." "id:5,phase:5,pass,nolog,msg:'phase 5 ran'"
         let (decision, _) = stage.inspect_request(
             "POST",
             "/submit",
+            None,
             "HTTP/1.1",
             &[("Host".to_string(), "example.test".to_string())],
             br#"{"comment":"attack"}"#,
@@ -456,6 +446,7 @@ SecRule REMOTE_ADDR "@rx ." "id:5,phase:5,pass,nolog,msg:'phase 5 ran'"
                 .inspect_request(
                     "POST",
                     "/submit",
+                    None,
                     "HTTP/1.1",
                     &[("Host".to_string(), "example.test".to_string())],
                     body,
@@ -533,11 +524,13 @@ SecRule REMOTE_ADDR "@rx ." "id:5,phase:5,pass,nolog,msg:'phase 5 ran'"
     fn http2_authority_is_exposed_as_host_header() {
         // HTTP/2 carries the authority in :authority, which hyper puts on the
         // URI rather than a Host header, so an h2 request arrives with no Host
-        // header. It must not trip the missing-Host rule.
+        // header and an origin-form target. It must not trip the missing-Host
+        // rule.
         let stage = host_rule_stage();
         let (decision, _) = stage.inspect_request(
             "GET",
-            "https://api.example.test/path",
+            "/path",
+            Some("api.example.test"),
             "HTTP/2.0",
             &[], // h2: no Host header
             b"",
@@ -546,7 +539,7 @@ SecRule REMOTE_ADDR "@rx ." "id:5,phase:5,pass,nolog,msg:'phase 5 ran'"
         );
         assert!(
             matches!(decision, WafDecision::Allow),
-            "Host synthesized from the URI authority should satisfy 920280"
+            "Host synthesized from the authority should satisfy 920280"
         );
     }
 
@@ -558,6 +551,7 @@ SecRule REMOTE_ADDR "@rx ." "id:5,phase:5,pass,nolog,msg:'phase 5 ran'"
         let (decision, _) = stage.inspect_request(
             "GET",
             "/path",
+            None,
             "HTTP/1.1",
             &[],
             b"",
