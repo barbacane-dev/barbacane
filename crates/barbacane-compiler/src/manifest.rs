@@ -15,8 +15,34 @@ use crate::limits::DeclaredLimits;
 use crate::spec_parser::ApiSpec;
 use serde::{Deserialize, Serialize};
 
-/// Minimal plugin.toml structure for extracting metadata.
+/// The capability names a plugin may declare in `[capabilities]
+/// host_functions`. The data plane's list (`barbacane_wasm`) is the same; a
+/// test in the `barbacane` crate holds them equal.
+pub const KNOWN_CAPABILITIES: &[&str] = &[
+    "log",
+    "context_get",
+    "context_set",
+    "clock_now",
+    "get_secret",
+    "http_call",
+    "http_pool",
+    "kafka_publish",
+    "nats_publish",
+    "ldap",
+    "telemetry",
+    "generate_uuid",
+    "verify_signature",
+    "hash",
+    "ws_upgrade",
+    "cache",
+    "rate_limit",
+];
+
+/// A plugin's `plugin.toml`. Every table and key is one the format has: an
+/// unknown one is refused rather than ignored, so a misplaced or misspelled
+/// key (`body_access` under `[plugin]`) cannot silently change nothing.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PluginToml {
     plugin: PluginMeta,
     #[serde(default)]
@@ -26,7 +52,14 @@ struct PluginToml {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PluginMeta {
+    #[serde(default, rename = "name")]
+    _name: Option<String>,
+    #[serde(default, rename = "description")]
+    _description: Option<String>,
+    #[serde(default, rename = "wasm")]
+    _wasm: Option<String>,
     version: String,
     #[serde(rename = "type")]
     plugin_type: String,
@@ -37,6 +70,7 @@ struct PluginMeta {
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PluginTomlCapabilities {
     #[serde(default)]
     body_access: bool,
@@ -62,10 +96,20 @@ struct PluginMetadata {
     limits: Result<DeclaredLimits, String>,
 }
 
-/// Parse plugin metadata from TOML content.
-fn parse_plugin_metadata(content: &str) -> Option<PluginMetadata> {
-    let parsed: PluginToml = toml::from_str(content).ok()?;
-    Some(PluginMetadata {
+/// Parse plugin metadata from TOML content, or say why it cannot be read.
+fn parse_plugin_metadata(content: &str) -> Result<PluginMetadata, String> {
+    let parsed: PluginToml = toml::from_str(content).map_err(|e| e.message().to_string())?;
+    if let Some(unknown) = parsed
+        .capabilities
+        .host_functions
+        .iter()
+        .find(|name| !KNOWN_CAPABILITIES.contains(&name.as_str()))
+    {
+        return Err(format!(
+            "[capabilities] host_functions names '{unknown}', which is not a capability"
+        ));
+    }
+    Ok(PluginMetadata {
         version: parsed.plugin.version,
         plugin_type: parsed.plugin.plugin_type,
         category: parsed.plugin.category,
@@ -76,11 +120,10 @@ fn parse_plugin_metadata(content: &str) -> Option<PluginMetadata> {
     })
 }
 
-/// Try to read plugin metadata from plugin.toml in the same directory as the WASM file.
-fn read_plugin_metadata(wasm_path: &Path) -> Option<PluginMetadata> {
+/// The `plugin.toml` in the same directory as the WASM file, if there is one.
+fn read_plugin_toml(wasm_path: &Path) -> Option<String> {
     let plugin_toml_path = wasm_path.parent()?.join("plugin.toml");
-    let content = std::fs::read_to_string(&plugin_toml_path).ok()?;
-    parse_plugin_metadata(&content)
+    std::fs::read_to_string(&plugin_toml_path).ok()
 }
 
 /// Name of the custom WASM section into which the plugin macros embed the
@@ -168,7 +211,7 @@ pub fn embedded_config_schema(wasm: &[u8]) -> Option<serde_json::Value> {
 pub fn embedded_category(wasm: &[u8]) -> Option<String> {
     read_embedded_manifest(wasm)
         .as_deref()
-        .and_then(parse_plugin_metadata)
+        .and_then(|manifest| parse_plugin_metadata(manifest).ok())
         .and_then(|m| m.category)
 }
 
@@ -179,12 +222,14 @@ pub fn embedded_capabilities(
     name: &str,
     wasm: &[u8],
 ) -> Result<Option<crate::artifact::PluginCapabilities>, CompileError> {
-    let Some(metadata) = read_embedded_manifest(wasm)
-        .as_deref()
-        .and_then(parse_plugin_metadata)
-    else {
+    let Some(manifest) = read_embedded_manifest(wasm) else {
         return Ok(None);
     };
+    let metadata =
+        parse_plugin_metadata(&manifest).map_err(|reason| CompileError::InvalidPluginManifest {
+            plugin: name.to_string(),
+            reason,
+        })?;
     Ok(Some(crate::artifact::PluginCapabilities {
         body_access: metadata.body_access,
         host_functions: metadata.host_functions,
@@ -202,7 +247,7 @@ pub fn embedded_capabilities(
 pub fn embedded_implements(wasm: &[u8]) -> Vec<String> {
     read_embedded_manifest(wasm)
         .as_deref()
-        .and_then(parse_plugin_metadata)
+        .and_then(|manifest| parse_plugin_metadata(manifest).ok())
         .map(|m| m.implements)
         .unwrap_or_default()
 }
@@ -264,18 +309,19 @@ fn resolve_plugin(
     // macros), so the .wasm carries its capability contract with no sidecar.
     // Fall back to a sibling plugin.toml (local path) or the downloaded
     // plugin.toml (URL) for plugins built before this convention.
-    let metadata = read_embedded_manifest(&wasm_bytes)
-        .as_deref()
-        .and_then(parse_plugin_metadata)
-        .or_else(|| match source {
-            PluginSource::Path(path_source) => {
-                let wasm_path = resolve_wasm_path(path_source, base_path);
-                read_plugin_metadata(&wasm_path)
-            }
-            PluginSource::Url(_) => plugin_toml_content
-                .as_deref()
-                .and_then(parse_plugin_metadata),
-        });
+    let manifest = read_embedded_manifest(&wasm_bytes).or_else(|| match source {
+        PluginSource::Path(path_source) => {
+            read_plugin_toml(&resolve_wasm_path(path_source, base_path))
+        }
+        PluginSource::Url(_) => plugin_toml_content.clone(),
+    });
+    let metadata = manifest
+        .map(|manifest| parse_plugin_metadata(&manifest))
+        .transpose()
+        .map_err(|reason| CompileError::InvalidPluginManifest {
+            plugin: name.to_string(),
+            reason,
+        })?;
 
     // No manifest from either source means declared capabilities record as
     // empty. With enforcement on, the data plane then rejects the plugin the
@@ -856,6 +902,35 @@ pub(crate) fn normalize_plugin_name(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A `plugin.toml` with a table, a key or a capability the format does not
+    /// have, or that is not TOML, cannot be read; the keys it has are read.
+    #[test]
+    fn a_plugin_toml_is_read_strictly() {
+        let base = "[plugin]\nname = \"p\"\nversion = \"1.0.0\"\ntype = \"middleware\"\ndescription = \"d\"\nwasm = \"p.wasm\"\n";
+        let meta = parse_plugin_metadata(&format!(
+            "{base}[capabilities]\nbody_access = true\nhost_functions = [\"log\", \"http_call\"]\n"
+        ))
+        .expect("a valid manifest");
+        assert!(meta.body_access);
+        assert_eq!(meta.host_functions, ["log", "http_call"]);
+
+        for (manifest, expected) in [
+            (format!("{base}body_access = true\n"), "body_access"),
+            (format!("{base}[capabilities]\nlog = true\n"), "log"),
+            (format!("{base}[metadata]\nowner = \"x\"\n"), "metadata"),
+            (
+                format!("{base}[capabilities]\nhost_functions = [\"http_calls\"]\n"),
+                "'http_calls', which is not a capability",
+            ),
+            ("[plugin\nversion = 1".to_string(), ""),
+        ] {
+            let reason = parse_plugin_metadata(&manifest)
+                .err()
+                .unwrap_or_else(|| panic!("read: {manifest}"));
+            assert!(reason.contains(expected), "{manifest}: {reason}");
+        }
+    }
+
     use super::*;
     use std::io::Write;
     use tempfile::TempDir;
