@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **control plane**: a stored spec that no longer parses fails its compilation with the parser's code and the spec's file name, where it was reported as `E1040` with the path of a temporary copy; other failures to prepare a compilation are `E1000`. The control-plane code table lists what `E1000` and `E1040` mean there.
+- **control plane**: the `/ws/data-plane` contract lists every field of `artifact_available` (`sequence`, `signature`), and its test compares each message's fields, not only its type. `PUT /projects/{projectId}` documents its `409`, and the error table the `503` of an unverifiable data-plane key.
+- **control plane**: the project `POST /init` generates declares the `mock` plugin its spec uses, and its next steps download it and run `barbacane dev`.
 - **data plane**: a request whose path and query exceed `--max-uri-length` answers `414` (`urn:barbacane:error:uri-too-long`), and a body of a media type the operation's `content` does not declare answers `415` (`urn:barbacane:error:unsupported-media-type`), as RFC 9110 assigns them.
   > **Upgrade note (breaking):** both answered `400` with `urn:barbacane:error:validation-failed`; a client or dashboard matching them reads the new statuses and types.
 - **data plane**: a `HEAD` request served by a `GET` operation reaches plugins and the upstream as `HEAD`, where they saw `GET`: a policy can tell them apart, and `http-upstream` asks the upstream for no body.

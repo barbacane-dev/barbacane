@@ -883,6 +883,12 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Another project has the new name
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
 
     delete:
       tags: [Projects]
@@ -1211,7 +1217,13 @@ paths:
         **Messages (Control Plane → Data Plane):**
         - `{"type": "registered", "data_plane_id": "uuid", "heartbeat_interval_secs": 30}`
         - `{"type": "registration_failed", "reason": "registration refused"}`
-        - `{"type": "artifact_available", "artifact_id": "uuid", "download_url": "/artifacts/{id}/download", "sha256": "..."}`
+        - `{"type": "artifact_available", "artifact_id": "uuid", "download_url": "/artifacts/{id}/download", "sha256": "...", "sequence": 1, "signature": "hex"}`:
+          `sequence` is the deployment's number, which rises with each deploy
+          of the project; `signature`, in hex, signs the project, `sequence`,
+          `artifact_id` and `sha256` with `BARBACANE_SIGNING_KEY`, and is absent
+          when the control plane has no signing key. A data plane that pins a
+          key refuses a deployment without a valid signature, as the
+          `Deployment` schema says.
         - `{"type": "heartbeat_ack", "drift_detected": false}`: `drift_detected`
           is true when the artifact hash the heartbeat reported is not the
           project's deployment's.

@@ -81,33 +81,27 @@ pub async fn init_project(
 
     let next_steps = vec![
         "Download and extract the project files".to_string(),
-        "Add plugins to the plugins/ directory".to_string(),
+        format!(
+            "Download the mock plugin the spec uses: curl -L --create-dirs -o plugins/mock.wasm \
+             https://github.com/barbacane-dev/barbacane/releases/download/v{}/mock.wasm",
+            env!("CARGO_PKG_VERSION")
+        ),
         "Edit api.yaml to define your API routes".to_string(),
-        format!(
-            "Compile: barbacane compile --spec api.yaml --manifest barbacane.yaml --output {}.bca",
-            slug(&req.name)
-        ),
-        format!(
-            "Run: barbacane serve --artifact {}.bca --listen 0.0.0.0:8080",
-            slug(&req.name)
-        ),
+        "Run it locally: barbacane dev (compiles, serves on 127.0.0.1:8080 and reloads on change)"
+            .to_string(),
+        "For production, compile with BARBACANE_SIGNING_KEY set and serve with \
+         BARBACANE_TRUSTED_PUBKEY: see the getting started guide"
+            .to_string(),
     ];
 
     Ok((StatusCode::OK, Json(InitResponse { files, next_steps })))
 }
 
-fn slug(name: &str) -> String {
-    name.to_lowercase()
-        .chars()
-        .map(|c| if c.is_alphanumeric() { c } else { '-' })
-        .collect::<String>()
-        .trim_matches('-')
-        .to_string()
-}
-
 fn generate_manifest() -> String {
     r#"# Barbacane project manifest
-plugins: {}
+plugins:
+  mock:
+    path: ./plugins/mock.wasm
 "#
     .to_string()
 }
@@ -321,6 +315,24 @@ mod tests {
             assert_eq!(doc["info"]["version"], version, "{template}");
             assert_eq!(doc["info"]["description"], description, "{template}");
             assert!(doc.get("injected").is_none(), "{template}: {spec}");
+        }
+    }
+
+    /// The generated manifest declares every plugin the generated spec uses,
+    /// so the project compiles once the plugin is downloaded (E1040 otherwise).
+    #[test]
+    fn the_manifest_declares_every_plugin_the_spec_uses() {
+        let manifest: serde_json::Value =
+            barbacane_compiler::yaml::from_str(&generate_manifest()).expect("valid YAML");
+        for template in ["basic", "minimal"] {
+            let spec = barbacane_compiler::parse_spec(&generate_spec("Shop", "1.0", "d", template))
+                .expect("a valid spec");
+            for plugin in barbacane_compiler::extract_plugin_names(&[spec]) {
+                assert!(
+                    manifest["plugins"].get(&plugin).is_some(),
+                    "{template}: the manifest does not declare {plugin}"
+                );
+            }
         }
     }
 }

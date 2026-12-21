@@ -140,7 +140,7 @@ mod tests {
     }
 
     /// The contract's `/ws/data-plane` description lists every message type
-    /// of the protocol, and only those.
+    /// of the protocol, and only those, each with the fields it carries.
     #[test]
     fn the_contract_lists_every_message_type() {
         let _ = every_variant;
@@ -176,7 +176,7 @@ mod tests {
                 download_url: String::new(),
                 sha256: String::new(),
                 sequence: 1,
-                signature: None,
+                signature: Some(String::new()),
             }),
             serde_json::to_value(ControlPlaneMessage::HeartbeatAck {
                 drift_detected: false,
@@ -189,14 +189,15 @@ mod tests {
                 message: String::new(),
             }),
         ];
-        let types: std::collections::BTreeSet<String> = messages
+        let fields = |message: &serde_json::Value| -> (String, Vec<String>) {
+            let object = message.as_object().expect("an object");
+            let mut keys: Vec<String> = object.keys().cloned().collect();
+            keys.sort();
+            (object["type"].as_str().expect("a type").to_string(), keys)
+        };
+        let produced: std::collections::BTreeMap<String, Vec<String>> = messages
             .into_iter()
-            .map(|m| {
-                m.expect("JSON")["type"]
-                    .as_str()
-                    .expect("a type")
-                    .to_string()
-            })
+            .map(|m| fields(&m.expect("JSON")))
             .collect();
 
         let contract: serde_json::Value =
@@ -205,14 +206,16 @@ mod tests {
         let description = contract["paths"]["/ws/data-plane"]["get"]["description"]
             .as_str()
             .expect("a description");
-        let listed: std::collections::BTreeSet<String> = description
-            .match_indices("\"type\": \"")
-            .map(|(at, marker)| {
-                let rest = &description[at + marker.len()..];
-                rest[..rest.find('"').expect("a closing quote")].to_string()
+        // Each message is shown as a JSON example between backticks.
+        let documented: std::collections::BTreeMap<String, Vec<String>> = description
+            .match_indices("`{\"type\"")
+            .map(|(at, _)| {
+                let rest = &description[at + 1..];
+                let example = &rest[..rest.find("}`").expect("a closing `}`") + 1];
+                fields(&serde_json::from_str(example).expect("a JSON example"))
             })
             .collect();
-        assert_eq!(listed, types);
+        assert_eq!(documented, produced);
     }
 
     #[test]
