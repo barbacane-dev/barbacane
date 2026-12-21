@@ -5536,6 +5536,19 @@ async fn run_dev(
         }
     };
 
+    // Registered before the listener is bound, so a signal sent once the
+    // "listening on" line is out shuts the server down gracefully.
+    let signals = match ShutdownSignals::register() {
+        Ok(signals) => signals,
+        Err(e) => {
+            eprintln!(
+                "barbacane dev: failed to register the shutdown signals: {}",
+                e
+            );
+            return ExitCode::from(1);
+        }
+    };
+
     let listener = match TcpListener::bind(addr).await {
         Ok(l) => l,
         Err(e) => {
@@ -5553,7 +5566,7 @@ async fn run_dev(
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
     let shutdown_tx_clone = shutdown_tx.clone();
     tokio::spawn(async move {
-        let _ = wait_for_shutdown_signal().await;
+        signals.recv().await;
         eprintln!("\nbarbacane dev: shutting down...");
         let _ = shutdown_tx_clone.send(true);
     });
@@ -6357,6 +6370,16 @@ async fn run_serve(
         }
     };
 
+    // Registered before the listener is bound, so a signal sent once the
+    // "listening on" line is out drains the gateway gracefully.
+    let signals = match ShutdownSignals::register() {
+        Ok(signals) => signals,
+        Err(e) => {
+            eprintln!("error: failed to register the shutdown signals: {}", e);
+            return ExitCode::from(1);
+        }
+    };
+
     // Bind the listener
     let listener = match TcpListener::bind(addr).await {
         Ok(l) => l,
@@ -6436,7 +6459,7 @@ async fn run_serve(
     // Spawn signal handler task
     let shutdown_tx_clone = shutdown_tx.clone();
     tokio::spawn(async move {
-        let _ = wait_for_shutdown_signal().await;
+        signals.recv().await;
         eprintln!("barbacane: received shutdown signal, draining connections...");
         let _ = shutdown_tx_clone.send(true);
     });
@@ -6958,26 +6981,43 @@ fn retire(gateway: Arc<Gateway>) {
     tokio::task::spawn_blocking(move || drop(gateway));
 }
 
-/// Wait for shutdown signal (SIGTERM or SIGINT).
-async fn wait_for_shutdown_signal() {
+/// SIGTERM and SIGINT (Ctrl-C where there are no signals). Each is
+/// registered when this is created, so one that arrives before `recv` is
+/// awaited is not lost and still starts a graceful shutdown.
+struct ShutdownSignals {
     #[cfg(unix)]
-    {
-        use tokio::signal::unix::{signal, SignalKind};
+    terminate: tokio::signal::unix::Signal,
+    #[cfg(unix)]
+    interrupt: tokio::signal::unix::Signal,
+}
 
-        let mut sigterm = signal(SignalKind::terminate()).expect("failed to register SIGTERM");
-        let mut sigint = signal(SignalKind::interrupt()).expect("failed to register SIGINT");
+impl ShutdownSignals {
+    fn register() -> std::io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{signal, SignalKind};
+            Ok(Self {
+                terminate: signal(SignalKind::terminate())?,
+                interrupt: signal(SignalKind::interrupt())?,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(Self {})
+        }
+    }
 
+    #[cfg(unix)]
+    async fn recv(mut self) {
         tokio::select! {
-            _ = sigterm.recv() => {}
-            _ = sigint.recv() => {}
+            _ = self.terminate.recv() => {}
+            _ = self.interrupt.recv() => {}
         }
     }
 
     #[cfg(not(unix))]
-    {
-        tokio::signal::ctrl_c()
-            .await
-            .expect("failed to register ctrl+c handler");
+    async fn recv(self) {
+        let _ = tokio::signal::ctrl_c().await;
     }
 }
 
