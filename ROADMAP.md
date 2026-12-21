@@ -93,9 +93,15 @@ Released on 2026-12-14.
 
 Released on 2026-12-15.
 
+### 1.0.0-rc.13
+
+- [x] **The review before 1.0.0**: path escapes, the in-flight cap, control-plane connections, `ldap-auth` group names and transformer pointers, with five security advisories; what 1.0 accepts in specs, plugin manifests and artifacts, the data plane's statuses and exit codes, the control plane's error codes, and Linux binaries for glibc 2.34.
+
+Released on 2026-12-21.
+
 ### 1.0.0
 
-- [ ] 1.0.0 once 1.0.0-rc.12 has run without new findings: `latest` moves to 1.0, and the [stability policy](docs/reference/stability.md) applies.
+- [ ] 1.0.0 once 1.0.0-rc.13 has run without new findings: `latest` moves to 1.0, and the [stability policy](docs/reference/stability.md) applies.
 
 ---
 

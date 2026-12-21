@@ -285,7 +285,7 @@ dependencies = [
 
 [[package]]
 name = "barbacane"
-version = "1.0.0-rc.12"
+version = "1.0.0-rc.13"
 dependencies = [
  "arc-swap",
  "aws-lc-rs",
@@ -326,7 +326,7 @@ dependencies = [
 
 [[package]]
 name = "barbacane-compiler"
-version = "1.0.0-rc.12"
+version = "1.0.0-rc.13"
 dependencies = [
  "aws-lc-rs",
  "barbacane-waf",
@@ -373,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "barbacane-plugin-macros"
-version = "1.0.0-rc.12"
+version = "1.0.0-rc.13"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -382,7 +382,7 @@ dependencies = [
 
 [[package]]
 name = "barbacane-plugin-sdk"
-version = "1.0.0-rc.12"
+version = "1.0.0-rc.13"
 dependencies = [
  "barbacane-plugin-macros",
  "base64",
@@ -393,7 +393,7 @@ dependencies = [
 
 [[package]]
 name = "barbacane-telemetry"
-version = "1.0.0-rc.12"
+version = "1.0.0-rc.13"
 dependencies = [
  "opentelemetry",
  "opentelemetry-otlp",
@@ -426,7 +426,7 @@ dependencies = [
 
 [[package]]
 name = "barbacane-wasm"
-version = "1.0.0-rc.12"
+version = "1.0.0-rc.13"
 dependencies = [
  "anyhow",
  "async-nats",
