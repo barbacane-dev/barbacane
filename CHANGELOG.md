@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-21
+
+The first stable release of Barbacane. From this release on, the [stability policy](docs/reference/stability.md) applies: a spec, a plugin, an artifact, a script or a dashboard built against 1.x keeps working on a later 1.x, except where the policy says otherwise. The `latest` binaries and images, and the `1` and `1.0` image tags, point to this release.
+
+Coming from 0.12, the changes are in the release-candidate sections below, and the [migration guide](docs/guide/migrating-to-1.0.md) gathers the breaking ones with what to do and in which order. 0.12 receives no security fixes; 40 advisories are fixed in 1.0 only, and the stability policy lists them.
+
+Since 1.0.0-rc.12: Wasmtime 48.0.12, serde-saphyr 3.1.0, and the plugin SDK under the MIT License or the Apache License 2.0.
+
 ### Security
 
 - **wasm runtime**: Wasmtime 48.0.12, for RUSTSEC-2026-0691 to RUSTSEC-2026-0693. None of them reaches the gateway: one needs the component model on an async fiber, and the gateway loads core modules and runs them without fibers; one is in the Winch compiler, which it does not build; one needs a host function that moves its `Caller` or `Store` to another thread during a call, and none does.
@@ -1494,7 +1502,8 @@ Headline: AI gateway extensions land — caller-owned model, glob-based dynamic 
 - Comprehensive documentation
 - GitHub Actions CI
 
-[Unreleased]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.12...HEAD
+[Unreleased]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.12...v1.0.0
 [1.0.0-rc.12]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.11...v1.0.0-rc.12
 [1.0.0-rc.11]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.10...v1.0.0-rc.11
 [1.0.0-rc.10]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.9...v1.0.0-rc.10

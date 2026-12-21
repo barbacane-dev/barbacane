@@ -179,11 +179,12 @@ Files retain their original names.
 
 | Version | Written by | Changes |
 |---------|------------|---------|
-| 9 | 1.0.0-rc.3 and later | `artifact_hash` also binds `barbacane_artifact_version`, `compiler_version`, `routes_count` and `provenance` |
+| 10 | 1.0.0-rc.10 and later | `artifact_hash` is the SHA-256 of the whole manifest, with `artifact_hash` empty and no `signature`, after a domain tag: every other field is covered, `compiled_at`, `signing_public_key` and the WAF rule set included |
+| 9 | 1.0.0-rc.3 to rc.9 | `artifact_hash` also binds `barbacane_artifact_version`, `compiler_version`, `routes_count` and `provenance`; a 1.0 data plane refuses it |
 | 8 | 1.0.0-rc.1, rc.2 | The MCP configuration is out of `artifact_hash`; a 1.0 data plane refuses it |
 | 1 to 7 | 0.x | Earlier formats; a 1.0 data plane refuses them |
 
-A 1.x data plane loads every format from 9 up to the one its own compiler writes. An artifact's plugins must also be built for the gateway's plugin ABI, which the release candidates' plugins are not: recompile an artifact a release candidate wrote.
+A 1.x data plane loads every format from 10 up to the one its own compiler writes. An artifact's plugins must also be built for the gateway's plugin ABI, ABI 2 in 1.x; the plugins 1.0.0-rc.3 bundled were built for ABI 1.
 
 ## Inspecting Artifacts
 

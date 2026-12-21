@@ -7,8 +7,6 @@ Barbacane ships two programs:
 
 Install them from the release binaries, the container images, crates.io, or the source.
 
-> **Until 1.0.0 is released**, `latest` (the binaries and the images) and `cargo install` without a version install 0.12.6, which this guide does not describe: it has no `key` command and no `--allow-unsigned`. Install the release candidate by its tag: `releases/download/v1.0.0-rc.12/…`, the image tag `1.0.0-rc.12`, or `cargo install --locked barbacane --version 1.0.0-rc.12`.
-
 ## Release binaries
 
 Every [GitHub release](https://github.com/barbacane-dev/barbacane/releases) carries both programs for:
@@ -36,11 +34,11 @@ sudo mv barbacane-$TARGET /usr/local/bin/barbacane
 barbacane --version
 ```
 
-`latest` is the last stable release. A release candidate, or any other version, is downloaded by its tag:
+`latest` is the last stable release. Any other version is downloaded by its tag:
 
 ```bash
-curl -LO https://github.com/barbacane-dev/barbacane/releases/download/v1.0.0-rc.12/barbacane-$TARGET
-curl -LO https://github.com/barbacane-dev/barbacane/releases/download/v1.0.0-rc.12/checksums.txt
+curl -LO https://github.com/barbacane-dev/barbacane/releases/download/v1.0.0/barbacane-$TARGET
+curl -LO https://github.com/barbacane-dev/barbacane/releases/download/v1.0.0/checksums.txt
 ```
 
 The same release carries the official plugins (`<name>.wasm`, with `plugin-checksums.txt`). `barbacane init --fetch-plugins` downloads the ones a new project uses from the release of its own version.
@@ -63,7 +61,7 @@ Tags:
 
 ```bash
 docker pull ghcr.io/barbacane-dev/barbacane:latest
-docker pull barbacane/barbacane-control:1.0.0-rc.12
+docker pull barbacane/barbacane-control:1.0.0
 ```
 
 The gateway serves only artifacts signed by the key it pins. Pass that key's public key (see [the getting started guide](getting-started.md#run-it-in-production)):

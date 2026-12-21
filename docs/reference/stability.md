@@ -68,7 +68,7 @@ A deprecated item may be removed two minor releases later at the earliest: depre
 
 ## Security fixes
 
-Security fixes are released for the latest 1.x minor release only. An advisory names the affected versions and the release that fixes them. 0.12 receives security fixes until 1.0.0 is released, except for the vulnerabilities of these advisories, fixed in 1.0 only. Every 0.12 release is affected by them; the fix is to upgrade to 1.0.
+Security fixes are released for the latest 1.x minor release only. An advisory names the affected versions and the release that fixes them. 0.12 and earlier receive no security fixes. These advisories are fixed in 1.0 only, and every 0.12 release is affected by them; the fix is to upgrade to 1.0.
 
 - [GHSA-qjxf-8649-g945](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-qjxf-8649-g945)
 - [GHSA-3gg7-v963-722q](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-3gg7-v963-722q)

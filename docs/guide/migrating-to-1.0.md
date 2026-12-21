@@ -1,6 +1,6 @@
 # Migrating from 0.12 to 1.0
 
-This guide takes a 0.12 deployment to 1.0.0-rc.1 and later. Each section names what changes, what to do, and how to tell it is done. The [stability policy](../reference/stability.md) applies from 1.0.0 on; 0.12 receives security fixes until 1.0.0 is released.
+This guide takes a 0.12 deployment to 1.0. Each section names what changes, what to do, and how to tell it is done. The [stability policy](../reference/stability.md) applies from 1.0.0 on; 0.12 receives no security fixes.
 
 Do the steps in this order: compile artifacts with the new compiler, then upgrade the data planes, each started on a 1.0 artifact, then the control plane, and deploy from the control plane once it runs 1.0. A 1.0 data plane refuses a 0.12 artifact and a 0.12 data plane cannot load a 1.0 one; a 1.0 data plane registers with a 0.12 control plane, while a 1.0 control plane refuses a 0.12 data plane's connection.
 
