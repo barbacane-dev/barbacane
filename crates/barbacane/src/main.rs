@@ -31,11 +31,20 @@ use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 
 /// Boxed response body type that works for both buffered and streaming responses.
-type AnyBody = BoxBody<Bytes, Infallible>;
+/// Why a response body ended before its end: a streamed upstream that
+/// failed mid-body. The connection is then aborted rather than the body
+/// ended as if it were complete.
+type BodyError = Box<dyn std::error::Error + Send + Sync>;
+type AnyBody = BoxBody<Bytes, BodyError>;
 
 /// Convert a buffered `Response<Full<Bytes>>` to the unified `Response<AnyBody>`.
 fn box_full(r: Response<Full<Bytes>>) -> Response<AnyBody> {
-    r.map(BoxBody::new)
+    r.map(|body| body.map_err(|never| match never {}).boxed())
+}
+
+/// A buffered body, as the unified `AnyBody`.
+fn full_body(bytes: Bytes) -> AnyBody {
+    Full::new(bytes).map_err(|never| match never {}).boxed()
 }
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
@@ -3168,9 +3177,14 @@ impl Gateway {
                         match rx.recv().await {
                             Some(StreamEvent::Chunk(bytes)) => {
                                 return Some((
-                                    Ok::<Frame<Bytes>, Infallible>(Frame::data(bytes)),
+                                    Ok::<Frame<Bytes>, BodyError>(Frame::data(bytes)),
                                     rx,
                                 ));
+                            }
+                            // The upstream failed mid-body: abort the response
+                            // rather than end it as if it were complete.
+                            Some(StreamEvent::Error(reason)) => {
+                                return Some((Err(BodyError::from(reason)), rx));
                             }
                             // Skip unexpected extra Headers events.
                             Some(StreamEvent::Headers { .. }) => continue,
@@ -3188,9 +3202,7 @@ impl Gateway {
                         tracing::error!(error = %e, "failed to build streaming response; returning 502");
                         Response::builder()
                             .status(StatusCode::BAD_GATEWAY)
-                            .body(BoxBody::new(Full::new(Bytes::from_static(
-                                b"invalid upstream response",
-                            ))))
+                            .body(full_body(Bytes::from_static(b"invalid upstream response")))
                             .expect("static 502 response is always valid")
                     }
                 };
@@ -3449,7 +3461,7 @@ impl Gateway {
                         builder = builder.header("sec-websocket-protocol", protocol.as_str());
                     }
                     let response = builder
-                        .body(BoxBody::new(Full::new(Bytes::new())))
+                        .body(full_body(Bytes::new()))
                         .expect("valid 101 response");
 
                     return Ok(response);
@@ -3838,7 +3850,7 @@ impl Gateway {
             let decision = tokio::task::block_in_place(|| {
                 inspection.inspect_response(status, &headers, Some(&bytes))
             });
-            let rebuilt = Response::from_parts(parts, BoxBody::new(Full::new(bytes)));
+            let rebuilt = Response::from_parts(parts, full_body(bytes));
             (decision, rebuilt)
         } else {
             self.metrics.record_waf_response_body_skipped(method, path);
@@ -4144,7 +4156,9 @@ impl Gateway {
                         return true;
                     }
                     msg = client_rx.next() => match msg {
+                        // The client's code and reason reach the upstream.
                         Some(Ok(m)) if m.is_close() => {
+                            let _ = upstream_tx.send(m).await;
                             let _ = upstream_tx.close().await;
                             return false;
                         }
@@ -4170,7 +4184,9 @@ impl Gateway {
                         return true;
                     }
                     msg = upstream_rx.next() => match msg {
+                        // The upstream's code and reason reach the client.
                         Some(Ok(m)) if m.is_close() => {
+                            let _ = client_tx.send(m).await;
                             let _ = client_tx.close().await;
                             return false;
                         }
@@ -5592,6 +5608,7 @@ async fn run_dev(
             return ExitCode::from(1);
         }
     };
+    ignore_sighup();
 
     let listener = match TcpListener::bind(addr).await {
         Ok(l) => l,
@@ -6477,13 +6494,16 @@ async fn run_serve(
         None => None,
     };
 
-    // Before the listener is announced: a SIGHUP sent once it is reloads.
+    // Before the listener is announced: a SIGHUP sent once it is reloads, and
+    // without TLS there is nothing to reload, so it is logged and ignored.
     if let (Some(settings), Some(shared)) = (tls_config, &tls_server_config) {
         tokio::spawn(tls::reload(
             settings,
             Arc::clone(shared),
             Duration::from_secs(tls_reload_interval),
         ));
+    } else {
+        ignore_sighup();
     }
 
     let protocol = if tls_server_config.is_some() {
@@ -7063,6 +7083,26 @@ fn run_check(artifact: &str, allow_unsigned: bool) -> ExitCode {
 /// holding the gateway frees it where the request ends.
 fn retire(gateway: Arc<Gateway>) {
     tokio::task::spawn_blocking(move || drop(gateway));
+}
+
+/// Replace SIGHUP's default action, which ends the process, with a log line,
+/// for a gateway with nothing to reload on it (no TLS). A service manager's
+/// reload (systemd `ExecReload`) then leaves it serving.
+fn ignore_sighup() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        match signal(SignalKind::hangup()) {
+            Ok(mut hangups) => {
+                tokio::spawn(async move {
+                    while hangups.recv().await.is_some() {
+                        tracing::info!("SIGHUP received: nothing to reload without TLS");
+                    }
+                });
+            }
+            Err(e) => tracing::warn!(error = %e, "SIGHUP keeps its default action"),
+        }
+    }
 }
 
 /// SIGTERM and SIGINT (Ctrl-C where there are no signals). Each is
@@ -7964,6 +8004,36 @@ mod relay_tests {
             .await
             .expect("the relay ends")
             .unwrap();
+    }
+
+    /// A Close frame's code and reason cross the relay, in either direction.
+    #[tokio::test]
+    async fn a_close_keeps_its_code_and_reason() {
+        use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+        let frame = |code: u16, reason: &str| CloseFrame {
+            code: CloseCode::from(code),
+            reason: reason.to_string().into(),
+        };
+
+        let (mut client, mut upstream, _task) = relay(CancellationToken::new()).await;
+        client
+            .close(Some(frame(4001, "client done")))
+            .await
+            .unwrap();
+        match next(&mut upstream).await {
+            Message::Close(Some(got)) => assert_eq!(got, frame(4001, "client done")),
+            other => panic!("{other:?}"),
+        }
+
+        let (mut client, mut upstream, _task) = relay(CancellationToken::new()).await;
+        upstream
+            .close(Some(frame(1011, "upstream failed")))
+            .await
+            .unwrap();
+        match next(&mut client).await {
+            Message::Close(Some(got)) => assert_eq!(got, frame(1011, "upstream failed")),
+            other => panic!("{other:?}"),
+        }
     }
 
     /// The next frame other than a pong: the upstream answers a relayed ping.

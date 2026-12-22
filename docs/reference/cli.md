@@ -949,6 +949,8 @@ The gateway handles shutdown signals (SIGTERM, SIGINT) gracefully:
 4. **Force close** anything still running after the timeout
 5. **Exit** with code 0 on successful shutdown
 
+`SIGHUP` does not stop the gateway: it reloads the TLS files, and a gateway without TLS logs it and goes on serving, so a service manager's reload (systemd `ExecReload`) is safe either way.
+
 ```bash
 # Send SIGTERM to gracefully shutdown
 kill -TERM $(pgrep barbacane)

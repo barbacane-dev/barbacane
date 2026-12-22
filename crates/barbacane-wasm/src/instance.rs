@@ -47,6 +47,32 @@ fn log_message(bytes: &[u8], max: usize) -> Option<(String, bool)> {
     Some((clean, truncated))
 }
 
+/// WASI's `EINVAL`: a clock id the host does not provide.
+const WASI_EINVAL: i32 = 28;
+
+/// The time WASI's `clock_time_get` reads for `clock_id`, in nanoseconds: the
+/// wall clock for `realtime` (0), and a monotonic clock for `monotonic` (1)
+/// and the CPU-time clocks (2, 3), which it stands in for; `None` for another
+/// id.
+fn wasi_clock_nanos(clock_id: i32) -> Option<u64> {
+    static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    match clock_id {
+        0 => Some(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(0),
+        ),
+        1..=3 => Some(
+            ORIGIN
+                .get_or_init(std::time::Instant::now)
+                .elapsed()
+                .as_nanos() as u64,
+        ),
+        _ => None,
+    }
+}
+
 /// Events sent through the streaming channel by `host_http_stream` (ADR-0023).
 ///
 /// The host function sends `Headers` once (before any chunks), then zero or
@@ -61,6 +87,8 @@ pub enum StreamEvent {
     },
     /// Body chunk forwarded from the upstream streaming response.
     Chunk(bytes::Bytes),
+    /// The upstream failed before the body ended; the response is aborted.
+    Error(String),
 }
 
 /// HTTP request format from WASM plugins.
@@ -86,7 +114,7 @@ pub const MAX_CALL_WALL_CLOCK: Duration = Duration::from_secs(120);
 /// Give a call its execution budget again after a blocking host call, so
 /// network waits do not count against it.
 fn refresh_deadline(caller: &mut Caller<'_, PluginState>) {
-    let deadline = caller.data().max_execution_ms.max(1);
+    let deadline = caller.data().call_deadline.max(1);
     caller.as_context_mut().set_epoch_deadline(deadline);
 }
 
@@ -224,11 +252,11 @@ pub struct PluginState {
     /// Maximum memory in bytes.
     pub max_memory: usize,
 
-    /// WASM execution budget in milliseconds (the epoch deadline). Blocking host
-    /// functions refresh the store's epoch deadline to this after network I/O so
-    /// that time spent waiting on an upstream/broker doesn't count against the
-    /// plugin's CPU-execution budget and spuriously trap the dispatch.
-    pub max_execution_ms: u64,
+    /// The epoch deadline of the current call, in milliseconds: the plugin's
+    /// `max_execution_ms`, raised with a large payload. Blocking host
+    /// functions restore it after network I/O, so time spent waiting on an
+    /// upstream does not count against the plugin's execution budget.
+    pub call_deadline: u64,
 
     /// Bytes `host_sha256` has hashed in the current call. Its time stops
     /// counting against the deadline only up to twice the memory limit.
@@ -344,7 +372,7 @@ impl PluginState {
             output_buffer: Vec::new(),
             context: RequestContext::default(),
             max_memory: limits.max_memory_bytes,
-            max_execution_ms: limits.max_execution_ms,
+            call_deadline: limits.max_execution_ms.max(1),
             hashed_bytes: 0,
             call_started: std::time::Instant::now(),
             max_call_wall_clock: MAX_CALL_WALL_CLOCK,
@@ -629,6 +657,7 @@ impl PluginInstance {
         if let Err(e) = self.store.set_fuel(self.limits.max_fuel) {
             tracing::warn!(error = %e, "failed to reset WASM fuel");
         }
+        self.store.data_mut().call_deadline = self.limits.max_execution_ms.max(1);
         self.store
             .set_epoch_deadline(self.limits.max_execution_ms.max(1));
     }
@@ -740,6 +769,7 @@ impl PluginInstance {
         if let Err(e) = self.store.set_fuel(fuel) {
             tracing::warn!(error = %e, "failed to reset WASM fuel");
         }
+        self.store.data_mut().call_deadline = deadline;
         self.store.set_epoch_deadline(deadline);
 
         // Write data to memory (may call plugin's `alloc` export)
@@ -1311,7 +1341,7 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                     .hashed_bytes
                     .saturating_add(u64::try_from(data_len).unwrap_or(0));
                 if state.hashed_bytes <= (state.max_memory as u64).saturating_mul(2) {
-                    let deadline = state.max_execution_ms.max(1);
+                    let deadline = state.call_deadline.max(1);
                     caller.as_context_mut().set_epoch_deadline(deadline);
                 }
                 match result {
@@ -1622,6 +1652,9 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                         rt.block_on(async {
                             use futures_util::StreamExt;
 
+                            let idle = request
+                                .timeout
+                                .unwrap_or_else(|| http_client.default_timeout());
                             match http_client.stream_raw(request, tls.as_ref()).await {
                                 Ok(upstream) => {
                                     let status = upstream.status().as_u16();
@@ -1652,6 +1685,8 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                                     let mut byte_stream = upstream.bytes_stream();
 
                                     while client_present {
+                                        // The upstream may go `idle` without
+                                        // sending; the stream itself may last.
                                         let next = match &stream_sender {
                                             // A client that leaves stops the read
                                             // at once, whether or not the upstream
@@ -1664,9 +1699,24 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                                                     );
                                                     break;
                                                 }
-                                                next = byte_stream.next() => next,
+                                                next = tokio::time::timeout(idle, byte_stream.next()) => next,
                                             },
-                                            None => byte_stream.next().await,
+                                            None => tokio::time::timeout(idle, byte_stream.next()).await,
+                                        };
+                                        let Ok(next) = next else {
+                                            tracing::error!(
+                                                "host_http_stream: the upstream sent nothing for {}s",
+                                                idle.as_secs()
+                                            );
+                                            if let Some(tx) = &stream_sender {
+                                                let _ = tx
+                                                    .send(StreamEvent::Error(format!(
+                                                        "the upstream sent nothing for {}s",
+                                                        idle.as_secs()
+                                                    )))
+                                                    .await;
+                                            }
+                                            return None;
                                         };
                                         let chunk = match next {
                                             Some(Ok(chunk)) => chunk,
@@ -1675,6 +1725,13 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                                                     "host_http_stream: upstream read error: {}",
                                                     e
                                                 );
+                                                if let Some(tx) = &stream_sender {
+                                                    let _ = tx
+                                                        .send(StreamEvent::Error(format!(
+                                                            "the upstream response failed: {e}"
+                                                        )))
+                                                        .await;
+                                                }
                                                 return None;
                                             }
                                             None => break,
@@ -2606,7 +2663,7 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
             "wasi_snapshot_preview1",
             "clock_time_get",
             |mut caller: Caller<'_, PluginState>,
-             _clock_id: i32,
+             clock_id: i32,
              _precision: i64,
              time_ptr: i32|
              -> i32 {
@@ -2614,10 +2671,9 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                     Some(m) => m,
                     None => return 1,
                 };
-                let nanos = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_nanos() as u64)
-                    .unwrap_or(0);
+                let Some(nanos) = wasi_clock_nanos(clock_id) else {
+                    return WASI_EINVAL;
+                };
                 let data = memory.data_mut(&mut caller);
                 let Some((start, end)) = wasi_span(time_ptr, 8, data.len()) else {
                     return 1;
@@ -2812,6 +2868,50 @@ mod tests {
         PluginInstance::new(&module, limits).expect("every stub links");
     }
 
+    /// `clock_time_get` reads the clock asked for: a monotonic clock that does
+    /// not go back, the wall clock for `realtime`, and `EINVAL` for an id
+    /// WASI does not define.
+    #[test]
+    fn clock_time_get_reads_the_clock_asked_for() {
+        let limits = PluginLimits::default();
+        let engine = crate::WasmEngine::with_limits(limits.clone()).expect("engine");
+        let wasm = wat::parse_str(
+            r#"(module
+                (import "wasi_snapshot_preview1" "clock_time_get"
+                    (func $clock (param i32 i64 i32) (result i32)))
+                (memory (export "memory") 1)
+                (func (export "alloc") (param i32) (result i32) (i32.const 1024))
+                (func (export "init") (param i32 i32) (result i32) (i32.const 0))
+                (func (export "on_request") (param i32 i32) (result i32)
+                  (if (call $clock (i32.const 1) (i64.const 1) (i32.const 0))
+                    (then (return (i32.const 1))))
+                  (if (call $clock (i32.const 1) (i64.const 1) (i32.const 8))
+                    (then (return (i32.const 2))))
+                  (if (i64.lt_u (i64.load (i32.const 8)) (i64.load (i32.const 0)))
+                    (then (return (i32.const 3))))
+                  (if (call $clock (i32.const 0) (i64.const 1) (i32.const 16))
+                    (then (return (i32.const 4))))
+                  ;; The wall clock is past 2020-01-01; a monotonic clock
+                  ;; started with the process is not.
+                  (if (i64.lt_u (i64.load (i32.const 16)) (i64.const 1577836800000000000))
+                    (then (return (i32.const 5))))
+                  (if (i64.ge_u (i64.load (i32.const 0)) (i64.const 1577836800000000000))
+                    (then (return (i32.const 6))))
+                  (if (i32.ne (call $clock (i32.const 99) (i64.const 1) (i32.const 24))
+                              (i32.const 28))
+                    (then (return (i32.const 7))))
+                  (i32.const 0))
+                (func (export "on_response") (param i32 i32) (result i32) (i32.const 0)))"#,
+        )
+        .expect("valid wat");
+        let module = engine
+            .compile(&wasm, "clocks".into(), "0.0.0".into(), false)
+            .expect("compiles");
+        let mut instance = PluginInstance::new(&module, limits).expect("instantiates");
+        assert_eq!(instance.init(b"{}").expect("init"), 0);
+        assert_eq!(instance.on_request(b"{}").expect("on_request runs"), 0);
+    }
+
     /// `proc_exit` ends the call with a trap; the code after it does not run.
     #[test]
     fn proc_exit_traps() {
@@ -2887,6 +2987,56 @@ mod tests {
         let (_engine, mut instance) = plugin_with_alloc("(i32.const 1024)");
         instance.store.set_fuel(0).expect("fuel is enabled");
         assert_eq!(instance.init(b"{}").expect("init succeeds"), 0);
+    }
+
+    /// A host call gives the call back the deadline its payload earned, not
+    /// the plugin's base one: a large payload's call runs past the base
+    /// deadline after hashing.
+    #[test]
+    fn a_host_call_restores_the_raised_deadline() {
+        let limits = PluginLimits {
+            max_fuel: 1_000_000,
+            max_execution_ms: 2,
+            ..PluginLimits::default()
+        };
+        let engine = crate::WasmEngine::with_limits(limits.clone()).expect("engine");
+        let wasm = wat::parse_str(
+            r#"(module
+                (import "barbacane" "host_sha256" (func $sha (param i32 i32 i32) (result i32)))
+                (memory (export "memory") 160)
+                (func (export "alloc") (param i32) (result i32) (i32.const 1024))
+                (func (export "init") (param i32 i32) (result i32) (i32.const 0))
+                ;; A function entered after the host call reads the deadline
+                ;; the host call left.
+                (func $spin
+                  (local $i i32)
+                  (local.set $i (i32.const 40000000))
+                  (block $done
+                    (loop $again
+                      (br_if $done (i32.eqz (local.get $i)))
+                      (local.set $i (i32.sub (local.get $i) (i32.const 1)))
+                      (br $again))))
+                (func (export "on_request") (param i32 i32) (result i32)
+                  (drop (call $sha (local.get 0) (i32.const 16) (i32.const 0)))
+                  (call $spin)
+                  (i32.const 0))
+                (func (export "on_response") (param i32 i32) (result i32) (i32.const 0)))"#,
+        )
+        .expect("valid wat");
+        let module = engine
+            .compile(&wasm, "spins".into(), "0.0.0".into(), false)
+            .expect("compiles");
+        let mut instance = PluginInstance::new(&module, limits).expect("instantiates");
+        assert_eq!(instance.init(b"{}").expect("init"), 0);
+        // 8 MB raises the deadline from 2 ms to about 1.6 s.
+        let payload = vec![b'x'; 8_000_000];
+        let started = std::time::Instant::now();
+        let result = instance.on_request(&payload);
+        assert!(
+            started.elapsed() > std::time::Duration::from_millis(10),
+            "the spin outlasts the base deadline"
+        );
+        assert_eq!(result.expect("runs within the raised deadline"), 0);
     }
 
     #[test]
@@ -3201,6 +3351,87 @@ mod http_stream_tests {
             .into_bytes()
     }
 
+    /// An upstream that sends `chunks` chunks `gap` apart, then ends the body,
+    /// or, with `stall`, holds the connection open without ending it.
+    fn serve_paced(
+        chunks: usize,
+        gap: std::time::Duration,
+        stall: bool,
+    ) -> (u16, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf);
+            let _ = socket.write_all(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+            );
+            for _ in 0..chunks {
+                let _ = socket.write_all(b"6\r\nevent\n\r\n");
+                std::thread::sleep(gap);
+            }
+            if stall {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+            } else {
+                let _ = socket.write_all(b"0\r\n\r\n");
+            }
+        });
+        (port, handle)
+    }
+
+    /// Stream `port` with a call timeout of `timeout_ms`; the chunks received
+    /// and whether the stream ended with an error.
+    fn stream_with_timeout(port: u16, timeout_ms: u64) -> (usize, Option<String>) {
+        let (_engine, mut instance) = streaming_plugin(16 * 1024 * 1024);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        instance.set_stream_sender(Arc::new(tx));
+        let reader = std::thread::spawn(move || {
+            let (mut chunks, mut error) = (0, None);
+            while let Some(event) = rx.blocking_recv() {
+                match event {
+                    StreamEvent::Headers { .. } => {}
+                    StreamEvent::Chunk(_) => chunks += 1,
+                    StreamEvent::Error(reason) => error = Some(reason),
+                }
+            }
+            (chunks, error)
+        });
+        let request = format!(
+            r#"{{"method":"GET","url":"http://127.0.0.1:{port}/","headers":{{}},"timeout_ms":{timeout_ms}}}"#
+        );
+        let _ = instance.dispatch(request.as_bytes());
+        drop(instance);
+        reader.join().expect("reader")
+    }
+
+    /// A call's timeout bounds the wait for each piece of a streamed body, not
+    /// the stream: one that keeps sending runs past it to its end.
+    #[test]
+    fn a_stream_that_keeps_sending_outlasts_its_timeout() {
+        let gap = std::time::Duration::from_millis(150);
+        let (port, server) = serve_paced(6, gap, false);
+        let (chunks, error) = stream_with_timeout(port, 400);
+        server.join().unwrap();
+        assert_eq!(error, None);
+        assert!(chunks >= 6, "{chunks} chunk frames");
+    }
+
+    /// An upstream that sends nothing for the call's timeout ends the stream
+    /// with an error, so the client's response is aborted, not completed.
+    #[test]
+    fn a_silent_upstream_ends_the_stream_with_an_error() {
+        let (port, _server) = serve_paced(1, std::time::Duration::ZERO, true);
+        let started = std::time::Instant::now();
+        let (chunks, error) = stream_with_timeout(port, 300);
+        assert!(chunks >= 1);
+        assert!(
+            error.as_deref().is_some_and(|e| e.contains("sent nothing")),
+            "{error:?}"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
     #[test]
     fn a_streamed_body_is_forwarded_and_not_retained() {
         let body: Vec<u8> = (0..200_000u32).map(|i| i as u8).collect();
@@ -3216,6 +3447,7 @@ mod http_stream_tests {
                 match event {
                     StreamEvent::Headers { status: s, .. } => status = Some(s),
                     StreamEvent::Chunk(chunk) => received.extend_from_slice(&chunk),
+                    StreamEvent::Error(reason) => panic!("the stream failed: {reason}"),
                 }
             }
             (status, received)
