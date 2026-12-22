@@ -1318,6 +1318,12 @@ impl Gateway {
                 )
             })?;
 
+            // Every import resolves to a host function with the signature the
+            // plugin declares, or no instance of it can be created.
+            module
+                .linked()
+                .map_err(|e| format!("plugin '{}' cannot be loaded: {}", name, e))?;
+
             compiled_modules.push((name, loaded.version, module));
         }
 
