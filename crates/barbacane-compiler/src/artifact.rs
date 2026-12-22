@@ -5396,6 +5396,45 @@ paths:
         )
     }
 
+    /// An AsyncAPI operation's own `security` requires a credential as a
+    /// server's does, so a chain verifying nothing draws E1033.
+    #[test]
+    fn compile_warns_when_nothing_verifies_an_asyncapi_operation_s_credential() {
+        let temp = TempDir::new().unwrap();
+        let spec = r##"asyncapi: "3.0.0"
+info: { title: Events, version: "1.0.0" }
+servers:
+  broker: { host: broker.example.com, protocol: ws }
+channels:
+  events:
+    address: /events
+operations:
+  publish:
+    action: send
+    channel: { $ref: '#/channels/events' }
+    security:
+      - $ref: '#/components/securitySchemes/OperationKey'
+    x-barbacane-dispatch:
+      name: mock
+components:
+  securitySchemes:
+    OperationKey: { type: httpApiKey, name: X-Operation-Key, in: header }
+"##;
+        let spec_path = create_test_spec(temp.path(), "events.yaml", spec);
+        let result = compile(
+            &[spec_path.as_path()],
+            &[],
+            &temp.path().join("artifact.bca"),
+            &CompileOptions::default(),
+        )
+        .expect("a warning, not a refusal");
+        assert!(
+            result.warnings.iter().any(|w| w.code == "E1033"),
+            "got: {:?}",
+            result.warnings
+        );
+    }
+
     /// An operation requiring a credential with no authentication plugin in its
     /// chain forwards the credential and lets the request through, which the
     /// document does not say (E1033). A warning, since an upstream may be the
