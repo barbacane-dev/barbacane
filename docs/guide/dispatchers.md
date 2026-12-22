@@ -623,7 +623,7 @@ x-barbacane-dispatch:
 | `endpoint` | string | No | - | Custom S3-compatible endpoint URL (e.g. `https://minio.internal:9000`), optionally with a path prefix that goes before the bucket (`https://gateway.internal/storage`). When set, path-style URLs are always used |
 | `force_path_style` | boolean | No | `false` | Use path-style URLs (`s3.{region}.amazonaws.com/{bucket}/{key}`) instead of virtual-hosted style. Automatically `true` when `endpoint` is set |
 | `bucket` | string | No | - | Hard-coded bucket name. When set, `bucket_param` is ignored. Use for single-bucket routes like `/assets/{key+}` |
-| `bucket_param` | string | No | `"bucket"` | Name of the path parameter that holds the bucket |
+| `bucket_param` | string | No | `"bucket"` | Name of the path parameter that holds the bucket. The client then chooses the bucket among all those the credentials reach (see below) |
 | `key_param` | string | No | `"key"` | Name of the path parameter that holds the object key |
 | `fallback_key` | string | No | - | Fallback object key for SPA routing. When set, a 404 on a GET or HEAD request triggers a second S3 request, with the same method, for this key (e.g. `index.html`). Query parameters are stripped from the S3 request to avoid SigV4 signature errors |
 | `query_params` | array | No | `[]` | Query parameters forwarded to S3, by name as the client writes them (e.g. `[versionId]`). They are signed with the gateway's credentials; other query parameters are dropped. Ignored when `fallback_key` is set |
@@ -645,7 +645,7 @@ Path: /{bucket}/{key}
 
 Custom endpoints always use path-style regardless of `force_path_style`.
 
-A bucket taken from a path parameter must follow S3's naming rules (3 to 63 lowercase letters, digits, `.` or `-`, starting and ending with a letter or digit, not an IP address); any other value answers `400`, so a request cannot choose the host. The key is sent percent-encoded exactly as it is signed, so `?`, `#` and `%` in a key are part of the key; a key with a `.` or `..` segment answers `400`.
+A bucket taken from a path parameter must follow S3's naming rules (3 to 63 lowercase letters, digits, `.` or `-`, starting and ending with a letter or digit, not an IP address); any other value answers `400`, so a request cannot choose the host. The client then chooses the bucket, and the gateway signs the request with its own credentials: a route that takes the bucket from the path serves every bucket those credentials can read or write, not only the ones it was meant for. Give the gateway credentials scoped to the buckets the route serves, or set `bucket`. The key is sent percent-encoded exactly as it is signed, so `?`, `#` and `%` in a key are part of the key; a key with a `.` or `..` segment answers `400`.
 
 #### Wildcard Keys
 
