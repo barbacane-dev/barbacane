@@ -14,9 +14,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **compiler**: `E1072` compares where the security scheme says the credential travels with where the authentication plugin reads it, a header or a query parameter, in both directions. A header scheme with `apikey-auth` on `key_location: query`, a query scheme with a plugin reading a header, and a query scheme naming another parameter than the plugin's now warn, since every request is refused; the message names both places.
-- **control plane**: a compilation records the compiler's warnings, with their location, as `barbacane compile` prints them; it recorded none. Its artifact is linked to every spec compiled into it, the bundled ones included, at the revision compiled, and the artifact is stored, linked and the compilation marked succeeded in one transaction, so no artifact is left behind a compilation that did not succeed.
-- **control plane**: a heartbeat brings back online a data plane the stale sweep took offline while its session stayed open, so deployments reach it again. The stale sweep and the retention of offline data planes compare `last_seen` with the database's clock, which wrote it.
-- **control plane**: `RUST_LOG` sets the global log level (`RUST_LOG=warn` logged at `info`).
 
 ## [1.0.0] - 2026-12-22
 
