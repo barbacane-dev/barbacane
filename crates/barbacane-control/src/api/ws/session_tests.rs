@@ -336,3 +336,58 @@ async fn revoking_a_key_through_the_api_ends_its_session() {
     );
     assert_eq!(notice["reconnect"], true, "{notice}");
 }
+
+/// A message the control plane cannot read, or a heartbeat it refuses, is
+/// answered with an `Error`, and the session goes on.
+#[tokio::test]
+async fn a_message_the_control_plane_cannot_act_on_is_answered_with_an_error() {
+    let Some((pool, base)) = serve().await else {
+        eprintln!("skip: database not available");
+        return;
+    };
+    let Session { mut ws, .. } = registered_session(&pool, &base).await;
+    let long_hash = "a".repeat(crate::api::ws::protocol::MAX_ARTIFACT_HASH_CHARS + 1);
+    for (message, expected) in [
+        (
+            serde_json::json!({"type": "no-such-message"}),
+            "not a data-plane message",
+        ),
+        (
+            serde_json::json!({"type": "heartbeat", "artifact_hash": long_hash}),
+            "heartbeat refused",
+        ),
+    ] {
+        ws.send(Message::Text(message.to_string().into()))
+            .await
+            .expect("send");
+        let reply = next_of_type(&mut ws, "error").await;
+        assert!(
+            reply["message"]
+                .as_str()
+                .is_some_and(|m| m.contains(expected)),
+            "{reply}"
+        );
+    }
+    let heartbeat = serde_json::json!({"type": "heartbeat"});
+    ws.send(Message::Text(heartbeat.to_string().into()))
+        .await
+        .expect("send");
+    next_of_type(&mut ws, "heartbeat_ack").await;
+}
+
+/// The next message of type `kind`, skipping others; panics after 5 s
+/// without one or when the session ends.
+async fn next_of_type(ws: &mut Socket, kind: &str) -> serde_json::Value {
+    loop {
+        match tokio::time::timeout(Duration::from_secs(5), ws.next()).await {
+            Ok(Some(Ok(Message::Text(text)))) => {
+                let value: serde_json::Value = serde_json::from_str(&text).expect("json");
+                if value["type"] == kind {
+                    return value;
+                }
+            }
+            Ok(Some(Ok(_))) => continue,
+            other => panic!("no {kind} message: {other:?}"),
+        }
+    }
+}
