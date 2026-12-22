@@ -148,3 +148,140 @@ fn every_plugin_config_property_is_documented() {
     }
     assert!(undocumented.is_empty(), "undocumented: {undocumented:?}");
 }
+
+/// What ip-restriction's `Rule::parse` accepts: an IP address, or one with a
+/// `/prefix` its family allows.
+fn ip_rule_parses(entry: &str) -> bool {
+    use std::net::IpAddr;
+    let (network, prefix) = match entry.trim().split_once('/') {
+        Some((network, prefix)) => {
+            match (
+                network.trim().parse::<IpAddr>(),
+                prefix.trim().parse::<u8>(),
+            ) {
+                (Ok(network), Ok(prefix)) => (network, prefix),
+                _ => return false,
+            }
+        }
+        None => match entry.trim().parse::<IpAddr>() {
+            Ok(ip) => (ip, if ip.is_ipv4() { 32 } else { 128 }),
+            Err(_) => return false,
+        },
+    };
+    prefix <= if network.is_ipv4() { 32 } else { 128 }
+}
+
+/// Every `allow` or `deny` entry ip-restriction's schema admits is one the
+/// plugin parses, so a configuration that compiles never fails when the
+/// plugin starts; and the usual forms are admitted.
+#[test]
+fn ip_restriction_admits_only_entries_it_parses() {
+    let schema: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../plugins/ip-restriction/config-schema.json"),
+        )
+        .expect("schema"),
+    )
+    .expect("JSON");
+    let validator = jsonschema::validator_for(&schema).expect("validator");
+    let admits = |entry: &str| validator.is_valid(&serde_json::json!({ "deny": [entry] }));
+
+    for entry in [
+        "10.0.0.1",
+        "10.0.0.0/8",
+        "::",
+        "::1",
+        "2001:db8::/32",
+        "fe80::1/64",
+        "1:2:3:4:5:6:7:8",
+        "::ffff:10.0.0.0/104",
+        "64:ff9b::192.0.2.1",
+        " 2001:db8::1 ",
+    ] {
+        assert!(admits(entry) && ip_rule_parses(entry), "{entry}");
+    }
+    for entry in [
+        "1::2::3",
+        "12345::",
+        "::ffff:256.1.1.1",
+        "2001:db8::/129",
+        "1:2:3:4:5:6:7:8:9",
+    ] {
+        assert!(!admits(entry), "{entry}");
+    }
+    // Generated entries: digits, colons, dots and slashes in every order.
+    let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let alphabet = b"0123456789abcdef:::.//";
+    for _ in 0..50_000 {
+        let len = (next() % 24) as usize;
+        let entry: String = (0..len)
+            .map(|_| alphabet[(next() % alphabet.len() as u64) as usize] as char)
+            .collect();
+        if admits(&entry) {
+            assert!(ip_rule_parses(&entry), "admitted but not parsed: {entry}");
+        }
+    }
+}
+
+/// bot-detection refuses an empty or blank pattern: in `deny` it blocks every
+/// client, and in `allow`, which wins, it turns the plugin off.
+#[test]
+fn bot_detection_refuses_blank_patterns() {
+    let schema: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../plugins/bot-detection/config-schema.json"),
+        )
+        .expect("schema"),
+    )
+    .expect("JSON");
+    let validator = jsonschema::validator_for(&schema).expect("validator");
+    for list in ["deny", "allow"] {
+        for blank in ["", "  "] {
+            assert!(
+                !validator.is_valid(&serde_json::json!({ list: [blank] })),
+                "{list}: {blank:?}"
+            );
+        }
+        assert!(validator.is_valid(&serde_json::json!({ list: ["Googlebot", " bot"] })));
+    }
+}
+
+/// jwt-auth refuses a key missing a member its type needs, which would
+/// reject every token.
+#[test]
+fn jwt_auth_keys_carry_the_members_their_type_needs() {
+    let schema: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../plugins/jwt-auth/config-schema.json"),
+        )
+        .expect("schema"),
+    )
+    .expect("JSON");
+    let validator = jsonschema::validator_for(&schema).expect("validator");
+    let admits =
+        |jwk: serde_json::Value| validator.is_valid(&serde_json::json!({ "public_key_jwk": jwk }));
+    for complete in [
+        serde_json::json!({ "kty": "RSA", "n": "AQAB", "e": "AQAB" }),
+        serde_json::json!({ "kty": "EC", "crv": "P-256", "x": "AA", "y": "AA" }),
+        serde_json::json!({ "kty": "AKP", "alg": "ML-DSA-65", "pub": "AA" }),
+    ] {
+        assert!(admits(complete.clone()), "{complete}");
+    }
+    for missing in [
+        serde_json::json!({ "kty": "RSA", "n": "AQAB" }),
+        serde_json::json!({ "kty": "EC", "crv": "P-256", "x": "AA" }),
+        serde_json::json!({ "kty": "AKP", "pub": "AA" }),
+        serde_json::json!({ "kty": "AKP", "alg": "ML-DSA-65" }),
+    ] {
+        assert!(!admits(missing.clone()), "{missing}");
+    }
+}

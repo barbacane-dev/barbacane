@@ -18,7 +18,7 @@
     "session_token": {
       "type": "string",
       "writeOnly": true,
-      "description": "Session token for temporary credentials (STS / AssumeRole / IRSA). Supports env:// references."
+      "description": "Session token of temporary credentials. Supports env:// references, resolved once when the gateway loads the artifact: the token is not refreshed, so temporary credentials past their expiry are refused until the next load."
     },
     "region": {
       "type": "string",

@@ -6,15 +6,15 @@
   "properties": {
     "deny": {
       "type": "array",
-      "items": { "type": "string" },
+      "items": { "type": "string", "pattern": "\\S" },
       "default": [],
-      "description": "User-Agent substrings to block (case-insensitive). A request is blocked when its User-Agent contains any of these values."
+      "description": "User-Agent substrings to block (case-insensitive). A request is blocked when its User-Agent contains any of these values. Each holds a character other than a space."
     },
     "allow": {
       "type": "array",
-      "items": { "type": "string" },
+      "items": { "type": "string", "pattern": "\\S" },
       "default": [],
-      "description": "User-Agent substrings that are explicitly allowed (case-insensitive). Takes precedence over deny. Use to whitelist trusted crawlers such as Googlebot."
+      "description": "User-Agent substrings that are explicitly allowed (case-insensitive). Takes precedence over deny. Use to whitelist trusted crawlers such as Googlebot. Each holds a character other than a space."
     },
     "block_empty_ua": {
       "type": "boolean",

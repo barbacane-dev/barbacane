@@ -124,6 +124,9 @@ impl Cors {
             for name in cors {
                 resp.remove_header(&name);
             }
+            // The same URL answers an allowed origin with CORS headers, so a
+            // shared cache must not serve this response to one.
+            vary_on_origin(&mut resp);
             return resp;
         }
         if self.wildcard_active() {
@@ -729,7 +732,23 @@ mod tests {
         }
         let resp = cors.on_response(Response::text(200, BTreeMap::new(), ""));
         assert!(!resp.headers.contains_key("access-control-allow-origin"));
-        assert!(!resp.headers.contains_key("vary"));
+        // Varies on Origin, so a cache keeps it from an allowed origin.
+        assert_eq!(resp.header_values("vary"), vec!["Origin"]);
+    }
+
+    /// A request without an Origin gets no CORS headers and `Vary: Origin`,
+    /// so a cache in front does not serve it to a cross-origin request.
+    #[test]
+    fn a_response_without_cors_headers_varies_on_origin() {
+        context::clear();
+        let mut cors = create_test_cors(vec!["https://example.com".to_string()]);
+        match cors.on_request(create_request("GET", None)) {
+            Action::Continue(_) => {}
+            _ => panic!("Expected Continue"),
+        }
+        let resp = cors.on_response(Response::text(200, BTreeMap::new(), ""));
+        assert!(!resp.headers.contains_key("access-control-allow-origin"));
+        assert_eq!(resp.header_values("vary"), vec!["Origin"]);
     }
 
     /// A preflight from an unlisted origin is refused.

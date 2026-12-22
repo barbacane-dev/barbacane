@@ -36,7 +36,7 @@
     "public_key_jwk": {
       "type": "object",
       "additionalProperties": true,
-      "description": "Inline public key as a JWK, used to verify the token signature (RSA RS256/384/512, EC ES256/384, AKP ML-DSA-44/65/87). An AKP key names its algorithm in alg. When set, every token must carry a valid signature under this key.",
+      "description": "Inline public key as a JWK, used to verify the token signature (RSA RS256/384/512, EC ES256/384, AKP ML-DSA-44/65/87). An RSA key carries n and e, an EC key crv, x and y, and an AKP key alg and pub, or compilation fails. When set, every token must carry a valid signature under this key.",
       "properties": {
         "kty": { "type": "string", "enum": ["RSA", "EC", "AKP"] },
         "kid": { "type": "string" },
@@ -49,7 +49,12 @@
         "crv": { "type": "string" },
         "pub": { "type": "string" }
       },
-      "required": ["kty"]
+      "required": ["kty"],
+      "allOf": [
+        { "if": { "required": ["kty"], "properties": { "kty": { "const": "RSA" } } }, "then": { "required": ["n", "e"] } },
+        { "if": { "required": ["kty"], "properties": { "kty": { "const": "EC" } } }, "then": { "required": ["crv", "x", "y"] } },
+        { "if": { "required": ["kty"], "properties": { "kty": { "const": "AKP" } } }, "then": { "required": ["alg", "pub"] } }
+      ]
     }
   },
   "additionalProperties": false

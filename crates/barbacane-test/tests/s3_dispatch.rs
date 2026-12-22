@@ -258,3 +258,118 @@ async fn a_body_exactly_at_the_limit_is_stored() {
         response.text().await.unwrap_or_default()
     );
 }
+
+/// A site served from a fixed bucket with a SPA fallback, and an object route
+/// forwarding `versionId`, in front of a mock S3 that answers by path.
+async fn site() -> (MockServer, TestGateway, tempfile::TempDir) {
+    use wiremock::matchers::{path, query_param};
+    let s3 = MockServer::start().await;
+    for verb in ["GET", "HEAD"] {
+        Mock::given(method(verb))
+            .and(path("/site/index.html"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("<html>app</html>"))
+            .mount(&s3)
+            .await;
+        Mock::given(method(verb))
+            .and(path("/site/app.js"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("console.log(1)"))
+            .mount(&s3)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path("/docs/report.pdf"))
+        .and(query_param("versionId", "3"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("v3"))
+        .mount(&s3)
+        .await;
+    let (dir, _) = spec(&s3.uri());
+    let spec = dir.path().join("site.yaml");
+    let endpoint = s3.uri();
+    std::fs::write(
+        &spec,
+        format!(
+            r#"openapi: "3.1.0"
+info: {{ title: Site, version: "1.0.0" }}
+paths:
+  /app/{{key+}}:
+    parameters:
+      - {{ name: key, in: path, required: true, allowReserved: true, schema: {{ type: string }} }}
+    get: &object
+      x-barbacane-dispatch:
+        name: s3
+        config: &site
+          region: {REGION}
+          access_key_id: {ACCESS_KEY}
+          secret_access_key: {SECRET_KEY}
+          endpoint: {endpoint}
+          force_path_style: true
+          bucket: site
+          fallback_key: index.html
+      responses: {{ "200": {{ description: ok }} }}
+    head: *object
+  /docs/{{key+}}:
+    get:
+      parameters:
+        - {{ name: key, in: path, required: true, allowReserved: true, schema: {{ type: string }} }}
+        - {{ name: versionId, in: query, schema: {{ type: string }} }}
+        - {{ name: other, in: query, schema: {{ type: string }} }}
+      x-barbacane-dispatch:
+        name: s3
+        config:
+          region: {REGION}
+          access_key_id: {ACCESS_KEY}
+          secret_access_key: {SECRET_KEY}
+          endpoint: {endpoint}
+          force_path_style: true
+          bucket: docs
+          query_params: [versionId]
+      responses: {{ "200": {{ description: ok }} }}
+"#
+        ),
+    )
+    .expect("spec");
+    let gateway = TestGateway::from_spec(spec.to_str().expect("utf-8 path"))
+        .await
+        .expect("gateway starts");
+    (s3, gateway, dir)
+}
+
+/// GET serves the object; a missing one falls back to `fallback_key`, for
+/// GET and for HEAD; `query_params` forwards only the parameters it lists.
+#[tokio::test]
+async fn get_serves_objects_falls_back_and_forwards_listed_query_parameters() {
+    let (_s3, gateway, _dir) = site().await;
+    let client = reqwest::Client::new();
+    let base = gateway.base_url();
+
+    let found = client
+        .get(format!("{base}/app/app.js"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(found.status(), 200);
+    assert_eq!(found.text().await.unwrap(), "console.log(1)");
+
+    let missing = client
+        .get(format!("{base}/app/settings"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), 200, "the SPA fallback");
+    assert_eq!(missing.text().await.unwrap(), "<html>app</html>");
+
+    let head = client
+        .head(format!("{base}/app/settings"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(head.status(), 200, "the SPA fallback answers HEAD too");
+
+    let versioned = client
+        .get(format!("{base}/docs/report.pdf?versionId=3&other=x"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(versioned.status(), 200);
+    assert_eq!(versioned.text().await.unwrap(), "v3");
+}
