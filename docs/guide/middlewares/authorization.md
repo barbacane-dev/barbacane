@@ -224,6 +224,8 @@ x-barbacane-middlewares:
 | `deny_message` | string | `Access denied by policy` | Custom message returned in the 403 response (access-control mode only; ignored when `on_match` is set) |
 | `on_match` | object | - | Enables match-and-act mode. Holds `set_context` (write context keys), `deny` (reject with a configured 4xx + code), or both. When both are present, `deny` wins — a denied request is not also written to context |
 
+The expression is parsed when the plugin starts, at the first request that reaches it; the compiler does not parse it. An expression that does not parse keeps the plugin from starting, so every request it would see answers `500` (`urn:barbacane:error:internal-error`). [`barbacane check`](../../reference/cli.md#barbacane-check) starts every plugin with each of its configurations: run it on the artifact before deploying, and such an expression fails there.
+
 #### `on_match.set_context`
 
 | Property | Type | Description |
@@ -302,7 +304,7 @@ Expressions follow the CEL specification. `in` takes a list or a map: a claim th
 }
 ```
 
-**500 Internal Server Error** — invalid expression or non-boolean result. The cause goes to the gateway log:
+**500 Internal Server Error** — the expression fails when evaluated, or its result is not a boolean. The cause goes to the gateway log:
 
 ```json
 {
