@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **compiler**: `E1072` compares where the security scheme says the credential travels with where the authentication plugin reads it, a header or a query parameter, in both directions. A header scheme with `apikey-auth` on `key_location: query`, a query scheme with a plugin reading a header, and a query scheme naming another parameter than the plugin's now warn, since every request is refused; the message names both places.
+- **compiler**: a `$ref` is read as a percent-decoded JSON Pointer (RFC 6901 section 6), so it may index an array (`#/paths/~1users/get/parameters/0`) or be percent-encoded (`#/components/schemas/Order%20Id`); both failed with `E1003`. An AsyncAPI operation given as a reference to one under `components/operations` reads as that operation; it failed with `E1004`.
+- **compiler**: `E1071` warns of a plugin bundled without its manifest or config schema, not of a manifest that declares no `category`, which is optional.
+- **compiler**: each spec file is read once, so the routes and the spec embedded in the artifact come from the same text; a spec that is not UTF-8 fails with `E1002` rather than an uncoded I/O error.
+- **compiler**: an artifact that would expand past 256 MiB, the most a data plane loads, fails compilation and leaves no file; it was written and then refused at load.
 
 ## [1.0.0] - 2026-12-22
 

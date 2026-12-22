@@ -13,8 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::spec_parser::parser::{ALLOW_ENCODED_SLASHES, KNOWN_EXTENSIONS};
 use crate::spec_parser::{
-    parse_spec_file, ApiSpec, DispatchConfig, Message, MiddlewareConfig, Parameter, RequestBody,
-    ResponseContent, SpecFormat,
+    parse_named_spec, read_spec_file, ApiSpec, DispatchConfig, Message, MiddlewareConfig,
+    Parameter, RequestBody, ResponseContent, SpecFormat,
 };
 
 use crate::error::{CompileError, CompileWarning};
@@ -657,6 +657,7 @@ pub fn compile_with_manifest(
             limits: p.limits,
             secret_fields: p.secret_fields,
             config_schema: p.config_schema,
+            has_manifest: p.has_manifest,
         })
         .collect();
 
@@ -985,6 +986,9 @@ pub struct PluginBundle {
     /// which configured values name a request header. Absent for a plugin whose
     /// schema the compiler cannot see.
     pub config_schema: Option<serde_json::Value>,
+    /// Whether the plugin's manifest was read, embedded or as `plugin.toml`.
+    /// Without it, `category` and the declared capabilities are unknown.
+    pub has_manifest: bool,
 }
 
 /// Parse spec files into (ApiSpec, content, sha256) tuples.
@@ -992,9 +996,10 @@ fn parse_specs(spec_paths: &[&Path]) -> Result<Vec<(ApiSpec, String, String)>, C
     let mut specs = Vec::new();
     let mut names = HashSet::new();
     for path in spec_paths {
-        let content = std::fs::read_to_string(path)?;
+        // One read, so the routes and the embedded spec come from the same text.
+        let content = read_spec_file(path)?;
         let sha256 = compute_sha256(content.as_bytes());
-        let spec = parse_spec_file(path)?;
+        let spec = parse_named_spec(&content, path)?;
         if let Some(name) = &spec.filename {
             if !names.insert(name.clone()) {
                 return Err(CompileError::DuplicateSpecFile(name.clone()));
@@ -1182,7 +1187,7 @@ fn compile_inner(
     // to it, which changes what an artifact admits, so say so rather than
     // letting the difference show up as a dropped header at runtime (E1071).
     for plugin in plugins {
-        if plugin.config_schema.is_none() || plugin.category.is_none() {
+        if !plugin.has_manifest || plugin.config_schema.is_none() {
             warnings.push(CompileWarning {
                 code: "E1071".to_string(),
                 message: format!(
@@ -1906,22 +1911,17 @@ fn compile_inner(
 
     let manifest_json = serde_json::to_string_pretty(&manifest)?;
 
-    // Create the .bca archive (tar.gz)
-    let file = File::create(output)?;
-    let encoder = GzEncoder::new(file, Compression::default());
-    let mut archive = Builder::new(encoder);
-
-    // Add manifest.json and routes.json
-    add_file_to_tar(&mut archive, "manifest.json", manifest_json.as_bytes())?;
-    add_file_to_tar(&mut archive, "routes.json", routes_json.as_bytes())?;
+    // The .bca archive (tar.gz): manifest, routes, WAF rules, specs, plugins.
+    let mut members: Vec<(String, &[u8])> = vec![
+        ("manifest.json".to_string(), manifest_json.as_bytes()),
+        ("routes.json".to_string(), routes_json.as_bytes()),
+    ];
     if let Some(rules_json) = &sealed_waf {
-        add_file_to_tar(&mut archive, WAF_RULES_PATH, rules_json)?;
+        members.push((WAF_RULES_PATH.to_string(), rules_json));
         for (name, bytes) in &sealed_waf_data {
-            add_file_to_tar(&mut archive, &format!("{WAF_DATA_PREFIX}{name}"), bytes)?;
+            members.push((format!("{WAF_DATA_PREFIX}{name}"), bytes));
         }
     }
-
-    // Add source specs under specs/ directory
     for (spec, content, _) in specs {
         let filename = spec
             .filename
@@ -1929,19 +1929,12 @@ fn compile_inner(
             .and_then(|p| Path::new(p).file_name())
             .and_then(|n| n.to_str())
             .unwrap_or("spec.yaml");
-        let archive_path = format!("specs/{}", filename);
-        add_file_to_tar(&mut archive, &archive_path, content.as_bytes())?;
+        members.push((format!("specs/{}", filename), content.as_bytes()));
     }
-
-    // Add plugins
     for plugin in plugins {
-        let wasm_path = format!("plugins/{}.wasm", plugin.name);
-        add_file_to_tar(&mut archive, &wasm_path, &plugin.wasm_bytes)?;
+        members.push((format!("plugins/{}.wasm", plugin.name), &plugin.wasm_bytes));
     }
-
-    // Finish the archive
-    let encoder = archive.into_inner()?;
-    encoder.finish()?;
+    write_artifact(output, &members, MAX_ARTIFACT_BYTES)?;
 
     // Sort warnings for deterministic output
     warnings.sort_by(|a, b| {
@@ -2128,6 +2121,57 @@ fn configured_signing_key(
 }
 
 /// Add a file to a tar archive from bytes.
+/// Write `members` to `output` as a tar.gz artifact. An archive that would
+/// expand past `limit`, the most a data plane reads, fails, and no file is
+/// left behind.
+fn write_artifact(
+    output: &Path,
+    members: &[(String, &[u8])],
+    limit: u64,
+) -> Result<(), CompileError> {
+    let write = || -> std::io::Result<()> {
+        let encoder = GzEncoder::new(File::create(output)?, Compression::default());
+        let mut archive = Builder::new(CappedWriter {
+            inner: encoder,
+            left: limit,
+        });
+        for (name, content) in members {
+            add_file_to_tar(&mut archive, name, content)?;
+        }
+        archive.into_inner()?.inner.finish()?;
+        Ok(())
+    };
+    write().map_err(|e| {
+        let _ = std::fs::remove_file(output);
+        CompileError::Io(e)
+    })
+}
+
+/// A writer that fails once more than `left` bytes went through it.
+struct CappedWriter<W> {
+    inner: W,
+    left: u64,
+}
+
+impl<W: Write> Write for CappedWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let len = buf.len() as u64;
+        if len > self.left {
+            return Err(std::io::Error::other(format!(
+                "the artifact expands to more than {} MiB, the most a data plane loads",
+                MAX_ARTIFACT_BYTES >> 20
+            )));
+        }
+        let written = self.inner.write(buf)?;
+        self.left -= written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 fn add_file_to_tar<W: Write>(
     archive: &mut Builder<W>,
     name: &str,
@@ -5406,6 +5450,7 @@ paths:
             limits: DeclaredLimits::default(),
             secret_fields: vec![],
             config_schema: None,
+            has_manifest: true,
         };
         let plugins = vec![
             bundle("request-transformer", "middleware"),
@@ -5467,6 +5512,7 @@ paths:
             limits: DeclaredLimits::default(),
             secret_fields: vec![],
             config_schema: None,
+            has_manifest: true,
         };
         let plugins = vec![
             bundle("memo-cache", Some(CACHING_CATEGORY), "middleware"),
@@ -5528,6 +5574,7 @@ paths:
             limits: DeclaredLimits::default(),
             secret_fields: vec![],
             config_schema: None,
+            has_manifest: true,
         };
         let cache = || PluginBundle {
             name: "memo-cache".to_string(),
@@ -5612,6 +5659,7 @@ paths:
             limits: DeclaredLimits::default(),
             secret_fields: vec![],
             config_schema: None,
+            has_manifest: true,
         };
         let mock = || PluginBundle {
             name: "mock".to_string(),
@@ -5720,6 +5768,7 @@ paths:
                     "query_param": { "type": "string", "format": "query-param-name", "default": "api_key" }
                 }
             })),
+            has_manifest: true,
         };
         let mock = || PluginBundle {
             name: "mock".to_string(),
@@ -5806,6 +5855,7 @@ paths:
             limits: DeclaredLimits::default(),
             secret_fields: vec![],
             config_schema: None,
+            has_manifest: true,
         };
         let mock = || PluginBundle {
             name: "mock".to_string(),
@@ -6440,6 +6490,7 @@ paths:
             limits: DeclaredLimits::default(),
             secret_fields: vec![],
             config_schema: Some(serde_json::json!({"type": 12})),
+            has_manifest: true,
         };
         let warnings = compile(
             &[spec_path.as_path()],
@@ -6452,6 +6503,90 @@ paths:
         let codes: Vec<&str> = warnings.iter().map(|w| w.code.as_str()).collect();
         assert_eq!(codes, ["E1075"], "{warnings:?}");
         assert!(warnings[0].message.contains("plugin 'mock'"));
+    }
+
+    /// An artifact that would expand past the limit the data plane reads is
+    /// refused when written, and leaves no file.
+    #[test]
+    fn an_artifact_over_the_size_limit_is_not_written() {
+        let temp = TempDir::new().unwrap();
+        let output = temp.path().join("artifact.bca");
+        let wasm = vec![0u8; 64 << 10];
+        let members = [
+            ("manifest.json".to_string(), b"{}".as_slice()),
+            ("plugins/big.wasm".to_string(), wasm.as_slice()),
+        ];
+        let err = write_artifact(&output, &members, 32 << 10)
+            .expect_err("over the limit")
+            .to_string();
+        assert!(err.contains("the most a data plane loads"), "{err}");
+        assert!(!output.exists());
+
+        write_artifact(&output, &members, 128 << 10).expect("under the limit");
+        let mut archive = open_artifact(&output, 128 << 10).unwrap();
+        assert_eq!(archive.entries().unwrap().count(), 2);
+    }
+
+    /// A spec that is not UTF-8 fails with E1002, the code for a spec that
+    /// does not parse, not with an uncoded I/O error.
+    #[test]
+    fn a_spec_that_is_not_utf8_is_a_parse_error() {
+        let temp = TempDir::new().unwrap();
+        let spec_path = temp.path().join("api.yaml");
+        std::fs::write(&spec_path, b"openapi: \"3.1.0\"\ninfo: { title: \xff }\n").unwrap();
+        let Err(err) = compile(
+            &[spec_path.as_path()],
+            &[],
+            &temp.path().join("artifact.bca"),
+            &CompileOptions::default(),
+        ) else {
+            panic!("compiled a spec that is not UTF-8");
+        };
+        let err = err.to_string();
+        assert!(err.starts_with("E1002") && err.contains("UTF-8"), "{err}");
+    }
+
+    /// E1071 names a bundle without its manifest or config schema; a manifest
+    /// that declares no `category` (it is optional) is not a missing one.
+    #[test]
+    fn a_bundle_without_its_manifest_or_schema_is_named() {
+        let temp = TempDir::new().unwrap();
+        let spec_path = create_test_spec(
+            temp.path(),
+            "test.yaml",
+            "openapi: \"3.1.0\"\ninfo: { title: T, version: \"1\" }\npaths:\n  /x:\n    get:\n      x-barbacane-dispatch: { name: mock }\n",
+        );
+        let codes = |has_manifest: bool, config_schema: Option<serde_json::Value>| {
+            let mock = PluginBundle {
+                name: "mock".to_string(),
+                version: "1.0.0".to_string(),
+                plugin_type: "dispatcher".to_string(),
+                category: None,
+                implements: vec![],
+                wasm_bytes: crate::abi::test_module("dispatcher"),
+                body_access: false,
+                host_functions: vec![],
+                limits: DeclaredLimits::default(),
+                secret_fields: vec![],
+                config_schema,
+                has_manifest,
+            };
+            compile(
+                &[spec_path.as_path()],
+                &[mock],
+                &temp.path().join("artifact.bca"),
+                &CompileOptions::default(),
+            )
+            .expect("compiles")
+            .warnings
+            .into_iter()
+            .map(|w| w.code)
+            .collect::<Vec<_>>()
+        };
+        let schema = || Some(serde_json::json!({"type": "object"}));
+        assert_eq!(codes(true, schema()), Vec::<String>::new());
+        assert_eq!(codes(false, schema()), ["E1071"]);
+        assert_eq!(codes(true, None), ["E1071"]);
     }
 
     /// A reference in a field the client receives would send the operator's
@@ -6483,6 +6618,7 @@ paths:
                     "upstream_token": { "type": "string" }
                 }
             })),
+            has_manifest: true,
         };
         let compile_config = |name: &str, config: &str| {
             let spec_path = create_test_spec(
@@ -6700,6 +6836,7 @@ paths:
             limits: DeclaredLimits::default(),
             secret_fields: vec![],
             config_schema: None,
+            has_manifest: true,
         };
         let compile_with = |dispatch: &str, middleware: Option<&str>, plugins: &[PluginBundle]| {
             let temp = TempDir::new().unwrap();
@@ -6781,6 +6918,7 @@ paths:
             limits: DeclaredLimits::default(),
             secret_fields: vec![],
             config_schema: None,
+            has_manifest: true,
         }];
 
         let result = compile(
@@ -6835,6 +6973,7 @@ paths:
             },
             secret_fields: vec![],
             config_schema: None,
+            has_manifest: true,
         }];
 
         let enforced = compile_with_capabilities(
@@ -9768,6 +9907,7 @@ paths:
             limits: DeclaredLimits::default(),
             secret_fields: vec![],
             config_schema: None,
+            has_manifest: true,
         }];
         compile(
             &[spec.as_path()],
