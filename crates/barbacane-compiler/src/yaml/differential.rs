@@ -337,7 +337,8 @@ pub static KNOWN: &[KnownDivergence] = &[
                  the module reads (`{?\"}`). Beside such a key, the rest of the mapping can \
                  differ in ways a space after the `?` does not settle: libyaml's empty keys \
                  replacing one another's values (`{?,?-,!,?:\\n7}`), or a value libyaml reads \
-                 that another class keeps the module from reading (`{?\",0\":-}`). With a space \
+                 that another class keeps the module from reading (`{?\",0\":-}`, or a malformed \
+                 tag after the `?` in `[?!a.b!c \"x,y\"]`). With a space \
                  after each such `?`, the module otherwise reads the document as libyaml does",
         example: "{?a: 1}\n",
         matches: |input, d| {
@@ -417,6 +418,19 @@ pub static KNOWN: &[KnownDivergence] = &[
                 reference: Value::String(text),
                 ..
             } if is_float_literal(text) && text.parse::<f64>().is_ok_and(f64::is_infinite))
+        },
+    },
+    KnownDivergence {
+        name: "integers past 64 bits as mapping keys",
+        reason: "YAML 1.2 resolves a plain scalar such as `18446744073709551616` or \
+                 `0x1FFFFFFFFFFFFFFFF` as an integer, which a value of the module holds up to 64 \
+                 bits, so the module refuses the document; libyaml refuses such a value too, but \
+                 keeps such a key as a string",
+        example: "18446744073709551616: a\n",
+        matches: |_, d| {
+            matches!(d, Difference::OnlyOursFailed { error }
+                if error.contains(" as u128, expected any YAML value")
+                    || error.contains(" as i128, expected any YAML value"))
         },
     },
     KnownDivergence {
@@ -679,18 +693,23 @@ fn explained_by_unspaced_indicators(input: &str, difference: &Difference) -> boo
         Difference::Value {
             pointer, reference, ..
         } => {
-            crate::yaml::from_str::<Value>(&spaced).is_ok_and(|value| {
-                match value.pointer(pointer) {
+            let spaced_explains = match crate::yaml::from_str::<Value>(&spaced) {
+                Ok(value) => match value.pointer(pointer) {
                     Some(value) => value == reference,
                     None => {
                         reference.is_null()
                             && crate::yaml::from_str::<Value>(input)
                                 .is_ok_and(|ours| ours.pointer(pointer).is_some())
                     }
-                }
-            }) || pointer
-                .strip_suffix('/')
-                .is_some_and(|parent| has_indicator_key_reading_as(input, parent, reference))
+                },
+                // Spaced, the document holds what another class keeps the
+                // module from reading, such as a malformed tag after the `?`.
+                Err(error) => classify(&spaced, &Difference::OnlyOursFailed { error }).is_some(),
+            };
+            spaced_explains
+                || pointer
+                    .strip_suffix('/')
+                    .is_some_and(|parent| has_indicator_key_reading_as(input, parent, reference))
         }
         Difference::OnlyOursFailed { .. } => match crate::yaml::from_str::<Value>(&spaced) {
             Ok(_) => true,

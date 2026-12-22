@@ -15,8 +15,14 @@ Coming from 0.12, the changes are in the release-candidate sections of the [chan
 
 The changes since 1.0.0-rc.13 follow.
 
+### Changed
+
+- **compiler**: an operation whose `security` list offers alternatives compiles only when every authentication middleware of its chain reads a credential of each alternative; otherwise it fails with the new code `E1035`. OpenAPI makes the list's requirements alternatives, any one of which authorizes the request, while the chain runs every middleware, so the gateway refused a request that carried only one of them. The empty alternative `{}` fails the same way when the chain authenticates, and so do an alternative naming only connection-level schemes (`mutualTLS`, an AsyncAPI broker mechanism such as SASL), which carries no credential a middleware reads, and an `apiKey` alternative in a header or query parameter the middleware is not configured to read. An AsyncAPI operation's alternatives are the schemes of the servers its channel reaches, a server declaring no security or only a broker mechanism included.
+  > **Upgrade note (breaking):** put credentials that are all required in one requirement (`- { bearerAuth: [], apiKeyAuth: [] }`), remove an alternative the chain does not verify, or, in AsyncAPI, list the channel's `servers` so it reaches only the ones the chain authenticates.
+
 ### Fixed
 
+- **compiler**: `E1072` no longer compares the security scheme's header with the default `header_name` of an `apikey-auth` configured with `key_location: query`, which reads the query string.
 - **data plane**: `serve` and `dev` register SIGTERM and SIGINT before they bind the listener, so a signal sent once the `listening on` line is out drains the gateway and exits 0; during startup, until the handler was registered, the signal ended the process at once.
 
 ## [1.0.0-rc.13] - 2026-12-21

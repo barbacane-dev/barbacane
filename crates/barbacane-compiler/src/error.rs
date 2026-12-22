@@ -122,6 +122,13 @@ pub enum CompileError {
     #[error("E1032: security scheme the authentication plugin does not implement: {0}")]
     UnimplementedSecurityScheme(String),
 
+    /// E1035: An OpenAPI operation's `security` list offers alternatives, and
+    /// an authentication plugin of its chain reads none of the schemes of one
+    /// of them. The chain runs every middleware, so a request carrying only
+    /// that alternative's credential is refused, though the document admits it.
+    #[error("E1035: security alternative the chain refuses: {0}")]
+    RefusedSecurityAlternative(String),
+
     /// E1044: A plugin's `[limits]` table is invalid.
     #[error("E1044: plugin '{plugin}' declares invalid [limits]: {reason}")]
     InvalidLimits { plugin: String, reason: String },
