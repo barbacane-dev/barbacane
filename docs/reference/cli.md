@@ -195,11 +195,13 @@ barbacane dev: listening on http://127.0.0.1:8080
 barbacane dev: admin API on http://127.0.0.1:8081
 barbacane dev: watching barbacane.yaml, specs/, plugins/mock.wasm
 
-[specs/api.yaml] recompiling... reloaded 5 route(s) in 38ms
+barbacane dev: [specs/api.yaml] recompiling... reloaded 5 route(s) in 38ms
 
-[specs/api.yaml] recompiling... compile error: E1010 — missing x-barbacane-dispatch on GET /users
+barbacane dev: [specs/api.yaml] recompiling... compile error: E1020: operation has no x-barbacane-dispatch: GET /users in 'api.yaml'
 barbacane dev: serving previous version
 ```
+
+`dev` prints the compiler's warnings as `compile` does: at start, and after each reload line.
 
 ---
 
@@ -224,6 +226,10 @@ barbacane compile [--spec <FILES>...] --manifest <PATH> --output <PATH>
 | `--no-cache` | No | `false` | Bypass the plugin download cache entirely — remote plugins are re-downloaded and not cached |
 | `--waf-ruleset-root` | No | `BARBACANE_WAF_RULESET_ROOT`, or else the manifest's folder | The folder an `x-barbacane-waf` rule set must be in, symbolic links followed; a rule set elsewhere fails compilation with `E1080` |
 
+The artifact is signed with the key the `BARBACANE_SIGNING_KEY` environment variable names, from [`barbacane key generate`](#barbacane-key). Without it, the artifact is unsigned and `compile` says so; `serve` loads an unsigned artifact only with `--dev` or `--allow-unsigned` and no pinned key (see [artifact signing](configuration.md#artifact-signing-quickstart)).
+
+`compile` prints the compiler's warnings to stderr: the coded ones (`warning[E1073]: ...`) and the others, such as the digests to pin for a remote plugin.
+
 ### Examples
 
 ```bash
@@ -235,6 +241,9 @@ barbacane compile --spec api.yaml --manifest barbacane.yaml --output api.bca
 
 # Compile multiple specs
 barbacane compile -s users.yaml -s orders.yaml -m barbacane.yaml -o combined.bca
+
+# Signed with a key from `barbacane key generate`
+BARBACANE_SIGNING_KEY=signing.pk8 barbacane compile -m barbacane.yaml -o api.bca
 
 # Short form
 barbacane compile -s api.yaml -m barbacane.yaml -o api.bca

@@ -94,6 +94,70 @@ async fn dev_reloads_a_changed_spec_and_keeps_the_last_one_that_compiles() {
     process.kill_and_reap();
 }
 
+/// `dev` prints the compiler's warnings, at start and on each reload, as
+/// `compile` does.
+#[tokio::test]
+async fn dev_prints_the_compile_warnings() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let mock = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/mock/mock.wasm");
+    std::fs::write(
+        dir.path().join("barbacane.yaml"),
+        format!(
+            "specs: ./specs/\nplugins:\n  mock:\n    path: {}\n",
+            mock.display()
+        ),
+    )
+    .expect("manifest");
+    let specs = dir.path().join("specs");
+    std::fs::create_dir(&specs).expect("specs dir");
+    let spec = specs.join("api.yaml");
+    // E1073: a body schema for a content type the gateway does not validate.
+    let text_body = hello_spec("v1").replace(
+        "      responses:",
+        "      requestBody:\n        content:\n          text/plain:\n            schema: { type: string }\n      responses:",
+    );
+    std::fs::write(&spec, text_body).expect("spec");
+
+    let mut cmd = Command::new(barbacane_test::find_workspace_binary("barbacane").expect("built"));
+    cmd.arg("dev")
+        .arg("--manifest")
+        .arg(dir.path().join("barbacane.yaml"))
+        .args([
+            "--listen",
+            LISTEN_ANY_PORT,
+            "--admin-bind",
+            "off",
+            "--debounce-ms",
+            "50",
+        ]);
+    let mut process = LoggedChild::spawn(&mut cmd).expect("spawn barbacane dev");
+    process
+        .announced_port("barbacane dev: listening on", STARTUP_TIMEOUT)
+        .unwrap_or_else(|| panic!("dev did not start:\n{}", process.log().text()));
+    assert!(
+        process.log().text().contains("warning[E1073]"),
+        "{}",
+        process.log().text()
+    );
+
+    // E1033: a credential required and no authentication middleware.
+    let secured = hello_spec("v2").replace(
+        "      responses:",
+        "      security:\n        - bearer: []\n      responses:",
+    )
+        + "components:\n  securitySchemes:\n    bearer: { type: http, scheme: bearer }\n";
+    std::fs::write(&spec, secured).expect("spec");
+    assert!(
+        process
+            .log()
+            .wait_for("warning[E1033]", Duration::from_secs(15)),
+        "{}",
+        process.log().text()
+    );
+    assert!(process.log().text().contains("reloaded"));
+    process.kill_and_reap();
+}
+
 #[tokio::test]
 async fn dev_does_not_answer_for_another_name() {
     let dir = tempfile::TempDir::new().expect("temp dir");

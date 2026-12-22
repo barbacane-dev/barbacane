@@ -9,6 +9,7 @@
 use std::path::PathBuf;
 
 use assert_cmd::Command;
+use predicates::prelude::PredicateBooleanExt;
 use predicates::str::contains;
 use tempfile::TempDir;
 
@@ -79,6 +80,35 @@ fn validate_routing_conflict_exits_one() {
         .failure()
         .code(1)
         .stderr(contains("E1010"));
+}
+
+/// An operation under `/__barbacane/` fails `validate` with E1010, as it
+/// fails `compile`: the gateway's own endpoints answer there.
+#[test]
+fn validate_refuses_an_operation_under_the_reserved_prefix() {
+    let dir = TempDir::new().expect("temp dir");
+    let spec = dir.path().join("api.yaml");
+    std::fs::write(
+        &spec,
+        r#"openapi: "3.1.0"
+info: { title: Reserved, version: "1.0.0" }
+paths:
+  /__barbacane/status:
+    get:
+      x-barbacane-dispatch: { name: mock, config: { status: 200 } }
+      responses:
+        "200": { description: ok }
+"#,
+    )
+    .expect("spec");
+    barbacane()
+        .args(["validate", "--spec"])
+        .arg(&spec)
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(contains("E1010"))
+        .stderr(contains("/__barbacane/"));
 }
 
 #[test]
@@ -162,6 +192,84 @@ fn validate_json_format_invalid_spec_exits_one_with_json() {
 // ---------------------------------------------------------------------------
 // barbacane compile
 // ---------------------------------------------------------------------------
+
+/// `module` without its custom section `name`.
+fn without_custom_section(module: &[u8], name: &str) -> Vec<u8> {
+    fn uleb(bytes: &[u8]) -> (usize, usize) {
+        let (mut value, mut shift, mut read) = (0usize, 0, 0);
+        loop {
+            let byte = bytes[read];
+            value |= usize::from(byte & 0x7f) << shift;
+            read += 1;
+            if byte & 0x80 == 0 {
+                return (value, read);
+            }
+            shift += 7;
+        }
+    }
+    let mut out = module[..8].to_vec();
+    let mut pos = 8;
+    while pos < module.len() {
+        let (size, read) = uleb(&module[pos + 1..]);
+        let end = pos + 1 + read + size;
+        let payload = &module[pos + 1 + read..end];
+        let skip = module[pos] == 0 && {
+            let (len, read) = uleb(payload);
+            payload.get(read..read + len) == Some(name.as_bytes())
+        };
+        if !skip {
+            out.extend_from_slice(&module[pos..end]);
+        }
+        pos = end;
+    }
+    out
+}
+
+/// `compile` prints the warnings the compiler logs, here the one for a
+/// plugin with no manifest, not only the coded ones, and says when the
+/// artifact is unsigned.
+#[test]
+fn compile_prints_the_logged_warnings() {
+    let tmp = TempDir::new().expect("temp dir");
+    let mock = fixtures().join("../../plugins/mock/mock.wasm");
+    let wasm = std::fs::read(&mock).expect("mock.wasm; build the plugins first");
+    std::fs::write(
+        tmp.path().join("mock.wasm"),
+        without_custom_section(&wasm, "barbacane_manifest"),
+    )
+    .expect("plugin");
+    let manifest = tmp.path().join("barbacane.yaml");
+    std::fs::write(&manifest, "plugins:\n  mock:\n    path: ./mock.wasm\n").expect("manifest");
+
+    let compile = || {
+        let mut cmd = barbacane();
+        cmd.args(["compile", "--spec"])
+            .arg(fixtures().join("minimal.yaml"))
+            .arg("--manifest")
+            .arg(&manifest)
+            .arg("--output")
+            .arg(tmp.path().join("out.bca"))
+            .env_remove("BARBACANE_SIGNING_KEY");
+        cmd
+    };
+    compile()
+        .assert()
+        .success()
+        .stderr(contains("no embedded manifest or plugin.toml found"))
+        .stderr(contains("note: the artifact is unsigned"));
+
+    let key = tmp.path().join("signing.pk8");
+    barbacane()
+        .args(["key", "generate", "--out"])
+        .arg(&key)
+        .assert()
+        .success();
+    compile()
+        .env("BARBACANE_SIGNING_KEY", &key)
+        .assert()
+        .success()
+        .stderr(contains("unsigned").not());
+}
 
 #[test]
 fn compile_missing_manifest_flag_exits_two() {
