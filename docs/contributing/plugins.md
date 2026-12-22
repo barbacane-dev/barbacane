@@ -390,7 +390,9 @@ log::error("something went wrong");
 // or an explicit level: log::log(log::Level::Debug, "verbose detail");
 ```
 
-### HTTP Calls (Dispatcher only)
+### HTTP Calls
+
+Middlewares and dispatchers both make HTTP calls with the `http_call` capability.
 
 ```toml
 [capabilities]
@@ -504,12 +506,35 @@ monotonic clock in milliseconds (only differences are meaningful) and
 `clock::unix_time()` the seconds since the Unix epoch. `clock::unix_time_ms()`
 reads the milliseconds since the Unix epoch through the WASI `clock_time_get`,
 with no capability. Secrets have no SDK
-wrapper: declare `get_secret` and import `host_get_secret` directly (see
-`oidc-auth` for the `extern "C"` binding pattern).
+wrapper: declare `get_secret` and import `host_get_secret` directly.
 
 ```toml
 [capabilities]
 host_functions = ["clock_now", "get_secret"]
+```
+
+```rust
+/// The value of a secret reference such as `env://API_TOKEN`, or `None` when
+/// the gateway holds no value for it.
+#[cfg(target_arch = "wasm32")]
+fn secret(reference: &str) -> Option<String> {
+    #[link(wasm_import_module = "barbacane")]
+    extern "C" {
+        fn host_get_secret(ref_ptr: i32, ref_len: i32) -> i32;
+        fn host_secret_read_result(buf_ptr: i32, buf_len: i32) -> i32;
+    }
+    unsafe {
+        let len = host_get_secret(reference.as_ptr() as i32, reference.len() as i32);
+        if len < 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; len as usize];
+        if host_secret_read_result(buf.as_mut_ptr() as i32, len) != len {
+            return None;
+        }
+        String::from_utf8(buf).ok()
+    }
+}
 ```
 
 Secrets are resolved at gateway startup from `env://` / `file://` references, so
@@ -594,7 +619,7 @@ plugins:
 
   # Remote URL (production, CI/CD)
   jwt-auth:
-    url: https://github.com/barbacane-dev/barbacane/releases/download/v0.5.2/jwt-auth.wasm
+    url: https://github.com/barbacane-dev/barbacane/releases/download/v1.0.0/jwt-auth.wasm
     sha256: abc123...              # pins the .wasm file
     plugin_toml_sha256: def456...  # pins its plugin.toml
 ```

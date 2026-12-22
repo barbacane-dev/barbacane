@@ -18,7 +18,7 @@ Some cryptography stays outside the module:
 
 - UUIDs come from the `uuid` crate.
 - What a plugin computes itself, such as SigV4 signing in `s3`, runs inside WebAssembly.
-- The control plane has no `fips` feature: its TLS and its API key hashes use the default build.
+- The control plane has no `fips` feature: its TLS, its API key hashes, the artifact signatures it makes and the SHA-256 hashes of the specs, plugins and artifacts it stores use the default build.
 
 CI builds the data plane with `--features fips` on every code change and runs the unit tests of `barbacane`, `barbacane-compiler` and `barbacane-wasm` against the FIPS module: they check FIPS mode is on and every `--tls-policy` gives a FIPS-approved server configuration.
 
@@ -74,19 +74,10 @@ When built with the `fips` feature, this provider automatically uses the FIPS-va
 
 ### 4. Verify FIPS Mode (Optional)
 
-You can assert FIPS compliance at runtime using `ServerConfig::fips()`:
+A FIPS build checks itself in its unit tests: `a_fips_build_runs_aws_lc_in_fips_mode` asserts that AWS-LC runs in FIPS mode, and `every_policy_builds_a_fips_server_config` that every `--tls-policy` gives a FIPS-approved TLS configuration. CI runs them on every code change; run them against your own build with:
 
-```rust
-let tls_config = load_tls_config(&config)?;
-assert!(tls_config.fips(), "TLS config is not FIPS-compliant");
-```
-
-In production, prefer a health-check or log message over panicking:
-
-```rust
-if !tls_config.fips() {
-    tracing::warn!("TLS configuration is NOT FIPS-compliant");
-}
+```bash
+cargo test -p barbacane --features fips --lib tls::
 ```
 
 ### 5. Build
@@ -102,7 +93,7 @@ The first FIPS build takes longer because `aws-lc-fips-sys` compiles AWS-LC from
 Update the Dockerfile to install Go for the FIPS build:
 
 ```dockerfile
-FROM rust:1.95-slim-bookworm AS builder
+FROM rust:1.100.0-slim-bookworm AS builder
 
 # Build dependencies — Go required for aws-lc-fips-sys
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -158,7 +149,7 @@ The `reqwest` and `tokio-tungstenite` crates also use rustls for outbound TLS. S
 |-------|-----------|---------------|
 | `barbacane` | Ingress TLS termination | Covered |
 | `barbacane-wasm` | Outbound HTTP (plugin `host_http_call`) | Covered via `reqwest` |
-| `barbacane-control` | WebSocket to data plane | Covered via `tokio-tungstenite` |
+| `barbacane-control` | TLS of its API and the data-plane WebSocket | Not covered: the control plane has no `fips` feature |
 
 ## References
 

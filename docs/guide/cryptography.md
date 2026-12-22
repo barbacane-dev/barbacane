@@ -1,6 +1,6 @@
 # Cryptography
 
-This page lists the cryptography each part of Barbacane uses, as an inventory for a security review or a post-quantum migration plan. Every TLS connection uses [rustls](https://github.com/rustls/rustls) with the [aws-lc-rs](https://github.com/aws/aws-lc-rs) backend, and artifact signatures, JWT verification, `random_get` and the data plane's SHA-256 use aws-lc-rs directly; a [FIPS build](fips.md) of the data plane swaps in the FIPS-validated AWS-LC module for all of them. The control plane hashes API keys with the `sha2` crate.
+This page lists the cryptography each part of Barbacane uses, as an inventory for a security review or a post-quantum migration plan. Every TLS connection uses [rustls](https://github.com/rustls/rustls) with the [aws-lc-rs](https://github.com/aws/aws-lc-rs) backend, and artifact signatures, JWT verification, `random_get` and the data plane's SHA-256 use aws-lc-rs directly; a [FIPS build](fips.md) of the data plane swaps in the FIPS-validated AWS-LC module for all of them. The control plane signs artifacts and deployments with aws-lc-rs through the compiler, in its default build, and computes its SHA-256 hashes (API keys, and the specs, plugins and artifacts it stores) with the `sha2` crate.
 
 ## Post-quantum status
 
@@ -37,12 +37,14 @@ The control plane's HTTP API is served without TLS; terminate TLS in front of it
 | Use | Algorithm | Where |
 |-----|-----------|-------|
 | Artifact integrity | SHA-256 over the artifact's contents (`artifact_hash`) | Compiler, data plane |
-| Artifact signature | Ed25519 or ML-DSA-87 (FIPS 204) over `artifact_hash`, as the signing key is; the data plane pins the public key (`BARBACANE_TRUSTED_PUBKEY`) | Compiler, data plane |
+| Artifact signature | Ed25519 or ML-DSA-87 (FIPS 204) over `artifact_hash`, as the signing key is; the data plane pins the public key (`BARBACANE_TRUSTED_PUBKEY`) | Compiler, control plane, data plane |
+| Deployment signature | Ed25519 or ML-DSA-87 over the project, the deployment's sequence, the artifact's id and its checksum, with the same key; a data plane that pins it checks it before downloading | Control plane, data plane |
 | JWT verification | RS256, RS384, RS512 (RSA 2048 to 8192 bits), ES256, ES384, ML-DSA-44, ML-DSA-65, ML-DSA-87 (FIPS 204, RFC 9964) | `jwt-auth`, `oidc-auth` |
 | S3 request signing | AWS Signature Version 4 (HMAC-SHA256) | `s3` |
 | `hash` capability | SHA-256 | Plugins that declare it |
 | LDAP bind cache | HMAC-SHA256 keyed by the bind password | `ldap-auth` |
 | Control plane API keys | Stored as SHA-256 hashes | Control plane |
+| Stored specs, plugins and artifacts | SHA-256 checksums | Control plane |
 | Randomness | `random_get`: AWS-LC's generator, seeded by the operating system; UUIDs: the operating system's generator | Data plane |
 
 ## Release artifacts

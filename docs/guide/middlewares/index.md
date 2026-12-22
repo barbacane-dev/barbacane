@@ -156,7 +156,7 @@ The dispatcher may also write context keys that flow into the on_response chain.
 
 ### Order matters
 
-Put middlewares in logical order:
+Put middlewares in logical order (the sketch shows the order only; each entry takes its own `config`):
 
 ```yaml
 x-barbacane-middlewares:
@@ -192,9 +192,11 @@ Set shared middlewares once at the root and only add operation-level entries for
 x-barbacane-middlewares:
   - name: correlation-id
   - name: cors
+    config:
+      allowed_origins: ["https://app.example.com"]
   - name: request-size-limit
     config:
-      max_bytes: 10485760  # 10 MiB default
+      max_bytes: 65536  # 64 KiB
   - name: rate-limit
     config: { quota: 100, window: 60 }
 
@@ -206,8 +208,10 @@ paths:
       x-barbacane-middlewares:
         - name: request-size-limit
           config:
-            max_bytes: 104857600  # 100 MiB
+            max_bytes: 1048576  # 1 MiB
 ```
+
+`request-size-limit` can only lower the gateway's own limit, `--max-body-size` (1 MiB by default), which refuses a larger body first; for larger uploads, raise that flag.
 
 Remember: if the operation entry's `name` matches a global entry, the entire matching global group is replaced. If the global has a stack of a given plugin and the operation overrides one of them, move the full stack to the operation level.
 

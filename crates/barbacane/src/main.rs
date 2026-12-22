@@ -720,7 +720,8 @@ enum Commands {
         #[arg(long, default_value = "0.0.0.0:8080", value_parser = parse_listen_address)]
         listen: String,
 
-        /// Enable development mode (verbose errors, detailed logs).
+        /// Enable development mode (verbose errors, detailed logs); without a
+        /// pinned key, unsigned artifacts load.
         #[arg(long)]
         dev: bool,
 
@@ -870,7 +871,7 @@ enum Commands {
         plugin_instance_pool: u32,
 
         // Connected mode options (optional)
-        /// Control plane WebSocket URL (e.g., ws://control:9090/ws/data-plane).
+        /// Control plane WebSocket URL (e.g., wss://control:9090/ws/data-plane).
         /// When provided, the data plane connects to the control plane for centralized management.
         #[arg(long)]
         control_plane: Option<String>,
@@ -6067,7 +6068,7 @@ const DEFAULT_KEEPALIVE: Duration = Duration::from_secs(60);
 /// Configuration for connected mode (optional control plane connection).
 #[derive(Clone)]
 struct ConnectedModeConfig {
-    /// WebSocket URL for the control plane (e.g., ws://control:8080/ws/data-plane).
+    /// WebSocket URL for the control plane (e.g., wss://control:9090/ws/data-plane).
     control_plane_url: String,
     /// Project ID to register with.
     project_id: uuid::Uuid,

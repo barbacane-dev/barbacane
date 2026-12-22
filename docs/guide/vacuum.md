@@ -24,7 +24,7 @@ mkdir -p .barbacane/rulesets/functions .barbacane/rulesets/schemas
 curl -fsSL https://docs.barbacane.dev/rulesets/barbacane.yaml -o .barbacane/rulesets/barbacane.yaml
 for f in barbacane-disabled-middlewares barbacane-no-plaintext-upstream \
          barbacane-no-unknown-extensions barbacane-valid-path-params barbacane-valid-secret-refs \
-         barbacane-validate-dispatch-config \
+         barbacane-validate-dispatch-config barbacane-middleware-entries \
          barbacane-validate-middleware-config; do
   curl -fsSL "https://docs.barbacane.dev/rulesets/functions/${f}.js" -o ".barbacane/rulesets/functions/${f}.js"
 done
@@ -147,7 +147,7 @@ rules:
     curl -fsSL https://docs.barbacane.dev/rulesets/barbacane.yaml -o .barbacane/rulesets/barbacane.yaml
     for f in barbacane-disabled-middlewares barbacane-no-plaintext-upstream \
              barbacane-no-unknown-extensions barbacane-valid-path-params barbacane-valid-secret-refs \
-             barbacane-validate-dispatch-config \
+             barbacane-validate-dispatch-config barbacane-middleware-entries \
              barbacane-validate-middleware-config; do
       curl -fsSL "https://docs.barbacane.dev/rulesets/functions/${f}.js" -o ".barbacane/rulesets/functions/${f}.js"
     done
