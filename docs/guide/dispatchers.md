@@ -282,7 +282,6 @@ The dispatcher returns RFC 9457 error responses:
 |--------|-----------|
 | 400 Bad Request | A path parameter with a `.` or `..` segment, or a header no HTTP message can carry: a name that is not a token, or a value with a control character other than tab, such as a line break a middleware copied from a decoded parameter. Neither is sent |
 | 502 Bad Gateway | Connection failed or upstream returned invalid response |
-| 503 Service Unavailable | Circuit breaker is open |
 | 504 Gateway Timeout | Request exceeded configured timeout |
 
 #### Security
@@ -852,7 +851,7 @@ Path parameters from the OpenAPI spec are substituted in the `path` template:
 Query parameters from the client request are automatically forwarded to the upstream URL:
 
 ```
-Client: GET /ws/echo?token=abc → Upstream: wss://echo.internal:8443/?token=abc
+Client: GET /ws/echo?token=abc → Upstream: wss://echo.internal:8443/ws/echo?token=abc
 ```
 
 #### Examples
@@ -920,7 +919,7 @@ Client: GET /ws/echo?token=abc → Upstream: wss://echo.internal:8443/?token=abc
 
 ### fire-and-forget
 
-Forwards the incoming request to a configured upstream URL without waiting for the result, and returns an immediate static response. Useful for webhook ingestion, async job submission, and audit trails.
+Forwards the incoming request to a configured upstream URL, discards the result, and returns a static response once the call has ended or timed out. Useful for webhook ingestion, async job submission, and audit trails.
 
 The outbound HTTP call is best-effort: if the upstream is unreachable or returns an error, the client still receives the configured response.
 
@@ -928,7 +927,7 @@ The outbound HTTP call is best-effort: if the upstream is unreachable or returns
 x-barbacane-dispatch:
   name: fire-and-forget
   config:
-    url: "http://backend:3000/ingest"
+    url: "https://backend.internal/ingest"
     response:
       status: 202
       body: '{"accepted": true}'
@@ -983,7 +982,7 @@ Because the upstream call happens synchronously in the WASM runtime, the client 
     x-barbacane-dispatch:
       name: fire-and-forget
       config:
-        url: "http://audit-service:9090/log"
+        url: "https://audit-service.internal/log"
         response:
           status: 200
           body: '{"logged": true}'

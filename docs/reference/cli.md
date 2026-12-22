@@ -682,7 +682,7 @@ The examples below assume the key is set.
 | `--tls-policy` | No | `prefer-post-quantum` | Key exchange and cipher suites the listener accepts: `prefer-post-quantum`, `post-quantum` or `cnsa2`. Requires `--tls-cert`. See [TLS policy](#tls-policy) |
 | `--tls-client-ca` | No | - | CA certificates (PEM) that client certificates must chain to; every client then presents one (mutual TLS). Requires `--tls-cert`. See [Client certificates](#client-certificates) |
 | `--tls-reload-interval` | No | `60` | Seconds between checks of the certificate, key and client CA files; changed files are loaded without a restart. `0` turns the check off; `SIGHUP` reloads at any time. Requires `--tls-cert`. See [Reloading certificates](#reloading-certificates) |
-| `--keepalive-timeout` | No | `60` | How long a connection may go without a request, in seconds: a connection that sends nothing, an HTTP/1.1 connection between requests and an HTTP/2 connection with no request in flight are closed after it (an HTTP/2 one with `GOAWAY`, after the responses it is sending). Also the deadline for a request's headers (HTTP/1.1) and for its body (both protocols), answered 408 when missed. On HTTP/2 the gateway pings the client every 20 seconds and closes the connection when a ping goes unanswered for this long |
+| `--keepalive-timeout` | No | `60` | How long a connection may go without a request, in seconds: a connection that sends nothing, an HTTP/1.1 connection between requests and an HTTP/2 connection with no request in flight are closed after it (an HTTP/2 one with `GOAWAY`, after the responses it is sending). Also the deadline for a request's headers (HTTP/1.1), after which the connection is closed, and for its body (both protocols), answered 408 when missed. On HTTP/2 the gateway pings the client every 20 seconds and closes the connection when a ping goes unanswered for this long |
 | `--shutdown-timeout` | No | `30` | Graceful shutdown timeout in seconds |
 | `--max-connections` | No | `10000` | Maximum number of concurrently served connections, from 1; a connection past it is closed at once. Also set by `BARBACANE_MAX_CONNECTIONS`, the flag taking precedence. See [Connection cap](#connection-cap) |
 | `--max-requests-in-flight` | No | `1024` | Maximum number of requests handled at once, across every connection and HTTP/2 stream, from 1; a request past it is answered `503` at once. Also set by `BARBACANE_MAX_REQUESTS_IN_FLIGHT`, the flag taking precedence. See [Requests in flight](#requests-in-flight) |
@@ -906,6 +906,7 @@ curl -v --http2 https://localhost:8080/__barbacane/health
 The `--dev` flag enables:
 - Verbose error messages with field names, locations, and detailed reasons
 - Extended RFC 9457 problem details with `errors` array
+- Loading an unsigned artifact when `BARBACANE_TRUSTED_PUBKEY` pins no key
 - Useful for debugging but **do not use in production** - it may expose internal information
 
 ### Request Limits
@@ -1249,7 +1250,7 @@ description = "HTTP upstream proxy"    # optional
 wasm = "http-upstream.wasm"           # optional, defaults to {name}.wasm
 
 [capabilities]
-host_functions = ["host_http_call", "host_log"]
+host_functions = ["http_call", "log"]
 ```
 
 ### Examples
@@ -1369,7 +1370,8 @@ barbacane-control serve --database-url postgres://localhost/barbacane
 
 The server exposes a REST API for managing specs, plugins, artifacts, and projects. Every endpoint takes the admin token (`BARBACANE_CONTROL_ADMIN_TOKEN`) as a bearer token, except:
 
-- `GET /health`, `GET /ready`, `GET /openapi`, `GET /docs` and `GET /ws/data-plane`, which take none (the WebSocket authenticates the data plane's API key inside the connection)
+- `GET /health`, `GET /ready`, `GET /openapi` and `GET /docs`, which take none
+- `GET /ws/data-plane`, whose upgrade takes a data-plane API key with the `data-plane:connect` scope as a bearer token, and is answered `401` without one
 - `GET /artifacts/{id}/download` and `GET /projects/{id}/deployment`, which take the admin token or a data-plane API key of the project
 
 Errors are RFC 9457 problems (`application/problem+json`), including a body that is not JSON (`415`), too large (`413`) or that does not fit the operation (`400`).

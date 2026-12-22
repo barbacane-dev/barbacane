@@ -255,7 +255,7 @@ The `user_agent` field is omitted when the request had no `User-Agent` header.
 
 ## request-size-limit
 
-Rejects requests that exceed a configurable body size limit. Checks both `Content-Length` header and actual body size.
+Rejects requests that exceed a configurable body size limit. Checks both `Content-Length` header and actual body size. The gateway's `--max-body-size` (1 MiB by default) applies first, so `max_bytes` can only lower it.
 
 ```yaml
 x-barbacane-middlewares:

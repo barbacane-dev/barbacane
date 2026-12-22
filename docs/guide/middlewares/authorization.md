@@ -99,14 +99,14 @@ x-barbacane-middlewares:
       audience: "my-api"
   - name: opa-authz
     config:
-      opa_url: "http://opa:8181/v1/data/authz/allow"
+      opa_url: "https://opa.internal:8181/v1/data/authz/allow"
 ```
 
 ### Configuration
 
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
-| `opa_url` | string | *(required)* | OPA Data API endpoint URL (e.g., `http://opa:8181/v1/data/authz/allow`) |
+| `opa_url` | string | *(required)* | OPA Data API endpoint URL (e.g., `https://opa.internal:8181/v1/data/authz/allow`); an `http://` URL compiles only with `--allow-plaintext` (`E1031`) |
 | `timeout` | number | `5` | HTTP request timeout in seconds for OPA calls, at most 60 |
 | `include_body` | boolean | `false` | Include the request body in the OPA input payload |
 | `include_claims` | boolean | `true` | Include parsed `x-auth-claims` header (set by upstream auth plugins) in the OPA input |
@@ -387,7 +387,7 @@ x-barbacane-middlewares:
           X-Plan-Tier: "context:plan.tier"
 ```
 
-Each entry is evaluated in order. On a `true` match, the context keys are written (the last match wins when keys collide); on `false`, the entry is a no-op. No request is ever denied by a routing-mode cel — it's pure data-plane policy, not access control.
+Each entry is evaluated in order. On a `true` match, the context keys are written (the last match wins when keys collide); on `false`, the entry is a no-op. A routing-mode entry without `deny` refuses no request on its result: only an expression that fails to evaluate, or returns something other than a boolean, answers `500`, as in access-control mode.
 
 Derive these keys from authenticated claims rather than from request headers. A client chooses its own headers, so a context key set from one is a value the client picked, and a limit or route keyed on it is one the client can switch.
 

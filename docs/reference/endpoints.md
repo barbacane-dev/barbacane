@@ -1,6 +1,6 @@
 # Reserved Endpoints
 
-Barbacane reserves the `/__barbacane/*` path prefix for gateway introspection and management endpoints. These are always available regardless of your spec configuration.
+Barbacane reserves the `/__barbacane/*` path prefix for gateway introspection and management endpoints. No operation of a spec can be served there. `--no-introspection` turns off the spec endpoints (`/__barbacane/specs*`), which then answer `404`.
 
 ## Health Check
 
