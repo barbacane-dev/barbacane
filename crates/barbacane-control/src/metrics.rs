@@ -59,8 +59,14 @@ impl ControlMetrics {
         }
     }
 
-    /// Count a request to `route` answered with `status`.
+    /// Count a request to `route` answered with `status`. A method outside
+    /// [`METHOD_LABELS`] is counted as `OTHER`, so a client cannot add label
+    /// values by sending made-up methods.
     pub fn request(&self, method: &str, route: &str, status: u16) {
+        let method = METHOD_LABELS
+            .iter()
+            .find(|known| **known == method)
+            .map_or("OTHER", |known| known);
         self.requests
             .get_or_create(&RequestLabels {
                 method: method.to_string(),
@@ -95,9 +101,35 @@ pub fn metrics() -> &'static ControlMetrics {
     &METRICS
 }
 
+/// The request methods recorded by name.
+const METHOD_LABELS: [&str; 10] = [
+    "GET", "HEAD", "POST", "PUT", "DELETE", "CONNECT", "OPTIONS", "TRACE", "PATCH", "QUERY",
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Made-up methods share one `OTHER` label value, so they cannot grow the
+    /// family without bound.
+    #[test]
+    fn an_unknown_method_is_counted_as_other() {
+        let metrics = ControlMetrics::new();
+        for method in ["PROPFIND", "X1", "X2", "GET"] {
+            metrics.request(method, "/health", 405);
+        }
+        let text = metrics.render(0);
+        assert!(
+            text.contains(
+                r#"barbacane_control_requests_total{method="OTHER",route="/health",status="405"} 3"#
+            ),
+            "{text}"
+        );
+        assert!(
+            !text.contains("PROPFIND") && !text.contains("\"X1\""),
+            "{text}"
+        );
+    }
 
     #[test]
     fn the_three_families_are_exposed() {

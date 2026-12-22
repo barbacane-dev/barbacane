@@ -184,6 +184,21 @@ async fn health_is_liveness_and_needs_no_database() {
     assert_eq!(json_body(&body)["status"], "healthy");
 }
 
+/// A made-up method on a public route is counted as `OTHER`: a client
+/// without a token cannot add label values to the request metric.
+#[tokio::test]
+async fn a_made_up_method_adds_no_metric_label() {
+    let method = Method::from_bytes(b"PURGE7F3A").unwrap();
+    let response = make_app_without_db()
+        .oneshot(empty_req(method, "/health"))
+        .await
+        .expect("router");
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    let text = crate::metrics::metrics().render(0);
+    assert!(!text.contains("PURGE7F3A"), "{text}");
+    assert!(text.contains(r#"method="OTHER",route="/health""#), "{text}");
+}
+
 #[tokio::test]
 async fn ready_is_503_without_a_database() {
     let (status, body) = send(make_app_without_db(), empty_req(Method::GET, "/ready")).await;

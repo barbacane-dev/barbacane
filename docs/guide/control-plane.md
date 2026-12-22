@@ -167,7 +167,7 @@ Response:
 
 | Metric | Type | Labels | Description |
 |--------|------|--------|-------------|
-| `barbacane_control_requests_total` | counter | `method`, `route`, `status` | API requests; `route` is the route template (`/projects/{id}`), not the path |
+| `barbacane_control_requests_total` | counter | `method`, `route`, `status` | API requests; `route` is the route template (`/projects/{id}`), not the path, and `method` is `OTHER` for a method outside the standard ones |
 | `barbacane_control_compilations_total` | counter | `outcome` (`succeeded`, `failed`) | Finished compilations |
 | `barbacane_control_data_planes_connected` | gauge | - | Data planes with an open session |
 
