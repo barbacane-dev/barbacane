@@ -1555,21 +1555,23 @@ fn compile_inner(
                 require_security_requirement(op, spec, &middleware.name, &location)?;
                 require_implemented_scheme(op, spec, &middleware.name, implements, &location)?;
 
-                let mut configured = BTreeSet::new();
-                if let Some(schema) = plugin_schemas.get(key.as_str()) {
-                    collect_configured_header_names(schema, &middleware.config, &mut configured)?;
+                let schema = plugin_schemas.get(key.as_str());
+                let mut headers = BTreeSet::new();
+                if let Some(schema) = schema {
+                    collect_configured_header_names(schema, &middleware.config, &mut headers)?;
                 }
+                let source = CredentialSource::of(&middleware.config, schema.copied(), headers);
                 require_every_alternative_read(
                     op,
                     spec,
                     &middleware.name,
                     implements,
-                    &configured,
+                    &source,
                     &location,
                 )?;
-                if configured.is_empty() {
+                let Some(configured) = source.headers() else {
                     continue;
-                }
+                };
                 // Only a header scheme is comparable. One naming the query
                 // string says the credential is not a header at all, and the
                 // plugin follows the document.
@@ -3008,6 +3010,73 @@ fn require_implemented_scheme(
     )))
 }
 
+/// Where an authentication middleware reads its credential, as its
+/// configuration says.
+enum CredentialSource {
+    /// The headers its configuration names.
+    Headers(BTreeSet<String>),
+    /// A query parameter (`key_location: query`), by name when one is known.
+    Query(Option<String>),
+    /// Nothing in its configuration says: only the scheme type is compared.
+    Unknown,
+}
+
+impl CredentialSource {
+    /// Read from a middleware's configuration, with `headers` the header
+    /// names it is configured to read.
+    fn of(
+        config: &serde_json::Value,
+        schema: Option<&serde_json::Value>,
+        headers: BTreeSet<String>,
+    ) -> Self {
+        if config.get("key_location").and_then(|v| v.as_str()) == Some("query") {
+            let name = config
+                .get("query_param")
+                .or_else(|| schema?.pointer("/properties/query_param/default"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            return Self::Query(name);
+        }
+        if headers.is_empty() {
+            Self::Unknown
+        } else {
+            Self::Headers(headers)
+        }
+    }
+
+    /// The header names, for the comparison with the schemes' headers (E1072).
+    fn headers(&self) -> Option<&BTreeSet<String>> {
+        match self {
+            Self::Headers(headers) => Some(headers),
+            _ => None,
+        }
+    }
+
+    /// Whether the middleware reads where `scheme` says the credential
+    /// travels. `Authorization` and cookies are left to the plugin, as in
+    /// E1072.
+    fn reads(&self, scheme: &crate::spec_parser::SecurityScheme) -> bool {
+        use crate::spec_parser::SecurityScheme;
+        if let SecurityScheme::ApiKey { name, location } = scheme {
+            if location == "query" {
+                return match self {
+                    Self::Unknown => true,
+                    Self::Headers(_) => false,
+                    Self::Query(param) => param.as_deref().is_none_or(|p| p == name),
+                };
+            }
+        }
+        match scheme_header_name(scheme) {
+            Some(h) if h != "authorization" && h != "cookie" => match self {
+                Self::Unknown => true,
+                Self::Headers(headers) => headers.contains(&h),
+                Self::Query(_) => false,
+            },
+            _ => true,
+        }
+    }
+}
+
 /// Require that an authentication plugin reads a scheme of every alternative
 /// an OpenAPI operation's `security` list offers (E1035).
 ///
@@ -3017,21 +3086,21 @@ fn require_implemented_scheme(
 /// naming none it reads, `{}` included, is refused although the document
 /// admits it. Two credentials both required belong in one requirement.
 ///
-/// A plugin configured to read named headers must read the header of one of
-/// the alternative's schemes it implements: two `apiKey` alternatives in two
-/// headers are two credentials.
+/// A plugin configured to read a named header or query parameter must read
+/// the one of a scheme of the alternative: two `apiKey` alternatives in two
+/// places are two credentials. An alternative naming only connection-level
+/// schemes (`mutualTLS`, a broker mechanism) carries nothing a middleware
+/// reads off the request, so it is refused like `{}`.
 ///
 /// An AsyncAPI operation's alternatives are the schemes of the servers its
-/// channel reaches, `{}` for a server declaring none. An alternative naming
-/// only connection-level schemes (`mutualTLS`, a broker mechanism) is left out,
-/// as in E1032: no middleware reads one off the request. A single requirement
-/// is E1032's, and a plugin declaring no `implements` list is exempt.
+/// channel reaches, `{}` for a server declaring none. A single requirement is
+/// E1032's, and a plugin declaring no `implements` list is exempt.
 fn require_every_alternative_read(
     op: &crate::spec_parser::Operation,
     spec: &ApiSpec,
     plugin: &str,
     implements: &[String],
-    configured_headers: &BTreeSet<String>,
+    reads_from: &CredentialSource,
     location: &str,
 ) -> Result<(), CompileError> {
     if implements.is_empty() {
@@ -3057,27 +3126,12 @@ fn require_every_alternative_read(
             .filter_map(|name| spec.security_schemes.get(name))
             .filter(|scheme| scheme_carries_a_credential(scheme))
             .collect();
-        if carried.is_empty() {
-            return false;
-        }
-        let read: Vec<&crate::spec_parser::SecurityScheme> = carried
-            .into_iter()
-            .filter(|scheme| implemented.contains(&scheme_token(scheme).to_ascii_lowercase()))
-            .collect();
-        if read.is_empty() {
-            return true;
-        }
-        // A plugin configured to read named headers reads a scheme of this
-        // alternative only when it reads that scheme's header. `authorization`
-        // and `cookie` are left to the plugin, as in E1072.
-        let headers: Vec<String> = read
-            .iter()
-            .filter_map(|scheme| scheme_header_name(scheme))
-            .filter(|h| h != "authorization" && h != "cookie")
-            .collect();
-        !configured_headers.is_empty()
-            && !headers.is_empty()
-            && !headers.iter().any(|h| configured_headers.contains(h))
+        // Connection-level schemes alone carry nothing the chain reads off the
+        // request, so such an alternative is refused like `{}`.
+        !carried.into_iter().any(|scheme| {
+            implemented.contains(&scheme_token(scheme).to_ascii_lowercase())
+                && reads_from.reads(scheme)
+        })
     };
 
     let Some(refused) = requirements.iter().find(|requirement| refuses(requirement)) else {
@@ -4515,7 +4569,7 @@ mod tests {
                     &alternatives(&schemes, groups),
                     "jwt-auth",
                     &jwt,
-                    &BTreeSet::new(),
+                    &CredentialSource::Unknown,
                     "GET /x",
                 )
             };
@@ -4559,7 +4613,9 @@ mod tests {
                     &s,
                     "apikey-auth",
                     &key,
-                    &configured.iter().map(|h| (*h).to_string()).collect(),
+                    &CredentialSource::Headers(
+                        configured.iter().map(|h| (*h).to_string()).collect(),
+                    ),
                     "GET /x",
                 )
             };
@@ -4567,13 +4623,70 @@ mod tests {
             let err = check(&["x-api-key"]).expect_err("the internal key is never read");
             assert!(err.to_string().contains("`InternalKey`"), "{err}");
             check(&["x-api-key", "x-internal-key"]).expect("both headers are read");
-            check(&[]).expect("a plugin naming no header is compared by type only");
+        }
+
+        /// A key in the query string and a key in a header are two credentials,
+        /// and a plugin reading the query string reads no header.
+        #[test]
+        fn a_query_key_and_a_header_key_are_two_credentials() {
+            let key = ["apiKey".to_string()];
+            let schemes = [
+                ("HeaderKey", api_key_header()),
+                (
+                    "QueryKey",
+                    SecurityScheme::ApiKey {
+                        name: "api_key".into(),
+                        location: "query".into(),
+                    },
+                ),
+            ];
+            let s = alternatives(&schemes, &[&["HeaderKey"], &["QueryKey"]]);
+            let check = |source: CredentialSource| {
+                require_every_alternative_read(&op(&[]), &s, "apikey-auth", &key, &source, "GET /x")
+            };
+
+            let header = CredentialSource::Headers(["x-api-key".to_string()].into());
+            let err = check(header).expect_err("a header reader refuses the query key");
+            assert!(err.to_string().contains("`QueryKey`"), "{err}");
+            let err = check(CredentialSource::Query(Some("api_key".into())))
+                .expect_err("a query reader refuses the header key");
+            assert!(err.to_string().contains("`HeaderKey`"), "{err}");
+            check(CredentialSource::Unknown).expect("a plugin naming neither is compared by type");
+        }
+
+        /// `key_location: query` makes the plugin read the query parameter, so
+        /// the default `header_name` it leaves unused is not a header it reads.
+        #[test]
+        fn a_query_location_replaces_the_configured_headers() {
+            let schema = serde_json::json!({
+                "properties": { "query_param": { "type": "string", "default": "api_key" } }
+            });
+            let headers: BTreeSet<String> = ["x-api-key".to_string()].into();
+            let source = CredentialSource::of(
+                &serde_json::json!({ "key_location": "query" }),
+                Some(&schema),
+                headers.clone(),
+            );
+            assert!(
+                matches!(&source, CredentialSource::Query(Some(name)) if name == "api_key"),
+                "default parameter"
+            );
+            assert!(source.headers().is_none());
+            let source = CredentialSource::of(
+                &serde_json::json!({ "key_location": "query", "query_param": "token" }),
+                Some(&schema),
+                headers.clone(),
+            );
+            assert!(matches!(&source, CredentialSource::Query(Some(name)) if name == "token"));
+            let source = CredentialSource::of(&serde_json::json!({}), Some(&schema), headers);
+            assert!(matches!(source, CredentialSource::Headers(_)));
         }
 
         /// A plugin declaring no scheme it reads is exempt, and an alternative
-        /// naming only connection-level schemes is left out, as in E1032.
+        /// naming only connection-level schemes carries nothing the chain reads,
+        /// so it is refused like `{}`.
         #[test]
-        fn alternatives_leave_out_undeclared_plugins_and_connection_schemes() {
+        fn alternatives_exempt_undeclared_plugins_and_refuse_connection_schemes() {
             let jwt = ["http:bearer".to_string()];
             let schemes = [
                 ("BearerAuth", bearer()),
@@ -4591,22 +4704,37 @@ mod tests {
                 &alternatives(&schemes, &[&["BearerAuth"], &["ApiKeyAuth"]]),
                 "custom-auth",
                 &[],
-                &BTreeSet::new(),
+                &CredentialSource::Unknown,
                 "GET /x",
             )
             .expect("a plugin with no implements list");
 
             for connection in ["ClientCert", "Sasl"] {
-                require_every_alternative_read(
+                let err = require_every_alternative_read(
                     &op(&[]),
                     &alternatives(&schemes, &[&["BearerAuth"], &[connection]]),
                     "jwt-auth",
                     &jwt,
-                    &BTreeSet::new(),
+                    &CredentialSource::Unknown,
                     "GET /x",
                 )
-                .expect(connection);
+                .expect_err(connection);
+                assert!(err.to_string().contains(connection), "{err}");
             }
+            // Within one requirement, a connection-level scheme beside the token
+            // is E1032's case: the plugin reads the token.
+            require_every_alternative_read(
+                &op(&[]),
+                &alternatives(
+                    &schemes,
+                    &[&["BearerAuth", "ClientCert"], &["BearerAuth", "Sasl"]],
+                ),
+                "jwt-auth",
+                &jwt,
+                &CredentialSource::Unknown,
+                "GET /x",
+            )
+            .expect("each alternative carries the token");
         }
 
         /// An AsyncAPI operation's alternatives are the schemes of the servers
@@ -4627,7 +4755,7 @@ mod tests {
                     &asyncapi,
                     "jwt-auth",
                     &jwt,
-                    &BTreeSet::new(),
+                    &CredentialSource::Unknown,
                     "send events",
                 )
                 .expect_err("an alternative jwt-auth refuses");
@@ -5585,7 +5713,7 @@ paths:
         // A channel reached through a server declaring no security is reachable
         // without a credential, so the key the chain demands is an alternative
         // it refuses. Naming the channel's servers keeps the secured one only.
-        let asyncapi = |channel_servers: &str| {
+        let asyncapi = |internal_security: &str, channel_servers: &str| {
             format!(
                 r##"asyncapi: "3.0.0"
 info: {{ title: Events, version: "1" }}
@@ -5598,9 +5726,10 @@ servers:
   internal:
     host: kafka.internal:9092
     protocol: kafka
-components:
+{internal_security}components:
   securitySchemes:
     apiKeyAuth: {{ type: httpApiKey, in: header, name: X-API-Key }}
+    sasl: {{ type: scramSha256 }}
 channels:
   events:
     address: /events
@@ -5617,16 +5746,22 @@ operations:
 "##
             )
         };
-        let err = compile_spec(&asyncapi(""))
-            .expect_err("the unsecured server is an alternative key-auth refuses");
-        assert!(
-            matches!(err, CompileError::RefusedSecurityAlternative(_)),
-            "{err:?}"
-        );
-        compile_spec(&asyncapi(
-            "    servers:\n      - $ref: \"#/servers/public\"\n",
-        ))
-        .expect("a channel reached through the secured server only");
+        // A broker mechanism says how the broker authenticates, not how clients
+        // authenticate to the gateway, so a SASL broker is refused the same way.
+        let sasl = "    security:\n      - $ref: \"#/components/securitySchemes/sasl\"\n";
+        for internal in ["", sasl] {
+            let err = compile_spec(&asyncapi(internal, ""))
+                .expect_err("the internal server is an alternative key-auth refuses");
+            assert!(
+                matches!(err, CompileError::RefusedSecurityAlternative(_)),
+                "{err:?}"
+            );
+            compile_spec(&asyncapi(
+                internal,
+                "    servers:\n      - $ref: \"#/servers/public\"\n",
+            ))
+            .expect("a channel reached through the secured server only");
+        }
     }
 
     #[test]

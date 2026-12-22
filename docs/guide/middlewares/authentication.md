@@ -23,7 +23,7 @@ x-barbacane-middlewares:
       required_scopes: "orders:write"
 ```
 
-The chain runs every middleware, so every authentication middleware in it must admit the request. An operation's `security` list holds alternatives, any one of which authorizes the request, and the gateway would then refuse a request carrying only one of them. So when the list offers several, each authentication middleware must read a credential of every alternative, or compilation fails with `E1035`; an empty alternative (`{}`) fails too when the chain authenticates. Two credentials that are both required go in one requirement:
+The chain runs every middleware, so every authentication middleware in it must admit the request. An operation's `security` list holds alternatives, any one of which authorizes the request, and the gateway would then refuse a request carrying only one of them. So when the list offers several, each authentication middleware must read a credential of every alternative, or compilation fails with `E1035`. An alternative carrying no credential a middleware reads fails too when the chain authenticates: the empty alternative (`{}`), or one naming only `mutualTLS`. A key the middleware reads from a header and a key in the query string are two credentials. Two credentials that are both required go in one requirement:
 
 ```yaml
 security:
@@ -31,7 +31,7 @@ security:
     apiKeyAuth: []
 ```
 
-An AsyncAPI operation's alternatives are the schemes of the servers its channel reaches, and a server declaring no security is an alternative without a credential: list the channel's `servers` to keep only those the chain authenticates.
+An AsyncAPI operation's alternatives are the schemes of the servers its channel reaches, and a server declaring no security, or only a broker mechanism such as SASL (how the broker authenticates, not how clients authenticate to the gateway), is an alternative without a credential: list the channel's `servers` to keep only those the chain authenticates.
 
 ---
 
