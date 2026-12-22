@@ -96,6 +96,13 @@ pub enum CompileError {
     #[error("E1034: cache before an access check: {0}")]
     CacheBeforeAuthentication(String),
 
+    /// E1036: A caching middleware runs on an operation whose `security`
+    /// names a credential in a header or a cookie that no authentication
+    /// middleware verifies, and the cache does not vary on it, so one
+    /// client's response would answer another's request.
+    #[error("E1036: cache shared across credentials: {0}")]
+    CacheAcrossCredentials(String),
+
     /// E1015: A spec sets an `x-barbacane-*` key the gateway does not know. A
     /// misspelled key would drop what it was meant to set, such as an
     /// operation's middlewares and its authentication with them.
