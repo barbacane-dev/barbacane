@@ -618,6 +618,55 @@ fn the_connection_cap_is_checked_against_the_open_file_limit() {
     assert!(!log.contains("is not above"), "no warning expected:\n{log}");
 }
 
+/// An invalid command line is a usage error, exit code 2, naming the flag: a
+/// script tells it from a gateway that failed to start.
+#[test]
+fn an_invalid_command_line_exits_2() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let artifact = build_artifact(dir.path()).expect("build the fixture artifact");
+
+    let cases: [(&[&str], &str); 6] = [
+        (&["--tls-key", "/nonexistent/key.pem"], "--tls-cert"),
+        (&["--tls-cert", "/nonexistent/cert.pem"], "--tls-key"),
+        (
+            &[
+                "--tls-cert",
+                "/nonexistent/cert.pem",
+                "--tls-key",
+                "/nonexistent/key.pem",
+                "--tls-min-version",
+                "1.1",
+            ],
+            "--tls-min-version",
+        ),
+        (&["--project-id", "not-a-uuid"], "--project-id"),
+        (
+            &["--control-plane", "ws://127.0.0.1:9/ws/data-plane"],
+            "--project-id",
+        ),
+        (&["--listen", "not-an-address"], "--listen"),
+    ];
+    for (args, flag) in cases {
+        let mut args = args.to_vec();
+        if !args.contains(&"--listen") {
+            args.extend(["--listen", LISTEN_ANY_PORT]);
+        }
+        let mut process = spawn_serve(&artifact, &args, &[], None);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !process.has_exited() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let exited = process.has_exited();
+        process.kill_and_reap();
+        let log = process.log().text();
+        assert!(exited, "{args:?}: the gateway started:\n{log}");
+        let (mut child, _) = process.into_parts();
+        let code = child.wait().expect("wait").code();
+        assert_eq!(code, Some(2), "{args:?}: a usage error:\n{log}");
+        assert!(log.contains(flag), "{args:?}: names {flag}:\n{log}");
+    }
+}
+
 /// A cap that is not a whole number from 1 up, by flag or environment, stops
 /// the gateway at start with a usage error; an empty variable is the default.
 #[test]

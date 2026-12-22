@@ -22,7 +22,7 @@ Returns the gateway health status. `HEAD` is answered like `GET`, without the bo
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `status` | string | Always `"healthy"` if responding |
+| `status` | string | `"healthy"`, or `"draining"` (with status `503`) once the gateway is shutting down |
 
 The artifact's format version, the compiler that produced it and the route count are on the admin API's `/health` (loopback by default), not on this public endpoint.
 
@@ -153,7 +153,7 @@ paths:
 
 ## Admin API (Dedicated Port)
 
-Starting with v0.3.0, operational endpoints (metrics, provenance) are served on a dedicated admin port (default `127.0.0.1:8081`), separate from user traffic. This follows ADR-0022 and keeps operational data off the public-facing port.
+Operational endpoints (health, metrics, provenance) are served on a dedicated admin port (default `127.0.0.1:8081`), separate from user traffic, which keeps operational data off the public-facing port.
 
 Configure with `--admin-bind` (default: `127.0.0.1:8081`). Set to `off` to disable.
 
@@ -168,8 +168,8 @@ Returns the gateway health status with uptime.
 ```json
 {
   "status": "healthy",
-  "artifact_version": 2,
-  "compiler_version": "0.2.1",
+  "artifact_version": 10,
+  "compiler_version": "1.0.0",
   "routes_count": 12,
   "uptime_secs": 3600
 }
@@ -235,8 +235,8 @@ Returns full artifact provenance data: cryptographic fingerprint, build metadata
 {
   "artifact_hash": "sha256:a1b2c3d4e5f6...",
   "compiled_at": "2026-03-01T10:30:00Z",
-  "compiler_version": "0.2.1",
-  "artifact_version": 2,
+  "compiler_version": "1.0.0",
+  "artifact_version": 10,
   "provenance": {
     "commit": "abc123def456",
     "source": "ci/github-actions"
@@ -258,6 +258,7 @@ Returns full artifact provenance data: cryptographic fingerprint, build metadata
 | `artifact_hash` | string | Combined SHA-256 fingerprint of all artifact inputs |
 | `compiled_at` | string | ISO 8601 compilation timestamp |
 | `compiler_version` | string | Barbacane compiler version |
+| `artifact_version` | integer | The artifact format version |
 | `provenance.commit` | string? | Git commit SHA (if provided at compile time) |
 | `provenance.source` | string? | Build source identifier |
 | `source_specs` | array | Source specifications with individual hashes |

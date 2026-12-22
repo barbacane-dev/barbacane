@@ -23,7 +23,8 @@ docker run -d --name barbacane-db \
   -p 5432:5432 \
   postgres:16
 
-# Run the control plane
+# Run the control plane, with an admin token of at least 32 bytes
+export BARBACANE_CONTROL_ADMIN_TOKEN=$(openssl rand -hex 32)
 barbacane-control serve \
   --database-url postgres://postgres:barbacane@localhost/barbacane \
   --listen 127.0.0.1:9090
@@ -41,7 +42,7 @@ The `barbacane` binary carries a client for this API, [`barbacane control`](../r
 
 ```bash
 export BARBACANE_CONTROL_URL=http://localhost:9090
-export BARBACANE_CONTROL_ADMIN_TOKEN=<the token the server runs with>
+export BARBACANE_CONTROL_ADMIN_TOKEN=<the token the server runs with>   # already set in the shell above
 ```
 
 ### Upload, compile and download
@@ -332,7 +333,7 @@ All errors follow RFC 9457 Problem Details format:
 | `urn:barbacane:error:conflict` | 409 | Resource already exists or is in use |
 | `urn:barbacane:error:content-too-large` | 413 | The request body is over the limit |
 | `urn:barbacane:error:unsupported-media-type` | 415 | The body is not `application/json` where JSON is expected |
-| `urn:barbacane:error:internal-error` | 500 | Server error |
+| `urn:barbacane:error:internal-error` | 500, 503 | Server error; 503 when the key of a data plane connecting to `/ws/data-plane` cannot be checked |
 
 ## Database Schema
 
@@ -371,7 +372,7 @@ To rotate the admin token: start the control plane with the new token in `BARBAC
 
 ### Connections
 
-The control plane serves at most 4,096 connections at once; one past that is closed as soon as it is accepted. A connection's first byte, and each request's headers, must arrive within 30 seconds, and an HTTP/1.1 connection waiting for its next request is closed after 30 seconds, so a client that sends nothing, or sends headers slowly, does not hold a socket. A data plane's WebSocket session is not bound by this: it ends after three heartbeat intervals without a message.
+The control plane serves at most 4,096 connections at once; one past that is closed as soon as it is accepted. A connection's first byte, and each request's headers, must arrive within 30 seconds, and a connection with no request in flight for 30 seconds is closed, HTTP/1.1 and HTTP/2 alike; an HTTP/2 peer that stops answering pings is closed too. So a client that sends nothing, part of the HTTP/2 preface, headers slowly, or nothing after its last response does not hold a socket. A data plane's WebSocket session is not bound by this: it ends after three heartbeat intervals without a message.
 
 ### PostgreSQL over TLS
 
@@ -460,7 +461,7 @@ services:
     volumes:
       - ./signing.pk8:/run/secrets/signing.pk8:ro
     ports:
-      - "9090:9090"  # API
+      - "127.0.0.1:9090:9090"  # API, on loopback: put a TLS proxy in front to reach it from elsewhere
     healthcheck:
       # The image has no shell: `barbacane-control health` calls GET /health.
       test: ["CMD", "/usr/local/bin/barbacane-control", "health"]

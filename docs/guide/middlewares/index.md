@@ -7,7 +7,7 @@ This guide splits middlewares by concern:
 - [Authentication](authentication.md) — `jwt-auth`, `apikey-auth`, `oauth2-auth`, `oidc-auth`, `basic-auth`, `ldap-auth`
 - [Authorization](authorization.md) — `acl`, `opa-authz`, `cel`
 - [Traffic Control](traffic-control.md) — `rate-limit`, `cors`, `ip-restriction`, `bot-detection`, `request-size-limit`
-- [Observability](observability.md) — `correlation-id`, `http-log`
+- [Observability](observability.md) — `correlation-id`, `http-log`; the `observability` middleware is in the [extensions reference](../../reference/extensions.md#observability)
 - [Transformation](transformation.md) — `request-transformer`, `response-transformer`, `redirect`
 - [Caching](caching.md) — `cache`
 
@@ -127,7 +127,7 @@ These standard headers enable downstream middlewares (like [`acl`](authorization
 | `oidc-auth` | `sub` claim | `groups_claim` when set, else `scope` claim (space→comma) |
 | `oauth2-auth` | `sub` claim (fallback: `username`) | `scope` claim (space→comma) |
 | `apikey-auth` | `id` field | `scopes` array |
-| `ldap-auth` | `user_attr` of the directory entry (default `uid`) | `memberOf` group names, or a group search |
+| `ldap-auth` | `user_attr` of the directory entry (default `uid`) | Group DNs, from `memberOf` or a group search; names when `group_name_from_dn` or `group_name_attr` is set |
 
 ---
 
@@ -227,4 +227,4 @@ x-barbacane-middlewares:
       ttl: 86400
 ```
 
-See [ROADMAP.md](../../../ROADMAP.md) for scheduling.
+See the [roadmap](https://github.com/barbacane-dev/barbacane/blob/main/ROADMAP.md) for scheduling.

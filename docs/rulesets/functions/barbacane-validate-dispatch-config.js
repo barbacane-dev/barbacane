@@ -52,7 +52,7 @@ const schemas = {
   "mock": {
     required: [],
     properties: {
-      status: { type: "integer", minimum: 100, maximum: 599 },
+      status: { type: "integer", minimum: 200, maximum: 599 },
       body: { type: "string", clientVisible: true },
       headers: { type: "object", clientVisible: true },
       content_type: { type: "string", clientVisible: true },

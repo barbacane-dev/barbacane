@@ -92,18 +92,20 @@
       "properties": {
         "add": {
           "type": "object",
+          "propertyNames": { "pattern": "^(/([^~]|~[01])*)+$" },
           "additionalProperties": { "type": "string", "format": "header-ref" },
-          "description": "Add or overwrite JSON fields using JSON Pointer paths (e.g., /metadata/gateway). Supports variable interpolation. Only works on JSON bodies."
+          "description": "Add or overwrite JSON fields using JSON Pointer paths (e.g., /metadata/gateway). Supports variable interpolation. Only works on JSON bodies. Each pointer is an RFC 6901 JSON Pointer: `/` before each segment, `~0` for `~` and `~1` for `/`."
         },
         "remove": {
           "type": "array",
-          "items": { "type": "string" },
-          "description": "Remove JSON fields using JSON Pointer paths (e.g., /internal_flags). Only works on JSON bodies."
+          "items": { "type": "string", "pattern": "^(/([^~]|~[01])*)+$" },
+          "description": "Remove JSON fields using JSON Pointer paths (e.g., /internal_flags). Only works on JSON bodies. Each pointer is an RFC 6901 JSON Pointer: `/` before each segment, `~0` for `~` and `~1` for `/`."
         },
         "rename": {
           "type": "object",
-          "additionalProperties": { "type": "string" },
-          "description": "Rename JSON fields (old-pointer → new-pointer). Only works on JSON bodies."
+          "propertyNames": { "pattern": "^(/([^~]|~[01])*)+$" },
+          "additionalProperties": { "type": "string", "pattern": "^(/([^~]|~[01])*)+$" },
+          "description": "Rename JSON fields (old-pointer → new-pointer). Only works on JSON bodies. Each pointer is an RFC 6901 JSON Pointer: `/` before each segment, `~0` for `~` and `~1` for `/`."
         }
       }
     },

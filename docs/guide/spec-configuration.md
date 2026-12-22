@@ -112,7 +112,7 @@ plugins:
   http-upstream:
     path: ./plugins/http-upstream.wasm
   jwt-auth:
-    url: https://github.com/barbacane-dev/barbacane/releases/download/v0.7.0/jwt-auth.wasm
+    url: https://github.com/barbacane-dev/barbacane/releases/download/v1.0.0/jwt-auth.wasm
     sha256: abc123...
     plugin_toml_sha256: def456...
   ip-restriction:
@@ -173,7 +173,7 @@ paths:
 
 An entry without `config`, dispatcher or middleware, runs the plugin as `config: {}`, with its defaults. A plugin whose schema requires a field refuses it at compile time (`E1023`).
 
-Built-in dispatchers: `mock`, `http-upstream`, `lambda`, `kafka`, `nats`, `s3`. See [Dispatchers](dispatchers.md) for configuration details.
+Built-in dispatchers: `mock`, `http-upstream`, `ws-upstream`, `lambda`, `kafka`, `nats`, `s3`, `fire-and-forget`. See [Dispatchers](dispatchers.md) for configuration details.
 
 Config values support secret references: `env://VAR_NAME` (environment variable) or `file:///path/to/secret` (file). See [Secrets](secrets.md).
 
@@ -399,6 +399,8 @@ AsyncAPI `send` operations are accessible via HTTP POST requests. This enables c
 3. Dispatcher publishes to Kafka/NATS
 4. Gateway returns 202 Accepted
 
+An operation is routed at its channel's `address`. A channel without one has an address AsyncAPI leaves unknown, so an operation on it fails compilation with `E1004`.
+
 ### Basic AsyncAPI Example
 
 ```yaml
@@ -606,17 +608,17 @@ Errors you might see (the [CLI reference](../reference/cli.md#error-codes) lists
 
 - A declared query parameter or cookie sent twice is refused, unless it is an array in exploded style, which sends one pair per item. A key that is a declared parameter's name followed by `[` (`role[]`, `role[0]`, `role[x]` beside `role`) is refused too, since qs, PHP and Rack read it into that parameter, unless the parameter has `style: deepObject`, which reads such keys as its properties. For an exploded object parameter, each property name counts as a declared name.
 - A parameter described by `content` instead of `schema` is read as its media type: under a JSON media type the value is parsed as a JSON document. An OpenAPI 3.2 `querystring` parameter with `application/x-www-form-urlencoded` and an object schema is checked as the object the query string's fields make.
-- A request path is routed in one canonical form, and plugins and the upstream receive that form: empty segments and a trailing `/` are dropped, and an escaped character a path segment may hold unescaped (letters, digits and `-._~!$&'()*+,=:@`) is decoded, so `/orders/%65xport` and `//orders/export/` are both `/orders/export` and run that operation's middlewares. Other escapes stay, in upper-case hex: `%2F` stays inside its segment, and `%3B` stays data. A character a segment may not hold unescaped and sent raw, such as `\`, a space or a non-ASCII byte, is escaped: `/files/a\b` is `/files/a%5Cb`.
+- A request path is routed in one canonical form, and plugins and the upstream receive that form: empty segments and a trailing `/` are dropped, and an escaped character a path segment may hold unescaped (letters, digits and `-._~!$&'()*+,=:@`) is decoded, so `/orders/%65xport` and `//orders/export/` are both `/orders/export` and run that operation's middlewares. Other escapes stay, in upper-case hex: `%2F` stays inside its segment, and `%3B` stays data. A character a segment may not hold unescaped and sent raw, such as `\`, a space or a non-ASCII byte, is escaped: `/files/a\b` is `/files/a%5Cb`. A `%` that starts no escape is data and becomes `%25`, so the escapes after it never join it into a new one: `/files/%2%65` is `/files/%252e`, not `/files/%2e`.
 - A path parameter that holds an encoded `/` or `\` (`%2F`, `%5C`, in either case), or a raw `\`, answers `400` unless the operation, or the document root, sets [`x-barbacane-allow-encoded-slashes: true`](../reference/extensions.md#x-barbacane-allow-encoded-slashes): an upstream that decodes it before routing, or a URL parser that reads `\` as `/`, reads more segments than the gateway routed.
-- A `;` in a path segment answers `400` unless a `matrix`-style path parameter holds it: servlet containers read `export;x=1` as `export`.
+- A `;` in a path parameter's value answers `400` unless the parameter is `matrix`-style: servlet containers read `export;x=1` as `export`. In a static segment it matches no route (`404`).
 - Path segments match case-sensitively, as OpenAPI and RFC 3986 define paths, so `/orders/Export` routes to `/orders/{id}` with `id` = `Export`, not to `/orders/export`. An upstream that routes case-insensitively (Express by default, ASP.NET) serves its `/orders/export` handler for it, past the middlewares of the `/orders/export` operation. Make the upstream route case-sensitively (in Express, `app.set('case sensitive routing', true)`), or give the parameter a `pattern` that excludes its static siblings in any case.
 - Path parameter values are percent-decoded and keep `+` as `+`; in a query, `+` is a space.
-- A parameter the gateway cannot read fails compilation (`E1004`): one without `name` or `in`, an `in` other than `path`, `query`, `header`, `cookie` and `querystring`, a `style` its location does not take, both `schema` and `content`, a `content` that names more or fewer than one media type, or a `querystring` parameter with `schema`.
+- A parameter the gateway cannot read fails compilation (`E1004`): one without `name` or `in`, an `in` other than `path`, `query`, `header`, `cookie` and `querystring`, a `style` its location does not take, both `schema` and `content`, a `content` that names more or fewer than one media type, or a `querystring` parameter with `schema`. So do a `parameters` that is not a list, a `required` that is not a boolean, and a `requestBody` that is not an object, has no `content` map, or holds a media type entry that is not an object: read leniently, each would leave the operation without the check it declares.
 - A request body is checked when its content type is JSON (`application/json`, or a `+json` type), `application/x-www-form-urlencoded` or `multipart/form-data`. A JSON body whose object names a member twice (`{"role":"admin","role":"user"}`, escaped spellings included) answers `400`: parsers disagree on which member counts. A form body is checked as the object its fields make, each field read as the type its property names; a field sent twice is an array, which only an `array` property accepts. A field whose name is a property's name followed by `[` (`role[]`, `role[0]` beside `role`) answers `400`, as in a query. A `multipart/form-data` body with a part header line ended by a bare LF, or a part with two `Content-Disposition` headers, answers `400`: other parsers end or name such a part otherwise. A schema for another content type (XML, plain text) is not applied, and compilation warns with `E1073`.
-- A request's content type is matched to the operation's `content` keys by media type, whatever their parameters and case: `application/json; charset=utf-8` and `Application/JSON` both match `application/json`. The exact key wins, then a range (`text/*`), then `*/*`; a content type none of them covers answers `400`.
+- A request's content type is matched to the operation's `content` keys by media type, whatever their parameters and case: `application/json; charset=utf-8` and `Application/JSON` both match `application/json`. The exact key wins, then a range (`text/*`), then `*/*`; a content type none of them covers answers `415` (`urn:barbacane:error:unsupported-media-type`).
 - In an OpenAPI 3.0 spec, `nullable: true` admits `null` in a schema that names a `type`, as OpenAPI 3.0.3 defines it: a schema without `type` is unchanged, and an `enum` that does not list `null` still refuses it. OpenAPI 3.1 and later spell it `type: [string, "null"]`.
 - A property marked `readOnly: true` is not required of a request, even when its schema lists it in `required`: OpenAPI applies that requirement to responses. This holds in a composition too: with `allOf: [{$ref: Pet}, {required: [id, name]}]`, a read-only `id` of `Pet` is not required. A request that sends the property is checked against its schema.
-- A request schema may nest 32 levels deep (`E1051`) and hold 1024 properties (`E1052`), counting the definitions it references.
+- A request schema may nest 32 levels deep (`E1051`) and hold 1024 properties (`E1052`), counting the definitions it references. Every keyword that holds a subschema counts (`properties`, `items`, `prefixItems`, the combinators, `not`, `if`, `then`, `else`, `contains`, `propertyNames`, `additionalProperties`, `patternProperties`, `dependentSchemas` and the `unevaluated` keywords), and each `patternProperties` entry counts as a property.
 
 ### References
 

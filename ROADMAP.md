@@ -93,6 +93,12 @@ Released on 2026-12-14.
 
 Released on 2026-12-15.
 
+### 1.0.0-rc.13
+
+- [x] **The review before 1.0.0**: path escapes, the in-flight cap, control-plane connections, `ldap-auth` group names and transformer pointers, with five security advisories; what 1.0 accepts in specs, plugin manifests and artifacts, the data plane's statuses and exit codes, the control plane's error codes, and Linux binaries for glibc 2.34.
+
+Released on 2026-12-21.
+
 ### 1.0.0
 
 - [x] **The stable release**: the [stability policy](docs/reference/stability.md) applies and `latest` moves to 1.0; specs are read by serde-saphyr 3.1, plugins run on Wasmtime 48.0.12, and the plugin SDK is licensed under MIT or Apache-2.0.

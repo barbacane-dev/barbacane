@@ -131,6 +131,11 @@ client credential. Current values: `authentication`, `authorization`, `caching`,
 `observability`, `traffic-control`, `transformation` for middleware;
 `proxy`, `messaging`, `cloud`, `testing` for dispatchers.
 
+The compiler reads `plugin.toml` strictly: a table or key the format does not
+have (`body_access` under `[plugin]` instead of `[capabilities]`), a
+`host_functions` name that is not a capability, or a file that is not TOML
+fails compilation with `E1049`.
+
 ### 5. Create config-schema.json
 
 ```json
@@ -526,7 +531,7 @@ result. The result's `code` field (`invalid_credentials`, `connection_failed`,
 directory failure. A password crosses a plaintext `ldap://` connection only
 when `allow_plaintext` is set. Escape any user-supplied value per RFC 4515
 before placing it in a filter. See
-[ADR-0032](../../adr/0032-native-ldap-host-functions.md) for the design.
+[ADR-0032](https://github.com/barbacane-dev/barbacane/blob/main/adr/0032-native-ldap-host-functions.md) for the design.
 
 ### WASI
 
@@ -810,7 +815,7 @@ Your plugin exceeded resource limits or panicked. Check logs for details. Common
 
 ### Unknown capability
 
-You're using a host function not declared in `plugin.toml`. Add it to `capabilities.host_functions`.
+You're using a host function not declared in `plugin.toml`. Add it to `capabilities.host_functions`. A name in `host_functions` that is not a capability fails compilation with `E1049`.
 
 ### Unsupported import (E1043)
 

@@ -10,9 +10,11 @@ The gateway answers an error with an RFC 9457 problem (`application/problem+json
 | `urn:barbacane:error:method-not-allowed` | 405 | An operation serves the path, not with this method; `Allow` lists the methods |
 | `urn:barbacane:error:misdirected` | 421 | `barbacane dev` does not answer for the request's `Host`: it answers an IP address, `localhost` and names under it, and the names `--allowed-hosts` lists |
 | `urn:barbacane:error:bad-request` | 400 | The request cannot be read: a malformed path, header or parameter, or a request a dispatcher cannot forward |
-| `urn:barbacane:error:validation-failed` | 400 | The request does not satisfy the operation's parameters or request body schema; `errors` lists each violation |
+| `urn:barbacane:error:validation-failed` | 400 | The request does not satisfy the operation's parameters or request body schema; `detail` names the first violation, and under `--dev` `errors` lists the violations of the first location that fails |
 | `urn:barbacane:error:request-timeout` | 408 | The request body did not arrive in time |
 | `urn:barbacane:error:payload-too-large` | 413 | The request body is larger than `--max-body-size`, or than `request-size-limit` allows |
+| `urn:barbacane:error:uri-too-long` | 414 | The request's path and query are longer than `--max-uri-length` |
+| `urn:barbacane:error:unsupported-media-type` | 415 | The request body's content type is none the operation's `content` declares |
 | `urn:barbacane:error:header-fields-too-large` | 431 | More header lines than `--max-headers`, or one larger than `--max-header-size` |
 | `urn:barbacane:error:waf-blocked` | 403, or the status the rule sets | A WAF rule blocked the request |
 | `urn:barbacane:error:internal-error` | 500 | The gateway or a plugin failed |
@@ -42,16 +44,12 @@ The gateway answers an error with an RFC 9457 problem (`application/problem+json
 | `urn:barbacane:error:payload-too-large` | 413 | `request-size-limit` | The request body is larger than the plugin allows |
 | `urn:barbacane:error:response-transform-failed` | 502 | `response-transformer` | The upstream response could not be transformed |
 | `urn:barbacane:error:bad-request` | 400 | `http-upstream`, `s3`, `ws-upstream` | The request cannot be forwarded as it is |
-| `urn:barbacane:error:upstream-unavailable` | 502, 503 | `http-upstream`, `s3`, `ws-upstream` | The upstream could not be reached or answered with an error |
-| `urn:barbacane:error:upstream-timeout` | 504 | `http-upstream` | The upstream did not answer in time |
+| `urn:barbacane:error:upstream-unavailable` | 502, 503 | `http-upstream`, `lambda`, `s3`, `ws-upstream` | The upstream could not be reached or answered with an error |
+| `urn:barbacane:error:upstream-timeout` | 504 | `http-upstream`, `lambda` | The upstream did not answer in time |
 | `urn:barbacane:error:internal-error` | 500 | the dispatchers | The plugin failed |
-| `urn:barbacane:error:kafka-publish-failed` | 502 | `kafka` | The broker refused the message |
-| `urn:barbacane:error:kafka-unavailable` | 503 | `kafka` | No broker could be reached |
-| `urn:barbacane:error:nats-publish-failed` | 502 | `nats` | The server refused the message |
-| `urn:barbacane:error:nats-unavailable` | 503 | `nats` | The server could not be reached |
+| `urn:barbacane:error:kafka-publish-failed` | 502 | `kafka` | The message was not published: the broker refused it, could not be reached, or did not answer within 15 seconds |
+| `urn:barbacane:error:nats-publish-failed` | 502 | `nats` | The message was not published: the server refused it or could not be reached |
 | `urn:barbacane:error:lambda-invocation-failed` | 502 | `lambda` | The function failed or answered something the plugin cannot read |
-| `urn:barbacane:error:lambda-unavailable` | 503 | `lambda` | The function could not be reached |
-| `urn:barbacane:error:lambda-timeout` | 504 | `lambda` | The function did not answer in time |
 
 ## Types an operator names
 
@@ -59,4 +57,4 @@ The gateway answers an error with an RFC 9457 problem (`application/problem+json
 
 A custom plugin may answer with a type from this list when it means the same thing, or with a URN or URL of its own; it does not add names under `urn:barbacane:error:`.
 
-The control plane's REST API answers with the problem types its [OpenAPI spec](cli.md#full-api-specification) describes.
+The control plane's REST API answers with the problem types its [guide lists](../guide/control-plane.md#error-types).

@@ -73,8 +73,11 @@ pub struct LdapAuth {
     #[serde(default = "default_group_filter")]
     group_filter: String,
 
-    /// Attribute naming a group entry in group-search mode.
-    #[serde(default = "default_group_name_attr")]
+    /// Attribute naming a group entry in group-search mode. Empty, the
+    /// default, names a group by its DN, as the user entry's membership
+    /// attribute does; a name taken from an attribute matches a group of that
+    /// name anywhere under `group_base_dn`.
+    #[serde(default)]
     group_name_attr: String,
 
     /// Emit the first RDN value of each group DN instead of the full DN. Off
@@ -117,10 +120,6 @@ fn default_group_attr() -> String {
 
 fn default_group_filter() -> String {
     "(member={dn})".to_string()
-}
-
-fn default_group_name_attr() -> String {
-    "cn".to_string()
 }
 
 fn default_true() -> bool {
@@ -336,12 +335,21 @@ impl LdapAuth {
                 .group_filter
                 .replace("{dn}", &ldap::escape_filter_value(&user.dn))
                 .replace("{username}", &ldap::escape_filter_value(username));
+            // `1.1` asks for no attribute: a group named by its DN needs none.
+            let attribute = if self.group_name_attr.is_empty() {
+                "1.1".to_string()
+            } else {
+                self.group_name_attr.clone()
+            };
             let request = SearchRequest::new(service.clone(), &self.group_base_dn, filter)
-                .attributes([self.group_name_attr.clone()]);
+                .attributes([attribute]);
             let entries = directory::search(&request).map_err(map_search_error)?;
             entries
                 .iter()
                 .map(|e| {
+                    if self.group_name_attr.is_empty() {
+                        return self.group_name(&e.dn);
+                    }
                     e.first(&self.group_name_attr)
                         .map(str::to_string)
                         .unwrap_or_else(|| self.group_name(&e.dn))
@@ -1014,7 +1022,7 @@ mod tests {
         assert_eq!(p.user_attr, "uid");
         assert_eq!(p.group_attr, "memberOf");
         assert_eq!(p.group_filter, "(member={dn})");
-        assert_eq!(p.group_name_attr, "cn");
+        assert!(p.group_name_attr.is_empty());
         assert!(!p.group_name_from_dn);
         assert!(p.required_groups.is_empty());
         assert_eq!(p.timeout, 5.0);
@@ -1203,6 +1211,53 @@ mod tests {
                 format!("cn=admins,ou=groups,{BASE}"),
                 format!("cn=dev,ou=groups,{BASE}")
             ]
+        );
+    }
+
+    /// In group-search mode too, a group is its DN by default: a group named
+    /// like a required one, created elsewhere under the search base, grants
+    /// nothing.
+    #[test]
+    fn group_search_names_groups_by_dn_by_default() {
+        seed_directory();
+        DIRECTORY.with(|d| {
+            d.borrow_mut().entries.push(MockEntry {
+                dn: format!("cn=admins,ou=rogue,{BASE}"),
+                password: String::new(),
+                attrs: attrs(&[
+                    ("cn", &["admins"]),
+                    ("member", &[&format!("uid=bob,ou=people,{BASE}")]),
+                ]),
+            });
+        });
+        let mut p = plugin_with_defaults();
+        p.group_base_dn = BASE.to_string();
+        p.required_groups = vec![format!("cn=admins,ou=groups,{BASE}")];
+
+        let req = expect_continue(p.on_request(request(Some(&basic("alice", "wonderland")))));
+        let header = req.headers.get("x-auth-consumer-groups").unwrap();
+        assert_eq!(
+            groups::decode(header),
+            [
+                format!("cn=admins,ou=groups,{BASE}"),
+                format!("cn=dev,ou=groups,{BASE}")
+            ]
+        );
+        let refused = expect_short_circuit(p.on_request(request(Some(&basic("bob", "builder")))));
+        assert_eq!(refused.status, 403);
+    }
+
+    /// A naming attribute set explicitly names groups by its value.
+    #[test]
+    fn group_search_names_groups_by_an_attribute_when_set() {
+        seed_directory();
+        let mut p = plugin_with_defaults();
+        p.group_base_dn = format!("ou=groups,{BASE}");
+        p.group_name_attr = "cn".to_string();
+        let req = expect_continue(p.on_request(request(Some(&basic("alice", "wonderland")))));
+        assert_eq!(
+            req.headers.get("x-auth-consumer-groups").unwrap(),
+            "admins,dev"
         );
     }
 

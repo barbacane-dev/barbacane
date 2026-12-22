@@ -2497,6 +2497,90 @@ async fn test_a_dot_segment_never_reaches_the_upstream() {
     );
 }
 
+/// A HEAD request served by a GET operation reaches the plugins and the
+/// upstream as HEAD, so the upstream sends no body and policies can tell it
+/// from GET.
+#[tokio::test]
+async fn test_a_head_request_reaches_the_upstream_as_head() {
+    use wiremock::matchers::any;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let upstream = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&upstream)
+        .await;
+    let (_tmp, spec) = upstream_paths_spec(&upstream.uri());
+    let gateway = TestGateway::from_spec(spec.to_str().unwrap())
+        .await
+        .expect("failed to start gateway");
+
+    let response = reqwest::Client::new()
+        .head(format!("{}/files/report", gateway.base_url()))
+        .send()
+        .await
+        .expect("HEAD request");
+    assert_eq!(response.status(), 200);
+    let methods: Vec<String> = upstream
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|r| r.method.to_string())
+        .collect();
+    assert_eq!(methods, ["HEAD"]);
+}
+
+/// A `%` that starts no escape is data: the escapes after it never join it
+/// into a `.` or `..` segment, so the upstream receives the percent sign and
+/// never a path that climbs out of the routed one.
+#[tokio::test]
+async fn test_a_percent_sign_that_starts_no_escape_never_forms_a_dot_segment() {
+    use wiremock::matchers::any;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let upstream = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+        .mount(&upstream)
+        .await;
+    let (_tmp, spec) = upstream_paths_spec(&upstream.uri());
+    let gateway = TestGateway::from_spec(spec.to_str().unwrap())
+        .await
+        .expect("failed to start gateway");
+    let port = gateway.port();
+
+    let targets = [
+        "/wild/%2%65%2%65/secret",
+        "/wild/.%2%65/secret",
+        "/wild/%%32%65%%32%65/secret",
+        "/files/%2%65%2%65",
+        "/raw/%2%65%2%65/admin/users",
+    ];
+    let mut statuses = Vec::new();
+    for target in targets {
+        statuses.push((target, raw_get_status(port, target).await));
+    }
+    let received = received_targets(&upstream).await;
+    for target in &received {
+        assert!(
+            !target
+                .split('/')
+                .any(|segment| segment == "." || segment == "..")
+                && !["/secret", "/admin/users", "/public", "/"].contains(&target.as_str()),
+            "the upstream received {target}, outside the routed path"
+        );
+    }
+    for (target, status) in statuses {
+        assert_eq!(status, 200, "{target}");
+    }
+    assert_eq!(
+        received.len(),
+        targets.len(),
+        "the upstream received {received:?}"
+    );
+}
+
 /// A path rewrite that consumes the leading `/` still reaches the upstream
 /// as a path under its URL, never as text after its host and port.
 #[tokio::test]

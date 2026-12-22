@@ -11,6 +11,8 @@ Complete reference for all `x-barbacane-*` OpenAPI extensions.
 | [`x-barbacane-waf`](#x-barbacane-waf) | Root | No | Web application firewall rule set and policy |
 | [`x-barbacane-allow-encoded-slashes`](#x-barbacane-allow-encoded-slashes) | Root / Operation | No | Let a path parameter hold an encoded `/` or `\` |
 
+The lifecycle extensions `x-deprecation` and `x-sunset`, on an operation, set the `Deprecation` and `Sunset` response headers; the [spec configuration guide](../guide/spec-configuration.md#api-lifecycle) describes them, and a value that is not a date fails compilation with `E1018`.
+
 Any other `x-barbacane-*` key fails compilation with `E1015`, which names each one: a misspelled `x-barbacane-middlewares` would otherwise leave its operations without their middlewares, authentication included.
 
 ---
@@ -196,7 +198,7 @@ Config values can reference secrets instead of hardcoding sensitive data. Secret
 | Scheme | Example | Description |
 |--------|---------|-------------|
 | `env://` | `env://API_KEY` | Read from environment variable |
-| `file://` | `file:///etc/secrets/key` | Read from file (content trimmed) |
+| `file://` | `file:///etc/secrets/key` | Read from a file inside `BARBACANE_SECRETS_DIR` (content trimmed) |
 
 **Example with secret reference:**
 ```yaml
@@ -337,7 +339,8 @@ Declares the web application firewall for the whole API: the rule set directory,
 
 ```yaml
 x-barbacane-waf:
-  ruleset: string              # Required. Directory of SecLang .conf files, in the rule set folder
+  enabled: boolean             # Optional (default: true). false turns the WAF off; ruleset is then not required
+  ruleset: string              # Required unless enabled is false. Directory of SecLang .conf files, in the rule set folder
   paranoia_level: integer      # Optional. 1-4 (default: 1)
   mode: string                 # Optional. blocking | detection-only
   thresholds:
@@ -405,10 +408,10 @@ Reads the bearer token from `Authorization`. For keys published at a JWKS URL, u
     fail_open: false       # Optional: admit requests when the limiter cannot answer (default: refuse with 503)
 ```
 
-Returns IETF draft-ietf-httpapi-ratelimit-headers compliant headers:
+An allowed response carries `X-RateLimit-Policy`, `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset`. A `429` carries the IETF draft-ietf-httpapi-ratelimit-headers headers instead:
 - `RateLimit-Policy`: Policy description (e.g., `default;q=100;w=60`)
 - `RateLimit`: Current limit status; `reset` is the seconds until a request is admitted again
-- `Retry-After`: Seconds until quota reset (only on 429)
+- `Retry-After`: Seconds until quota reset
 
 ### cors
 

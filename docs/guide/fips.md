@@ -165,4 +165,4 @@ The `reqwest` and `tokio-tungstenite` crates also use rustls for outbound TLS. S
 - [rustls FIPS documentation](https://rustls.dev/docs/manual/_06_fips/index.html)
 - [aws-lc-rs GitHub](https://github.com/aws/aws-lc-rs)
 - [AWS-LC FIPS 140-3 certification announcement](https://aws.amazon.com/blogs/security/aws-lc-is-now-fips-140-3-certified/)
-- [ADR-0019: Packaging and Release Strategy](../../adr/0019-packaging-and-release-strategy.md) — documents the aws-lc-rs backend choice
+- [ADR-0019: Packaging and Release Strategy](https://github.com/barbacane-dev/barbacane/blob/main/adr/0019-packaging-and-release-strategy.md) — documents the aws-lc-rs backend choice

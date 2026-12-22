@@ -227,7 +227,6 @@ impl KafkaDispatcher {
     fn error_response(&self, status: u16, title: &str, detail: &str) -> Response {
         let error_type = match status {
             502 => "urn:barbacane:error:kafka-publish-failed",
-            503 => "urn:barbacane:error:kafka-unavailable",
             _ => "urn:barbacane:error:internal-error",
         };
 

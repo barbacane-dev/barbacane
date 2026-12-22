@@ -633,7 +633,7 @@ enum Commands {
     Dev {
         /// Listen address. Loopback by default: the dev server shows error
         /// details, loads unsigned artifacts and calls plaintext upstreams.
-        #[arg(long, default_value = "127.0.0.1:8080")]
+        #[arg(long, default_value = "127.0.0.1:8080", value_parser = parse_listen_address)]
         listen: String,
 
         /// Path to barbacane.yaml manifest.
@@ -717,7 +717,7 @@ enum Commands {
         artifact_dir: Option<String>,
 
         /// Listen address.
-        #[arg(long, default_value = "0.0.0.0:8080")]
+        #[arg(long, default_value = "0.0.0.0:8080", value_parser = parse_listen_address)]
         listen: String,
 
         /// Enable development mode (verbose errors, detailed logs).
@@ -790,17 +790,17 @@ enum Commands {
 
         /// Path to TLS certificate file (PEM format).
         /// If provided, --tls-key must also be specified.
-        #[arg(long)]
+        #[arg(long, requires = "tls_key")]
         tls_cert: Option<String>,
 
         /// Path to TLS private key file (PEM format).
         /// If provided, --tls-cert must also be specified.
-        #[arg(long)]
+        #[arg(long, requires = "tls_cert")]
         tls_key: Option<String>,
 
         /// Minimum TLS version (1.2 or 1.3). Post-quantum key exchange needs
         /// TLS 1.3; 1.2 also admits clients that cannot use it. Requires --tls-cert.
-        #[arg(long, default_value = "1.3", requires = "tls_cert")]
+        #[arg(long, default_value = "1.3", requires = "tls_cert", value_parser = ["1.2", "1.3"])]
         tls_min_version: String,
 
         /// Key exchange and cipher suites the listener accepts:
@@ -877,7 +877,7 @@ enum Commands {
 
         /// Project ID (UUID) for control plane registration.
         /// Required if --control-plane is specified.
-        #[arg(long)]
+        #[arg(long, value_parser = parse_project_id)]
         project_id: Option<String>,
 
         /// API key for control plane authentication.
@@ -1713,6 +1713,9 @@ impl Gateway {
             || req.uri().path().to_string(),
             |pq| pq.as_str().to_string(),
         );
+        // An HTTP/2 request's host, from `:authority`: the WAF shows it as the
+        // Host header an HTTP/1.1 client sends.
+        let authority = req.uri().authority().map(|a| a.as_str().to_string());
         let path = req.uri().path().to_string();
         let query_string = req.uri().query().map(|s| s.to_string());
         let method = req.method().clone();
@@ -1773,9 +1776,16 @@ impl Gateway {
             }
         }
 
+        // Routing, the plugins and the upstream all see the canonical path, so
+        // an escaped or doubled spelling cannot route to one operation and be
+        // judged or served as another.
+        let canonical = barbacane_lib::validator::canonical_path(&path);
+
         // A `.` or `..` segment, in any spelling, would name another path to
         // a dispatcher or upstream that resolves it than the route matched.
-        if barbacane_lib::validator::has_dot_segment(&path) {
+        if barbacane_lib::validator::has_dot_segment(&path)
+            || barbacane_lib::validator::has_dot_segment(&canonical)
+        {
             let response = self.bad_request_response("the path holds a `.` or `..` segment");
             self.record_request_metrics(
                 &method_str,
@@ -1793,10 +1803,7 @@ impl Gateway {
             )));
         }
 
-        // Routing, the plugins and the upstream all see the canonical path, so
-        // an escaped or doubled spelling cannot route to one operation and be
-        // judged or served as another.
-        let path = barbacane_lib::validator::canonical_path(&path);
+        let path = canonical;
 
         // Check URI length limit early
         if let Err(e) = self.limits.validate_uri(&uri_string) {
@@ -2219,6 +2226,7 @@ impl Gateway {
                         stage.inspect_request(
                             &method_str,
                             &uri_string,
+                            authority.as_deref(),
                             waf_protocol,
                             &waf_headers,
                             &body_bytes,
@@ -2359,6 +2367,7 @@ impl Gateway {
                 let response: Response<AnyBody> = self
                     .dispatch(
                         operation,
+                        &method_str,
                         &path,
                         params,
                         query_string,
@@ -2366,6 +2375,9 @@ impl Gateway {
                         &headers,
                         client_ip,
                         upgrade_handle,
+                        in_flight
+                            .as_ref()
+                            .map(|in_flight| Arc::clone(&in_flight.admission)),
                     )
                     .await?;
 
@@ -2542,6 +2554,7 @@ impl Gateway {
     async fn dispatch(
         &self,
         operation: &CompiledOperation,
+        method: &str,
         request_path: &str,
         params: Vec<(String, String)>,
         query_string: Option<String>,
@@ -2549,6 +2562,7 @@ impl Gateway {
         headers: &HashMap<String, String>,
         client_ip: Option<IpAddr>,
         upgrade_handle: Option<PendingUpgrade>,
+        admission: Option<Admission>,
     ) -> Result<Response<AnyBody>, Infallible> {
         let dispatch = &operation.dispatch;
 
@@ -2570,9 +2584,10 @@ impl Gateway {
             Some(request_body.to_vec())
         };
 
-        // The body travels via the side-channel, not in JSON.
-        let mut plugin_request =
-            barbacane_wasm::Request::new(operation.method.clone(), request_path).with_client_ip(
+        // The body travels via the side-channel, not in JSON. Plugins see the
+        // request's own method: a HEAD served by a GET operation stays HEAD.
+        let mut plugin_request = barbacane_wasm::Request::new(method.to_string(), request_path)
+            .with_client_ip(
                 client_ip
                     .map(|ip| ip.to_string())
                     .unwrap_or_else(|| "0.0.0.0".to_string()),
@@ -2632,6 +2647,7 @@ impl Gateway {
                 middleware_instances,
                 middleware_context,
                 upgrade_handle,
+                admission,
             )
             .await
         {
@@ -3018,6 +3034,7 @@ impl Gateway {
         middleware_instances: Vec<barbacane_wasm::PluginInstance>,
         middleware_context: barbacane_wasm::RequestContext,
         upgrade_handle: Option<PendingUpgrade>,
+        admission: Option<Admission>,
     ) -> Result<Response<AnyBody>, Response<Full<Bytes>>> {
         use barbacane_wasm::StreamEvent;
         use futures_util::stream;
@@ -3071,7 +3088,9 @@ impl Gateway {
         let mut dispatch_span = barbacane_telemetry::tracing::start_dispatch_span(plugin_name);
         let (dispatch_metrics, dispatcher) = (Arc::clone(&self.metrics), plugin_name.to_string());
         let dispatch_started = Instant::now();
+        let dispatch_admission = admission.clone();
         let mut wasm_handle = tokio::task::spawn_blocking(move || {
+            let _admission = dispatch_admission;
             let _entered = span.enter();
             let result = instance.dispatch(&request_json);
             if result.is_err() {
@@ -3160,7 +3179,9 @@ impl Gateway {
                 let wh = wasm_handle;
                 let metrics = Arc::clone(&self.metrics);
                 let span = tracing::Span::current();
+                let task_admission = admission.clone();
                 background().spawn(async move {
+                    let _admission = task_admission;
                     match wh.await {
                         Ok((Ok(_), _, _, Some(last_http), _, post_ctx))
                             if !middleware_instances.is_empty() =>
@@ -3684,12 +3705,13 @@ impl Gateway {
             .expect("valid response")
     }
 
-    /// Build a 400 validation error response (RFC 9457).
+    /// Build a validation error response (RFC 9457): 400, or 414 and 415 for
+    /// the URI limit and an undeclared media type.
     fn validation_error_response(&self, errors: &[ValidationError2]) -> Response<Full<Bytes>> {
         let problem = ProblemDetails::validation_error(errors, self.dev_mode);
 
         Response::builder()
-            .status(StatusCode::BAD_REQUEST)
+            .status(StatusCode::from_u16(problem.status).unwrap_or(StatusCode::BAD_REQUEST))
             .header("content-type", "application/problem+json")
             .body(Full::new(Bytes::from(problem.to_json())))
             .expect("valid response")
@@ -5514,6 +5536,19 @@ async fn run_dev(
         }
     };
 
+    // Registered before the listener is bound, so a signal sent once the
+    // "listening on" line is out shuts the server down gracefully.
+    let signals = match ShutdownSignals::register() {
+        Ok(signals) => signals,
+        Err(e) => {
+            eprintln!(
+                "barbacane dev: failed to register the shutdown signals: {}",
+                e
+            );
+            return ExitCode::from(1);
+        }
+    };
+
     let listener = match TcpListener::bind(addr).await {
         Ok(l) => l,
         Err(e) => {
@@ -5531,7 +5566,7 @@ async fn run_dev(
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
     let shutdown_tx_clone = shutdown_tx.clone();
     tokio::spawn(async move {
-        let _ = wait_for_shutdown_signal().await;
+        signals.recv().await;
         eprintln!("\nbarbacane dev: shutting down...");
         let _ = shutdown_tx_clone.send(true);
     });
@@ -5894,8 +5929,13 @@ fn parse_max_requests_in_flight(value: &str) -> Result<usize, String> {
 #[derive(Clone)]
 struct InFlight {
     cap: Arc<tokio::sync::Semaphore>,
-    admission: Arc<std::sync::OnceLock<tokio::sync::OwnedSemaphorePermit>>,
+    admission: Admission,
 }
+
+/// A request's place under `--max-requests-in-flight`, set once it is
+/// admitted. Every task that runs plugins for the request holds a clone, so the
+/// place is free only when the last of them ends, not when the client leaves.
+type Admission = Arc<std::sync::OnceLock<tokio::sync::OwnedSemaphorePermit>>;
 
 /// Default size of the plugin instance pool, in instances alive at once.
 /// Override with `--plugin-instance-pool` or `BARBACANE_PLUGIN_INSTANCE_POOL`.
@@ -5903,6 +5943,21 @@ const DEFAULT_PLUGIN_INSTANCE_POOL: u32 = 1000;
 
 /// `--plugin-instance-pool`: a whole number, 0 for no pool. An empty value is
 /// the default.
+/// `--project-id`: a UUID.
+fn parse_project_id(value: &str) -> Result<String, String> {
+    uuid::Uuid::parse_str(value)
+        .map(|_| value.to_string())
+        .map_err(|_| "expected a UUID".to_string())
+}
+
+/// `--listen`: an IP address and a port.
+fn parse_listen_address(value: &str) -> Result<String, String> {
+    value
+        .parse::<SocketAddr>()
+        .map(|_| value.to_string())
+        .map_err(|_| "expected an IP address and a port, such as 0.0.0.0:8080".to_string())
+}
+
 fn parse_plugin_instance_pool(value: &str) -> Result<u32, String> {
     if value.is_empty() {
         return Ok(DEFAULT_PLUGIN_INSTANCE_POOL);
@@ -6315,6 +6370,16 @@ async fn run_serve(
         }
     };
 
+    // Registered before the listener is bound, so a signal sent once the
+    // "listening on" line is out drains the gateway gracefully.
+    let signals = match ShutdownSignals::register() {
+        Ok(signals) => signals,
+        Err(e) => {
+            eprintln!("error: failed to register the shutdown signals: {}", e);
+            return ExitCode::from(1);
+        }
+    };
+
     // Bind the listener
     let listener = match TcpListener::bind(addr).await {
         Ok(l) => l,
@@ -6394,7 +6459,7 @@ async fn run_serve(
     // Spawn signal handler task
     let shutdown_tx_clone = shutdown_tx.clone();
     tokio::spawn(async move {
-        let _ = wait_for_shutdown_signal().await;
+        signals.recv().await;
         eprintln!("barbacane: received shutdown signal, draining connections...");
         let _ = shutdown_tx_clone.send(true);
     });
@@ -6916,26 +6981,43 @@ fn retire(gateway: Arc<Gateway>) {
     tokio::task::spawn_blocking(move || drop(gateway));
 }
 
-/// Wait for shutdown signal (SIGTERM or SIGINT).
-async fn wait_for_shutdown_signal() {
+/// SIGTERM and SIGINT (Ctrl-C where there are no signals). Each is
+/// registered when this is created, so one that arrives before `recv` is
+/// awaited is not lost and still starts a graceful shutdown.
+struct ShutdownSignals {
     #[cfg(unix)]
-    {
-        use tokio::signal::unix::{signal, SignalKind};
+    terminate: tokio::signal::unix::Signal,
+    #[cfg(unix)]
+    interrupt: tokio::signal::unix::Signal,
+}
 
-        let mut sigterm = signal(SignalKind::terminate()).expect("failed to register SIGTERM");
-        let mut sigint = signal(SignalKind::interrupt()).expect("failed to register SIGINT");
+impl ShutdownSignals {
+    fn register() -> std::io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{signal, SignalKind};
+            Ok(Self {
+                terminate: signal(SignalKind::terminate())?,
+                interrupt: signal(SignalKind::interrupt())?,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(Self {})
+        }
+    }
 
+    #[cfg(unix)]
+    async fn recv(mut self) {
         tokio::select! {
-            _ = sigterm.recv() => {}
-            _ = sigint.recv() => {}
+            _ = self.terminate.recv() => {}
+            _ = self.interrupt.recv() => {}
         }
     }
 
     #[cfg(not(unix))]
-    {
-        tokio::signal::ctrl_c()
-            .await
-            .expect("failed to register ctrl+c handler");
+    async fn recv(self) {
+        let _ = tokio::signal::ctrl_c().await;
     }
 }
 
@@ -7215,7 +7297,7 @@ async fn run(matches: clap::ArgMatches) -> ExitCode {
                     eprintln!(
                         "error: --control-plane, --project-id, and --api-key must all be specified together"
                     );
-                    return ExitCode::from(1);
+                    return ExitCode::from(2);
                 }
             };
 
@@ -7231,11 +7313,11 @@ async fn run(matches: clap::ArgMatches) -> ExitCode {
                     eprintln!(
                         "error: connected mode needs --artifact-dir (BARBACANE_ARTIFACT_DIR) or --artifact"
                     );
-                    return ExitCode::from(1);
+                    return ExitCode::from(2);
                 }
                 (None, None, None) => {
                     eprintln!("error: --artifact is required without --control-plane");
-                    return ExitCode::from(1);
+                    return ExitCode::from(2);
                 }
             };
 
@@ -7505,21 +7587,7 @@ fn max_upstream_response_bytes(value: Option<&str>) -> Result<usize, String> {
 /// hash covers the files whose shape changed. That names the wrong cause and
 /// sends the operator looking for tampering.
 fn check_artifact_version(found: u32) -> Result<(), String> {
-    let oldest = barbacane_compiler::OLDEST_ARTIFACT_VERSION;
-    let newest = barbacane_compiler::ARTIFACT_VERSION;
-    if found > newest {
-        return Err(format!(
-            "artifact format version {found} is newer than this build reads (up to version \
-             {newest}): it was compiled by a newer barbacane. Upgrade the data plane."
-        ));
-    }
-    if found < oldest {
-        return Err(format!(
-            "artifact format version {found} is older than this build reads (from version \
-             {oldest}). Recompile the spec with this version of barbacane."
-        ));
-    }
-    Ok(())
+    barbacane_compiler::check_format_version(found).map_err(|e| e.to_string())
 }
 
 /// The limits one plugin runs with: those it declares, the defaults for the
@@ -7946,6 +8014,21 @@ mod listener_checks_tests {
         assert!(open_file_limit_too_low(1024, Some(1024)));
         assert!(!open_file_limit_too_low(1024, Some(1025)));
         assert!(!open_file_limit_too_low(10_000, None));
+    }
+}
+
+#[cfg(test)]
+mod capability_list_tests {
+    /// The compiler checks a plugin's declared capabilities against its list
+    /// and the data plane grants them from its own: both name the same
+    /// capabilities.
+    #[test]
+    fn the_compiler_and_the_data_plane_know_the_same_capabilities() {
+        let mut compiler = barbacane_compiler::manifest::KNOWN_CAPABILITIES.to_vec();
+        let mut data_plane = barbacane_wasm::KNOWN_CAPABILITIES.to_vec();
+        compiler.sort_unstable();
+        data_plane.sort_unstable();
+        assert_eq!(compiler, data_plane);
     }
 }
 

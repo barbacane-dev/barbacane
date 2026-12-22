@@ -1,6 +1,6 @@
 //! `--max-headers` and `--max-header-size` are the limits a request meets on
 //! HTTP/1.1 and HTTP/2 alike, and a request over either is answered 431. A URI
-//! longer than `--max-uri-length` is answered 400.
+//! longer than `--max-uri-length` is answered 414 (`uri-too-long`).
 
 use barbacane_test::TestGateway;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -152,7 +152,7 @@ async fn get(client: &reqwest::Client, gateway: &TestGateway, path: &str) -> (u1
 }
 
 #[tokio::test]
-async fn a_uri_longer_than_the_limit_answers_400() {
+async fn a_uri_longer_than_the_limit_answers_414() {
     let gateway =
         TestGateway::from_spec_with_args(&fixture("minimal.yaml"), &["--max-uri-length", "64"])
             .await
@@ -162,8 +162,12 @@ async fn a_uri_longer_than_the_limit_answers_400() {
     for (name, client) in [("HTTP/1.1", http1()), ("HTTP/2", http2())] {
         assert_eq!(get(&client, &gateway, &within).await.0, 200, "{name}");
         let (status, problem) = get(&client, &gateway, &format!("{within}b")).await;
-        assert_eq!(status, 400, "{name}: {problem}");
+        assert_eq!(status, 414, "{name}: {problem}");
         assert!(problem.contains("URI too long"), "{name}: {problem}");
+        assert!(
+            problem.contains("urn:barbacane:error:uri-too-long"),
+            "{name}: {problem}"
+        );
     }
 
     let gateway = TestGateway::from_spec(&fixture("minimal.yaml"))
@@ -175,7 +179,7 @@ async fn a_uri_longer_than_the_limit_answers_400() {
         200,
         "8192 is the default"
     );
-    assert_eq!(get(&http1(), &gateway, &format!("{within}b")).await.0, 400);
+    assert_eq!(get(&http1(), &gateway, &format!("{within}b")).await.0, 414);
 }
 
 /// A request framed by both `Content-Length` and `Transfer-Encoding` is read

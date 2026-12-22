@@ -184,7 +184,7 @@ Files retain their original names.
 | 8 | 1.0.0-rc.1, rc.2 | The MCP configuration is out of `artifact_hash`; a 1.0 data plane refuses it |
 | 1 to 7 | 0.x | Earlier formats; a 1.0 data plane refuses them |
 
-A 1.x data plane loads every format from 10 up to the one its own compiler writes. An artifact's plugins must also be built for the gateway's plugin ABI, ABI 2 in 1.x; the plugins 1.0.0-rc.3 bundled were built for ABI 1.
+A 1.x data plane loads every format from 10 up to the one its own compiler writes. It reads the format version before anything else in the manifest, so it refuses a format it does not read with the message to recompile or to upgrade, whatever else that format changed. An artifact's plugins must also be built for the gateway's plugin ABI, ABI 2 in 1.x; the plugins 1.0.0-rc.3 bundled were built for ABI 1.
 
 ## Inspecting Artifacts
 
@@ -302,7 +302,8 @@ barbacane compile \
 aws s3 cp dist/gateway-${VERSION}.bca s3://artifacts/
 
 # Deploy
-ssh prod "barbacane serve --artifact /opt/barbacane/gateway.bca --admin-bind 0.0.0.0:8081 --admin-allowed-hosts gateway"
+# The admin listener (/metrics, /provenance) is unauthenticated: bind it to a private interface
+ssh prod "barbacane serve --artifact /opt/barbacane/gateway.bca --admin-bind 10.0.0.5:8081 --admin-allowed-hosts gateway"
 
 # Verify provenance on running gateway
 curl -s http://gateway:8081/provenance | jq '.artifact_hash'
