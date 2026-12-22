@@ -27,7 +27,7 @@ impl Page {
 }
 
 pub use api_keys::ApiKeysRepository;
-pub use artifacts::ArtifactsRepository;
+pub use artifacts::{ArtifactsRepository, CompiledArtifact};
 pub use compilations::CompilationsRepository;
 pub use data_planes::DataPlanesRepository;
 pub use models::*;
