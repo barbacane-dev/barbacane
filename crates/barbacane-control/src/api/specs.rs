@@ -308,6 +308,8 @@ pub async fn get_spec_compliance(
 /// A plugin reference extracted from x-barbacane-* extensions.
 struct PluginUsage {
     name: String,
+    /// The version an `@version` suffix pins, if any.
+    version: Option<String>,
     used_as: &'static str, // "middleware" or "dispatcher"
     location: String,
     config: serde_json::Value,
@@ -321,6 +323,24 @@ fn normalize_plugin_name(name: &str) -> String {
     }
 }
 
+/// The version an `@version` suffix pins, if any.
+fn pinned_version(name: &str) -> Option<String> {
+    name.split_once('@').map(|(_, version)| version.to_string())
+}
+
+/// A version's numeric parts, for picking the highest: `1.10.0` above
+/// `1.9.2`. A pre-release suffix is ignored; a part that is not a number
+/// counts as 0.
+fn version_order(version: &str) -> Vec<u64> {
+    version
+        .split(['-', '+'])
+        .next()
+        .unwrap_or_default()
+        .split('.')
+        .map(|part| part.parse().unwrap_or(0))
+        .collect()
+}
+
 /// Extract all plugin references from a parsed spec with their usage context.
 fn extract_plugin_usages(spec: &barbacane_compiler::ApiSpec) -> Vec<PluginUsage> {
     let mut usages = Vec::new();
@@ -329,6 +349,7 @@ fn extract_plugin_usages(spec: &barbacane_compiler::ApiSpec) -> Vec<PluginUsage>
     for mw in spec.global_middlewares.iter().filter(|m| m.enabled) {
         usages.push(PluginUsage {
             name: normalize_plugin_name(&mw.name),
+            version: pinned_version(&mw.name),
             used_as: "middleware",
             location: "global middlewares".to_string(),
             config: mw.config.clone(),
@@ -341,6 +362,7 @@ fn extract_plugin_usages(spec: &barbacane_compiler::ApiSpec) -> Vec<PluginUsage>
         if let Some(dispatch) = &op.dispatch {
             usages.push(PluginUsage {
                 name: normalize_plugin_name(&dispatch.name),
+                version: pinned_version(&dispatch.name),
                 used_as: "dispatcher",
                 location: op_loc.clone(),
                 config: dispatch.config.clone(),
@@ -351,6 +373,7 @@ fn extract_plugin_usages(spec: &barbacane_compiler::ApiSpec) -> Vec<PluginUsage>
             for mw in middlewares.iter().filter(|m| m.enabled) {
                 usages.push(PluginUsage {
                     name: normalize_plugin_name(&mw.name),
+                    version: pinned_version(&mw.name),
                     used_as: "middleware",
                     location: op_loc.clone(),
                     config: mw.config.clone(),
@@ -394,28 +417,27 @@ pub async fn check_spec_compliance(
             return vec![];
         }
     };
-    let registry: HashMap<&str, RegistryEntry<'_>> = all_plugins
-        .iter()
-        .map(|p| {
-            (
-                p.name.as_str(),
-                RegistryEntry {
-                    plugin_type: p.plugin_type.as_str(),
-                    config_schema: &p.config_schema,
-                },
-            )
-        })
-        .collect();
+    // Every registered version of each plugin, by name.
+    let mut versions: HashMap<&str, Vec<(&str, RegistryEntry<'_>)>> = HashMap::new();
+    for p in &all_plugins {
+        versions.entry(p.name.as_str()).or_default().push((
+            p.version.as_str(),
+            RegistryEntry {
+                plugin_type: p.plugin_type.as_str(),
+                config_schema: &p.config_schema,
+            },
+        ));
+    }
 
-    // Optionally load project-enabled plugins
-    let enabled_in_project: Option<HashSet<String>> = if let Some(pid) = project_id {
+    // Optionally load project-enabled plugins, with the version each enables
+    let enabled_in_project: Option<HashMap<String, String>> = if let Some(pid) = project_id {
         let repo = ProjectPluginConfigsRepository::new(pool.clone());
         match repo.list_for_project(pid).await {
             Ok(configs) => Some(
                 configs
                     .into_iter()
                     .filter(|c| c.enabled)
-                    .map(|c| c.plugin_name)
+                    .map(|c| (c.plugin_name, c.plugin_version))
                     .collect(),
             ),
             Err(e) => {
@@ -432,7 +454,7 @@ pub async fn check_spec_compliance(
 
     for usage in &usages {
         // W1001: unknown plugin
-        if !registry.contains_key(usage.name.as_str()) {
+        let Some(registered) = versions.get(usage.name.as_str()) else {
             if warned_once.insert(format!("unknown:{}", usage.name)) {
                 warnings.push(ComplianceWarning {
                     code: "W1001".to_string(),
@@ -441,9 +463,27 @@ pub async fn check_spec_compliance(
                 });
             }
             continue;
-        }
+        };
 
-        let entry = &registry[usage.name.as_str()];
+        // The version the spec pins, else the one the project enables, else
+        // the highest registered: the version the compilation uses.
+        let wanted = usage.version.as_deref().or_else(|| {
+            enabled_in_project
+                .as_ref()
+                .and_then(|enabled| enabled.get(&usage.name))
+                .map(String::as_str)
+        });
+        let entry = match wanted.and_then(|v| registered.iter().find(|(version, _)| *version == v))
+        {
+            Some((_, entry)) => entry,
+            None => match registered
+                .iter()
+                .max_by_key(|(version, _)| version_order(version))
+            {
+                Some((_, entry)) => entry,
+                None => continue,
+            },
+        };
 
         // W1002: type mismatch
         if entry.plugin_type != usage.used_as {
@@ -459,7 +499,7 @@ pub async fn check_spec_compliance(
 
         // W1003: not enabled in project
         if let Some(ref enabled) = enabled_in_project {
-            if !enabled.contains(&usage.name)
+            if !enabled.contains_key(&usage.name)
                 && warned_once.insert(format!("project:{}", usage.name))
             {
                 warnings.push(ComplianceWarning {
@@ -681,5 +721,86 @@ mod tests {
         let usages = extract_plugin_usages(&spec);
         assert_eq!(usages.len(), 1);
         assert_eq!(usages[0].config, config);
+    }
+}
+
+#[cfg(test)]
+mod compliance_tests {
+    use super::*;
+
+    /// The warnings check the version the compilation uses: the spec's pin,
+    /// else the one the project enables, else the highest registered (by its
+    /// numbers: 1.10.0 above 1.9.0).
+    #[tokio::test]
+    async fn compliance_checks_the_version_compiled() {
+        let Some(pool) = crate::api::test_pool().await else {
+            eprintln!("skip: no database");
+            return;
+        };
+        let name = format!("probe-{}", Uuid::new_v4().simple());
+        for (version, kind, required) in [
+            ("1.0.0", "middleware", "a"),
+            ("1.10.0", "middleware", "b"),
+            ("1.9.0", "dispatcher", "c"),
+        ] {
+            PluginsRepository::new(pool.clone())
+                .create(crate::db::NewPlugin {
+                    name: name.clone(),
+                    version: version.into(),
+                    plugin_type: kind.into(),
+                    description: None,
+                    capabilities: serde_json::json!([]),
+                    config_schema: serde_json::json!({ "type": "object", "required": [required] }),
+                    wasm_binary: b"\0asm\x01\0\0\0".to_vec(),
+                    sha256: "0".repeat(64),
+                })
+                .await
+                .expect("register");
+        }
+        let spec = |entry: &str, config: &str| {
+            barbacane_compiler::parse_spec(&format!(
+                "openapi: 3.1.0\ninfo: {{ title: t, version: '1' }}\nx-barbacane-middlewares:\n  - name: {entry}\n    config: {config}\npaths: {{}}\n"
+            ))
+            .expect("spec")
+        };
+        let codes = |warnings: Vec<ComplianceWarning>| {
+            warnings.into_iter().map(|w| w.code).collect::<Vec<_>>()
+        };
+        let none: Vec<String> = Vec::new();
+
+        let highest = check_spec_compliance(&spec(&name, "{ b: 1 }"), &pool, None).await;
+        assert_eq!(codes(highest), none, "the highest, 1.10.0, needs b");
+        let wrong = check_spec_compliance(&spec(&name, "{ a: 1 }"), &pool, None).await;
+        assert_eq!(codes(wrong), ["W1004"]);
+        let pinned =
+            check_spec_compliance(&spec(&format!("{name}@1.0.0"), "{ a: 1 }"), &pool, None).await;
+        assert_eq!(codes(pinned), none, "the pin, 1.0.0, needs a");
+
+        let project = crate::db::ProjectsRepository::new(pool.clone())
+            .create(crate::db::NewProject {
+                name: format!("compliance-{}", Uuid::new_v4().simple()),
+                description: None,
+            })
+            .await
+            .expect("project");
+        ProjectPluginConfigsRepository::new(pool.clone())
+            .create(
+                project.id,
+                crate::db::NewProjectPluginConfig {
+                    plugin_name: name.clone(),
+                    plugin_version: "1.9.0".into(),
+                    enabled: true,
+                    limits: None,
+                },
+            )
+            .await
+            .expect("enable");
+        let enabled =
+            check_spec_compliance(&spec(&name, "{ c: 1 }"), &pool, Some(project.id)).await;
+        assert_eq!(
+            codes(enabled),
+            ["W1002"],
+            "the project's 1.9.0 is a dispatcher"
+        );
     }
 }

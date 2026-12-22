@@ -151,3 +151,46 @@ impl ApiKeysRepository {
         .await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A revoked key's name is free for a new key of the project; two keys
+    /// that are not revoked cannot share one.
+    #[tokio::test]
+    async fn a_revoked_key_name_can_be_used_again() {
+        let Some(pool) = crate::api::test_pool().await else {
+            eprintln!("skip: no database");
+            return;
+        };
+        let project = crate::db::ProjectsRepository::new(pool.clone())
+            .create(crate::db::NewProject {
+                name: format!("keys-{}", Uuid::new_v4().simple()),
+                description: None,
+            })
+            .await
+            .expect("project");
+        let repo = ApiKeysRepository::new(pool.clone());
+        let new = || NewApiKey {
+            name: "ci".into(),
+            scopes: vec!["data-plane:connect".into()],
+            expires_at: None,
+        };
+        let first = repo.create(project.id, new()).await.expect("first key");
+        let duplicate = repo.create(project.id, new()).await;
+        assert!(
+            duplicate
+                .as_ref()
+                .err()
+                .and_then(|e| e.as_database_error())
+                .is_some_and(|e| e.is_unique_violation()),
+            "two live keys share a name: {:?}",
+            duplicate.map(|k| k.id)
+        );
+        repo.revoke(first.id).await.expect("revoke");
+        repo.create(project.id, new())
+            .await
+            .expect("the revoked key's name is free");
+    }
+}

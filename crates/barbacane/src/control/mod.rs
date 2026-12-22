@@ -998,6 +998,7 @@ mod tests {
             .iter()
             .any(|f| f.name == "file" && f.file && f.required));
         assert!(find("artifacts", "download").raw_response);
+        assert!(find("specs", "download-content").raw_response);
         let list = find("specs", "list");
         assert!(list
             .params

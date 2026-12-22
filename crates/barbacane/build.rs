@@ -199,13 +199,18 @@ fn body(spec: &Value, op: &Value) -> String {
     format!("Body::Json {{ required: {required} }}")
 }
 
-/// Whether the success response is something other than JSON (a download).
+/// Whether the success response is a file (a download): every media type is
+/// either not JSON or has a `format: binary` schema.
 fn raw_response(op: &Value) -> bool {
     let responses = op["responses"].as_object().into_iter().flatten();
     responses
         .filter(|(status, _)| status.starts_with('2'))
         .filter_map(|(_, r)| r["content"].as_object())
-        .any(|content| !content.keys().any(|m| m.contains("json")))
+        .any(|content| {
+            content.iter().all(|(media, body)| {
+                !media.contains("json") || body["schema"]["format"] == "binary"
+            })
+        })
 }
 
 fn resolve<'a>(spec: &'a Value, value: &'a Value) -> &'a Value {
