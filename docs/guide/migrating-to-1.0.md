@@ -1,6 +1,6 @@
 # Migrating from 0.12 to 1.0
 
-This guide takes a 0.12 deployment to 1.0.0-rc.1 and later. Each section names what changes, what to do, and how to tell it is done. The [stability policy](../reference/stability.md) applies from 1.0.0 on; 0.12 receives security fixes until 1.0.0 is released.
+This guide takes a 0.12 deployment to 1.0. Each section names what changes, what to do, and how to tell it is done. The [stability policy](../reference/stability.md) applies from 1.0.0 on; 0.12 receives no security fixes.
 
 Do the steps in this order: compile artifacts with the new compiler, then upgrade the data planes, each started on a 1.0 artifact, then the control plane, and deploy from the control plane once it runs 1.0. A 1.0 data plane refuses a 0.12 artifact and a 0.12 data plane cannot load a 1.0 one; a 1.0 data plane registers with a 0.12 control plane, while a 1.0 control plane refuses a 0.12 data plane's connection.
 
@@ -127,6 +127,10 @@ A parameter without `name` or `in`, with an `in` other than `path`, `query`, `he
 An `x-barbacane-waf` rule set must be in the rule set folder: the one `--waf-ruleset-root` or `BARBACANE_WAF_RULESET_ROOT` names, or else the folder of `barbacane.yaml`. A rule set elsewhere, such as an absolute path outside the project, fails compilation with `E1080`: name its folder with `--waf-ruleset-root`. On the control plane, set `BARBACANE_WAF_RULESET_ROOT` to the folder holding the rule sets specs name.
 
 `x-barbacane-dispatch` outside an operation, `x-barbacane-middlewares` anywhere but the document root and operations, and `x-barbacane-waf` anywhere but the document root fail compilation with `E1017`, on servers, webhooks and AsyncAPI channels, servers and messages as on path items; they had no effect. An unknown `x-barbacane-*` extension in any of those places fails compilation with `E1015`, where it was ignored: a misspelled extension no longer drops what it was meant to set, so remove or correct each one the error names. Every `x-barbacane-waf` key is checked (`E1080`): an unknown key or a value of the wrong type or out of range is refused, where it fell back to a default. An `x-sunset` that is not a date fails with `E1018`; a valid one is sent as a `Sunset` header even on an operation that is not deprecated. `x-barbacane-waf` `mode` is `blocking` or `detection-only`; `detection_only` and `detectiononly` fail with `E1080`. A middleware or dispatcher `config` that is not an object fails with `E1011` or `E1019`. An AsyncAPI operation on a channel without an `address` fails with `E1004`, where it was routed at the channel's key or at `/`.
+
+### Security alternatives the chain cannot honour are errors
+
+An operation's `security` list holds alternatives, any one of which authorizes the request, and the chain runs every authentication middleware. An operation that offers a token or a key, with a middleware for each, compiled and then demanded both; it now fails with `E1035`. Put credentials that are all required in one requirement (`- { bearerAuth: [], apiKeyAuth: [] }`), or remove the alternative the chain does not verify. An empty alternative (`{}`) or one naming only `mutualTLS` fails the same way when the chain authenticates, and so does an `apiKey` alternative in a header or query parameter the middleware does not read. In AsyncAPI, list a channel's `servers` so it reaches only the servers the chain authenticates.
 
 ### The Deprecation header is a date
 

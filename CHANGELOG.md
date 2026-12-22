@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-22
+
+The first stable release of Barbacane. From this release on, the [stability policy](https://github.com/barbacane-dev/barbacane/blob/v1.0.0/docs/reference/stability.md) applies: a spec, a plugin, an artifact, a script or a dashboard built against 1.x keeps working on a later 1.x, except where the policy says otherwise. The `latest` binaries and images, and the `1` and `1.0` image tags, point to this release.
+
+Coming from 0.12, the changes are in the release-candidate sections of the [changelog](https://github.com/barbacane-dev/barbacane/blob/v1.0.0/CHANGELOG.md), and the [migration guide](https://github.com/barbacane-dev/barbacane/blob/v1.0.0/docs/guide/migrating-to-1.0.md) gathers the breaking ones with what to do and in which order. 0.12 receives no security fixes; 45 advisories are fixed in 1.0 only, and the stability policy lists them.
+
+The changes since 1.0.0-rc.13 follow.
+
 ### Changed
 
 - **compiler**: an operation whose `security` list offers alternatives compiles only when every authentication middleware of its chain reads a credential of each alternative; otherwise it fails with the new code `E1035`. OpenAPI makes the list's requirements alternatives, any one of which authorizes the request, while the chain runs every middleware, so the gateway refused a request that carried only one of them. The empty alternative `{}` fails the same way when the chain authenticates, and so do an alternative naming only connection-level schemes (`mutualTLS`, an AsyncAPI broker mechanism such as SASL), which carries no credential a middleware reads, and an `apiKey` alternative in a header or query parameter the middleware is not configured to read. An AsyncAPI operation's alternatives are the schemes of the servers its channel reaches, a server declaring no security or only a broker mechanism included.
@@ -1535,7 +1543,8 @@ Headline: AI gateway extensions land — caller-owned model, glob-based dynamic 
 - Comprehensive documentation
 - GitHub Actions CI
 
-[Unreleased]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.13...HEAD
+[Unreleased]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.13...v1.0.0
 [1.0.0-rc.13]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.12...v1.0.0-rc.13
 [1.0.0-rc.12]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.11...v1.0.0-rc.12
 [1.0.0-rc.11]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.10...v1.0.0-rc.11

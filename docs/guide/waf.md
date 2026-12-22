@@ -161,7 +161,7 @@ roughly twice one with a single parameter.
 
 That is what a full rule set costs, and it is comparable to other CRS
 implementations, but it dominates any per-request budget it shares: spec
-validation is about 1.2 µs by comparison. Enable it where it earns its cost
+validation is about 1.3 µs by comparison. Enable it where it earns its cost
 rather than globally by reflex, and prefer a lower paranoia level over a higher
 one until you have tuned for false positives.
 
