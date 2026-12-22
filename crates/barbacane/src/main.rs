@@ -539,6 +539,11 @@ enum Commands {
     },
 
     /// Compile OpenAPI spec(s) into a .bca artifact.
+    ///
+    /// The artifact is signed with the key the BARBACANE_SIGNING_KEY
+    /// environment variable names, from `barbacane key generate`. Without it,
+    /// the artifact is unsigned, and `serve` loads it only with --dev or
+    /// --allow-unsigned and no pinned key.
     Compile {
         /// Input spec file(s) (YAML or JSON).
         /// If omitted, discovers specs from the manifest's `specs` folder.
@@ -4372,17 +4377,25 @@ fn run_validate(specs: &[String], output_format: &str) -> ExitCode {
         for op in &spec.operations {
             for served in barbacane_compiler::artifact::served_paths(&op.base_paths, &op.path) {
                 let key = barbacane_compiler::artifact::route_key(&served, &op.method);
-                let Some(other) = seen_routes.get(&key) else {
+                let message = if barbacane_compiler::artifact::is_reserved_route(&key.1) {
+                    format!(
+                        "routing conflict: {} {served} is under /__barbacane/, which the \
+                         gateway's own endpoints answer",
+                        op.method
+                    )
+                } else if let Some(other) = seen_routes.get(&key) {
+                    format!(
+                        "routing conflict: {} {served} and {other} are both the route {} {}",
+                        op.method, key.0, key.1
+                    )
+                } else {
                     seen_routes.insert(key, format!("{} {served} in '{spec_path}'", op.method));
                     continue;
                 };
                 if let Some(result) = results.iter_mut().find(|r| &r.file == spec_path) {
                     result.errors.push(ValidationIssue {
                         code: "E1010".to_string(),
-                        message: format!(
-                            "routing conflict: {} {served} and {other} are both the route {} {}",
-                            op.method, key.0, key.1
-                        ),
+                        message,
                         location: Some(format!("{}:{} {}", spec_path, op.path, op.method)),
                     });
                     result.valid = false;
@@ -5300,6 +5313,7 @@ fn run_compile(
     manifest_file: &str,
     options: CompileOptions,
 ) -> ExitCode {
+    init_cli_warnings();
     let output_path = Path::new(output);
 
     let manifest_path = Path::new(manifest_file);
@@ -5362,19 +5376,7 @@ fn run_compile(
 
     match result {
         Ok(compile_result) => {
-            // Print warnings if any
-            for warning in &compile_result.warnings {
-                eprintln!(
-                    "warning[{}]: {}{}",
-                    warning.code,
-                    warning.message,
-                    warning
-                        .location
-                        .as_ref()
-                        .map(|l| format!(" ({})", l))
-                        .unwrap_or_default()
-                );
-            }
+            print_compile_warnings(&compile_result.warnings);
 
             let manifest = &compile_result.manifest;
             let plugin_info = if manifest.plugins.is_empty() {
@@ -5389,12 +5391,34 @@ fn run_compile(
                 manifest.routes_count,
                 plugin_info
             );
+            if manifest.signature.is_none() {
+                eprintln!(
+                    "note: the artifact is unsigned; set BARBACANE_SIGNING_KEY to a key from \
+                     `barbacane key generate` to sign it"
+                );
+            }
             ExitCode::SUCCESS
         }
         Err(e) => {
             eprintln!("error: compilation failed: {}", e);
             ExitCode::from(1)
         }
+    }
+}
+
+/// Prints each compile warning to stderr as `warning[<code>]: <message>`.
+fn print_compile_warnings(warnings: &[barbacane_compiler::CompileWarning]) {
+    for warning in warnings {
+        eprintln!(
+            "warning[{}]: {}{}",
+            warning.code,
+            warning.message,
+            warning
+                .location
+                .as_ref()
+                .map(|l| format!(" ({})", l))
+                .unwrap_or_default()
+        );
     }
 }
 
@@ -5491,15 +5515,18 @@ async fn run_dev(
 
     let spec_refs: Vec<&Path> = spec_paths.iter().map(|p| p.as_path()).collect();
     let compile_start = Instant::now();
-    if let Err(e) = compile_with_manifest(
+    match compile_with_manifest(
         &spec_refs,
         &project_manifest,
         &manifest_dir,
         &temp_path,
         &compile_options,
     ) {
-        eprintln!("barbacane dev: compile error: {}", e);
-        return ExitCode::from(1);
+        Ok(result) => print_compile_warnings(&result.warnings),
+        Err(e) => {
+            eprintln!("barbacane dev: compile error: {}", e);
+            return ExitCode::from(1);
+        }
     }
     let compile_ms = compile_start.elapsed().as_millis();
 
@@ -5739,17 +5766,20 @@ async fn run_dev(
 
                 let spec_refs: Vec<&Path> = spec_paths.iter().map(|p| p.as_path()).collect();
                 let compile_start = Instant::now();
-                if let Err(e) = compile_with_manifest(
+                let warnings = match compile_with_manifest(
                     &spec_refs,
                     &project_manifest,
                     &manifest_dir,
                     &new_path,
                     &compile_options,
                 ) {
-                    eprintln!(" compile error: {}", e);
-                    eprintln!("barbacane dev: serving previous version");
-                    continue;
-                }
+                    Ok(result) => result.warnings,
+                    Err(e) => {
+                        eprintln!(" compile error: {}", e);
+                        eprintln!("barbacane dev: serving previous version");
+                        continue;
+                    }
+                };
 
                 // Load new gateway, off the async workers.
                 let carried = gateway.load().carried();
@@ -5788,6 +5818,7 @@ async fn run_dev(
                         eprintln!("barbacane dev: serving previous version");
                     }
                 }
+                print_compile_warnings(&warnings);
 
                 // Update watches if manifest changed (new plugins or specs folder).
                 if manifest_changed {
@@ -6876,12 +6907,8 @@ fn init_config(config: &serde_json::Value) -> Vec<u8> {
     serde_json::to_vec(config).unwrap_or_default()
 }
 
-/// Run the check command: load the artifact as `serve` does, then run each
-/// plugin's `init` with every configuration the routes give it.
-///
-/// Exit codes are those `serve` uses for the same failures: 1, and 13 when a
-/// secret does not resolve.
-fn run_check(artifact: &str, allow_unsigned: bool) -> ExitCode {
+/// Sends warnings a one-shot command logs, such as the compiler's, to stderr.
+fn init_cli_warnings() {
     let _ = tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
@@ -6889,6 +6916,15 @@ fn run_check(artifact: &str, allow_unsigned: bool) -> ExitCode {
         .with_target(false)
         .without_time()
         .try_init();
+}
+
+/// Run the check command: load the artifact as `serve` does, then run each
+/// plugin's `init` with every configuration the routes give it.
+///
+/// Exit codes are those `serve` uses for the same failures: 1, and 13 when a
+/// secret does not resolve.
+fn run_check(artifact: &str, allow_unsigned: bool) -> ExitCode {
+    init_cli_warnings();
 
     let path = Path::new(artifact);
     if !path.exists() {

@@ -1280,8 +1280,7 @@ fn compile_inner(
             let route_method = routed_method(&op.method);
             for served in served_paths(&op.base_paths, &op.path) {
                 let route_path = routed_path(&served);
-                // The gateway's built-in endpoints answer /__barbacane/*.
-                if route_path.split('/').nth(1) == Some(RESERVED_PATH_SEGMENT) {
+                if is_reserved_route(&route_path) {
                     return Err(CompileError::RoutingConflict(format!(
                         "{} {served} in '{spec_file}' is under /{RESERVED_PATH_SEGMENT}/, which \
                          the gateway's own endpoints answer",
@@ -2530,6 +2529,12 @@ fn routed_path(path: &str) -> String {
 /// path)`. Two operations with one key conflict (E1010).
 pub fn route_key(served_path: &str, method: &str) -> (String, String) {
     (routed_method(method).to_string(), routed_path(served_path))
+}
+
+/// Whether a routed path is under `/__barbacane/`, which the gateway's
+/// built-in endpoints answer, so no operation may be served there (E1010).
+pub fn is_reserved_route(route_path: &str) -> bool {
+    route_path.split('/').nth(1) == Some(RESERVED_PATH_SEGMENT)
 }
 
 /// The paths an operation is served at: `path` under each of `base_paths`,
