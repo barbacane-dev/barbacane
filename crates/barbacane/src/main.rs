@@ -1813,6 +1813,11 @@ impl Gateway {
 
         // Check URI length limit early
         if let Err(e) = self.limits.validate_uri(&uri_string) {
+            self.metrics.record_validation_failure(
+                &method_str,
+                UNMATCHED_ROUTE_LABEL,
+                &validation_error_reason(&e),
+            );
             let response = self.validation_error_response(&[e]);
             self.record_request_metrics(
                 &method_str,
@@ -1907,6 +1912,11 @@ impl Gateway {
 
         // Check header limits
         if let Some(e) = header_limit_error {
+            self.metrics.record_validation_failure(
+                &method_str,
+                UNMATCHED_ROUTE_LABEL,
+                &validation_error_reason(&e),
+            );
             let response = self.header_fields_too_large_response(&e);
             self.record_request_metrics(
                 &method_str,
@@ -1928,6 +1938,11 @@ impl Gateway {
         if let Some(content_length) = headers.get("content-length") {
             if let Ok(len) = content_length.parse::<usize>() {
                 if self.limits.validate_body_size(len).is_err() {
+                    self.metrics.record_validation_failure(
+                        &method_str,
+                        UNMATCHED_ROUTE_LABEL,
+                        "body_too_large",
+                    );
                     let response = self.payload_too_large_response(self.limits.max_body_size);
                     self.record_request_metrics(
                         &method_str,
@@ -6037,7 +6052,21 @@ const WEBSOCKET_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// a WebSocket relay it becomes.
 #[derive(Clone)]
 struct ConnectionPermit {
-    _permit: Arc<tokio::sync::OwnedSemaphorePermit>,
+    _slot: Arc<ConnectionSlot>,
+}
+
+/// A connection's place under `--max-connections` and in
+/// `barbacane_active_connections`, held until the connection and any
+/// WebSocket relay it became have both ended.
+struct ConnectionSlot {
+    _permit: tokio::sync::OwnedSemaphorePermit,
+    metrics: Arc<MetricsRegistry>,
+}
+
+impl Drop for ConnectionSlot {
+    fn drop(&mut self) {
+        self.metrics.connection_closed();
+    }
 }
 
 /// A WebSocket handshake hyper completes after the `101`, with the slot of the
@@ -6707,7 +6736,10 @@ async fn run_serve(
                     // Held for the connection's lifetime, and by a WebSocket
                     // relay the connection becomes; released when both end.
                     let permit = ConnectionPermit {
-                        _permit: Arc::new(permit),
+                        _slot: Arc::new(ConnectionSlot {
+                            _permit: permit,
+                            metrics: conn_metrics.clone(),
+                        }),
                     };
                     let activity = idle::Activity::new();
                     let service_activity = Arc::clone(&activity);
@@ -6843,8 +6875,8 @@ async fn run_serve(
                         }
                     }
 
-                    // Connection closed
-                    conn_metrics.connection_closed();
+                    // Connection closed; the gauge follows the slot, which a
+                    // WebSocket relay may still hold.
                     conn_counter.fetch_sub(1, Ordering::SeqCst);
                 });
             }

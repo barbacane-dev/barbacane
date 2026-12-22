@@ -104,7 +104,7 @@ them at WARN on every boot.
 
 ## Bodies the rule set cannot read
 
-A request body is parsed by its media type before the rules run: urlencoded and multipart forms, JSON and XML. In blocking mode, a body its parser cannot read (malformed JSON, a byte order mark, `NaN`, nesting deeper than 128 levels, a broken multipart body) is refused with `400`, reported under rule id 200002, since the rules have not inspected it and an application may read it all the same. Detection-only mode lets it through and records it.
+A request body is parsed by its media type before the rules run: urlencoded and multipart forms, JSON and XML. In blocking mode, a body its parser cannot read (malformed JSON, a byte order mark, `NaN`, nesting deeper than 128 levels, a broken multipart body) is refused with `400`, reported under rule id 200002, since the rules have not inspected it and an application may read it all the same. Detection-only mode lets it through and records it as a match of rule 200002, in `barbacane_waf_matched_total` and the audit record.
 
 ## Response-phase inspection
 

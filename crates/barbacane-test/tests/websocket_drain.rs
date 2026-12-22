@@ -153,6 +153,59 @@ async fn echo_upstream() -> (u16, tokio::sync::mpsc::UnboundedReceiver<Option<Cl
     (port, received)
 }
 
+/// A connection that became a WebSocket relay stays in
+/// `barbacane_active_connections` until the relay ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relayed_websocket_stays_an_active_connection() {
+    let (upstream, _closes) = echo_upstream().await;
+    let dir = tempfile::tempdir().expect("temp dir");
+    let artifact = ws_artifact(dir.path(), upstream);
+    let mut cmd = Command::new(binary());
+    cmd.arg("serve")
+        .arg("--artifact")
+        .arg(&artifact)
+        .args(["--listen", LISTEN_ANY_PORT, "--admin-bind", "127.0.0.1:0"])
+        .args(["--allow-unsigned", "--allow-plaintext-upstream"])
+        .env_remove("BARBACANE_TRUSTED_PUBKEY")
+        .env("BARBACANE_ALLOW_INTERNAL_EGRESS", "1");
+    let mut process = LoggedChild::spawn(&mut cmd).expect("spawn the gateway");
+    let port = process
+        .announced_port("barbacane: listening on", STARTUP_TIMEOUT)
+        .unwrap_or_else(|| panic!("the gateway did not start:\n{}", process.log().text()));
+    let admin = process
+        .announced_port("admin API on", STARTUP_TIMEOUT)
+        .unwrap_or_else(|| panic!("no admin API:\n{}", process.log().text()));
+    let active = || async {
+        let body = reqwest::get(format!("http://127.0.0.1:{admin}/metrics"))
+            .await
+            .expect("metrics")
+            .text()
+            .await
+            .expect("body");
+        body.lines()
+            .find_map(|line| line.strip_prefix("barbacane_active_connections "))
+            .and_then(|value| value.trim().parse::<f64>().ok())
+            .unwrap_or_else(|| panic!("no gauge:\n{body}"))
+    };
+
+    let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/ws"))
+        .await
+        .unwrap_or_else(|e| panic!("connect through the gateway: {e}\n{}", process.log().text()));
+    client.send(Message::text("hello")).await.expect("send");
+    tokio::time::timeout(Duration::from_secs(5), client.next())
+        .await
+        .expect("an echo in time");
+    assert_eq!(active().await, 1.0, "the relay's connection");
+
+    client.close(None).await.expect("close");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while active().await != 0.0 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(active().await, 0.0, "the relay ended");
+    process.kill_and_reap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn sigterm_closes_a_relayed_websocket_with_going_away() {
     let (upstream, mut upstream_closes) = echo_upstream().await;
