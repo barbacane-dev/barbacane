@@ -35,7 +35,7 @@
     },
     "jwks_refresh_seconds": {
       "type": "integer",
-      "description": "How often to refresh JWKS keys (seconds)",
+      "description": "How long the discovery document and the JWKS are used before they are fetched again (seconds). While the provider cannot be reached, the copy held serves for up to an hour longer.",
       "default": 300,
       "minimum": 10
     },

@@ -32,7 +32,8 @@ pub struct OidcAuth {
     #[serde(default = "default_clock_skew")]
     clock_skew_seconds: u64,
 
-    /// How often to refresh JWKS keys (seconds).
+    /// How long the discovery document and the JWKS are used before they are
+    /// fetched again (seconds).
     #[serde(default = "default_jwks_refresh")]
     jwks_refresh_seconds: u64,
 
@@ -118,11 +119,12 @@ fn percent_decode(input: &str) -> String {
 
 // --- Internal types ---
 
-/// Cached OIDC discovery document.
+/// Cached OIDC discovery document with fetch timestamp.
 #[derive(Clone, Deserialize, Serialize)]
 struct DiscoveryDoc {
     issuer: String,
     jwks_uri: String,
+    fetched_at: u64,
 }
 
 /// Cached JWKS keys with fetch timestamp.
@@ -130,6 +132,44 @@ struct DiscoveryDoc {
 struct JwksCache {
     keys: Vec<Jwk>,
     fetched_at: u64,
+}
+
+/// How long past `jwks_refresh_seconds` a copy of the discovery document or
+/// the JWKS still serves while the provider cannot be reached.
+const STALE_SECS: u64 = 3600;
+
+/// How long a failed fetch is remembered: requests in that window make no
+/// fetch of their own.
+const RETRY_SECS: u32 = 10;
+
+/// A document kept in the host cache, with the time it was fetched.
+trait Fetched: Serialize + serde::de::DeserializeOwned {
+    fn fetched_at(&self) -> u64;
+}
+
+impl Fetched for DiscoveryDoc {
+    fn fetched_at(&self) -> u64 {
+        self.fetched_at
+    }
+}
+
+impl Fetched for JwksCache {
+    fn fetched_at(&self) -> u64 {
+        self.fetched_at
+    }
+}
+
+/// Where the fetch of a cached document stands, kept beside it in the host
+/// cache so that concurrent requests do not all fetch it.
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum FetchState {
+    /// A request is fetching the document.
+    Running,
+    /// The last fetch succeeded.
+    Done,
+    /// The last fetch failed, for `reason`.
+    Failed { reason: String },
 }
 
 /// A JSON Web Key.
@@ -608,41 +648,37 @@ impl OidcAuth {
         }
     }
 
-    /// Ensure OIDC discovery document is fetched.
+    /// Ensure the OIDC discovery document is at hand.
     fn ensure_discovery(&mut self) -> Result<(), OidcError> {
         if self.discovery.is_some() {
             return Ok(());
         }
-        if let Some(doc) = shared_cache::get::<DiscoveryDoc>(&self.discovery_key()) {
-            self.discovery = Some(doc);
-            return Ok(());
-        }
+        let doc = self
+            .cached(&self.discovery_key(), || self.fetch_discovery())
+            .map_err(OidcError::DiscoveryFailed)?;
+        self.discovery = Some(doc);
+        Ok(())
+    }
 
+    /// Fetch the discovery document from the provider.
+    fn fetch_discovery(&self) -> Result<DiscoveryDoc, String> {
         let url = format!(
             "{}/.well-known/openid-configuration",
             self.issuer_url.trim_end_matches('/')
         );
-
-        let (status, body) = self.http_get(&url).map_err(OidcError::DiscoveryFailed)?;
-
+        let (status, body) = self.http_get(&url)?;
         if status != 200 {
-            return Err(OidcError::DiscoveryFailed(format!("status {}", status)));
+            return Err(format!("status {status}"));
         }
-
-        let body = body.ok_or_else(|| OidcError::DiscoveryFailed("empty response".to_string()))?;
-
-        let doc: DiscoveryResponse = serde_json::from_slice(&body)
-            .map_err(|e| OidcError::DiscoveryFailed(format!("invalid JSON: {}", e)))?;
+        let body = body.ok_or_else(|| "empty response".to_string())?;
+        let doc: DiscoveryResponse =
+            serde_json::from_slice(&body).map_err(|e| format!("invalid JSON: {e}"))?;
         self.check_discovered_issuer(&doc.issuer)?;
-
-        let doc = DiscoveryDoc {
+        Ok(DiscoveryDoc {
             issuer: doc.issuer,
             jwks_uri: doc.jwks_uri,
-        };
-        shared_cache::set(&self.discovery_key(), &doc, self.cache_ttl());
-        self.discovery = Some(doc);
-
-        Ok(())
+            fetched_at: current_timestamp(),
+        })
     }
 
     /// A discovery document names the issuer it was fetched for, `issuer_url`
@@ -650,7 +686,7 @@ impl OidcAuth {
     /// trailing `/` aside: a provider reached by an internal URL may name
     /// either. Otherwise its `jwks_uri` and the tokens it vouches for are
     /// another issuer's.
-    fn check_discovered_issuer(&self, discovered: &str) -> Result<(), OidcError> {
+    fn check_discovered_issuer(&self, discovered: &str) -> Result<(), String> {
         let discovered_issuer = discovered.trim_end_matches('/');
         let configured =
             std::iter::once(self.issuer_url.as_str()).chain(self.issuer_override.as_deref());
@@ -660,13 +696,113 @@ impl OidcAuth {
         {
             Ok(())
         } else {
-            Err(OidcError::DiscoveryFailed(format!(
+            Err(format!(
                 "the discovery document names issuer {discovered:?}, not {}",
                 configured
                     .map(|issuer| format!("{issuer:?}"))
                     .collect::<Vec<_>>()
                     .join(" or ")
-            )))
+            ))
+        }
+    }
+
+    /// Ensure the JWKS is at hand.
+    fn ensure_jwks(&mut self) -> Result<(), OidcError> {
+        if self.jwks_cache.is_some() {
+            return Ok(());
+        }
+        let uri = self.jwks_uri()?;
+        let jwks = self
+            .cached(&Self::jwks_key(&uri), || self.fetch_jwks(&uri))
+            .map_err(OidcError::JwksFetchFailed)?;
+        self.jwks_cache = Some(jwks);
+        Ok(())
+    }
+
+    /// The `jwks_uri` the discovery document names.
+    fn jwks_uri(&self) -> Result<String, OidcError> {
+        self.discovery
+            .as_ref()
+            .map(|d| d.jwks_uri.clone())
+            .ok_or_else(|| OidcError::JwksFetchFailed("no discovery document".to_string()))
+    }
+
+    /// Fetch the JWKS from `jwks_uri`.
+    fn fetch_jwks(&self, jwks_uri: &str) -> Result<JwksCache, String> {
+        let (status, body) = self.http_get(jwks_uri)?;
+        if status != 200 {
+            return Err(format!("status {status}"));
+        }
+        let body = body.ok_or_else(|| "empty response".to_string())?;
+        let doc: JwksDocument =
+            serde_json::from_slice(&body).map_err(|e| format!("invalid JSON: {e}"))?;
+        Ok(JwksCache {
+            keys: doc.keys,
+            fetched_at: current_timestamp(),
+        })
+    }
+
+    /// The document under `key` in the host cache, fetched again once it is
+    /// older than `jwks_refresh_seconds`. Up to [`STALE_SECS`] past that, the
+    /// copy serves without a fetch while another request fetches the
+    /// document or for [`RETRY_SECS`] after a fetch failed, and serves when
+    /// this request's fetch fails. Without a copy, a failure remembered is
+    /// returned without a fetch.
+    fn cached<T: Fetched>(
+        &self,
+        key: &str,
+        fetch: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let now = current_timestamp();
+        let age = |doc: &T| now.saturating_sub(doc.fetched_at());
+        let held = shared_cache::get::<T>(key)
+            .filter(|doc| age(doc) < self.jwks_refresh_seconds.saturating_add(STALE_SECS));
+        let state = || shared_cache::get::<FetchState>(&Self::fetch_key(key));
+        let Some(doc) = held else {
+            if let Some(FetchState::Failed { reason }) = state() {
+                return Err(reason);
+            }
+            return self.fetch_and_keep(key, fetch);
+        };
+        if age(&doc) < self.jwks_refresh_seconds
+            || matches!(
+                state(),
+                Some(FetchState::Running | FetchState::Failed { .. })
+            )
+        {
+            return Ok(doc);
+        }
+        self.fetch_and_keep(key, fetch).or_else(|reason| {
+            barbacane_plugin_sdk::log::warn(&format!(
+                "oidc-auth: {key} could not be fetched again ({reason}); the copy fetched {} s ago serves",
+                age(&doc)
+            ));
+            Ok(doc)
+        })
+    }
+
+    /// Fetch the document under `key` and keep it in the host cache, with the
+    /// fetch's state beside it.
+    fn fetch_and_keep<T: Fetched>(
+        &self,
+        key: &str,
+        fetch: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let state_key = Self::fetch_key(key);
+        shared_cache::set(&state_key, &FetchState::Running, self.fetch_ttl());
+        match fetch() {
+            Ok(doc) => {
+                shared_cache::set(key, &doc, self.cache_ttl());
+                shared_cache::set(&state_key, &FetchState::Done, RETRY_SECS);
+                Ok(doc)
+            }
+            Err(reason) => {
+                let failed = FetchState::Failed {
+                    reason: reason.clone(),
+                };
+                shared_cache::set(&state_key, &failed, RETRY_SECS);
+                Err(reason)
+            }
         }
     }
 
@@ -680,65 +816,30 @@ impl OidcAuth {
         format!("jwks:{jwks_uri}")
     }
 
-    /// How long the host cache keeps the discovery document and the JWKS.
+    /// Host cache key of the state of the fetch of the document under `key`.
+    fn fetch_key(key: &str) -> String {
+        format!("fetch:{key}")
+    }
+
+    /// How long the host cache keeps the discovery document and the JWKS:
+    /// `jwks_refresh_seconds`, then [`STALE_SECS`] in which a copy serves only
+    /// when it cannot be fetched again.
     fn cache_ttl(&self) -> u32 {
-        self.jwks_refresh_seconds.clamp(1, u64::from(u32::MAX)) as u32
+        self.jwks_refresh_seconds
+            .saturating_add(STALE_SECS)
+            .min(u64::from(u32::MAX)) as u32
     }
 
-    /// Ensure JWKS is fetched and not expired.
-    fn ensure_jwks(&mut self) -> Result<(), OidcError> {
-        let now = current_timestamp();
-
-        if let Some(cache) = &self.jwks_cache {
-            if now.saturating_sub(cache.fetched_at) < self.jwks_refresh_seconds {
-                return Ok(());
-            }
-        }
-        if let Some(uri) = self.discovery.as_ref().map(|d| d.jwks_uri.clone()) {
-            if let Some(cached) = shared_cache::get::<JwksCache>(&Self::jwks_key(&uri)) {
-                if now.saturating_sub(cached.fetched_at) < self.jwks_refresh_seconds {
-                    self.jwks_cache = Some(cached);
-                    return Ok(());
-                }
-            }
-        }
-
-        self.refresh_jwks(now)
+    /// How long a running fetch keeps other requests holding a copy from
+    /// fetching: the HTTP timeout and a second.
+    fn fetch_ttl(&self) -> u32 {
+        (self.timeout.ceil().clamp(0.0, 3600.0) as u32).saturating_add(1)
     }
 
-    /// Refresh the JWKS cache.
-    fn refresh_jwks(&mut self, now: u64) -> Result<(), OidcError> {
-        let jwks_uri = self
-            .discovery
-            .as_ref()
-            .map(|d| d.jwks_uri.clone())
-            .ok_or_else(|| OidcError::JwksFetchFailed("no discovery document".to_string()))?;
-
-        let (status, body) = self
-            .http_get(&jwks_uri)
-            .map_err(OidcError::JwksFetchFailed)?;
-
-        if status != 200 {
-            return Err(OidcError::JwksFetchFailed(format!("status {}", status)));
-        }
-
-        let body = body.ok_or_else(|| OidcError::JwksFetchFailed("empty response".to_string()))?;
-
-        let doc: JwksDocument = serde_json::from_slice(&body)
-            .map_err(|e| OidcError::JwksFetchFailed(format!("invalid JSON: {}", e)))?;
-
-        let cache = JwksCache {
-            keys: doc.keys,
-            fetched_at: now,
-        };
-        shared_cache::set(&Self::jwks_key(&jwks_uri), &cache, self.cache_ttl());
-        self.jwks_cache = Some(cache);
-
-        Ok(())
-    }
-
-    /// Refresh the JWKS once on a `kid` miss (provider key rotation), rate-limited
-    /// so a stream of unknown-`kid` tokens can't hammer the provider's JWKS URI.
+    /// Refresh the JWKS once on a `kid` miss (provider key rotation), unless
+    /// it was fetched in the last 10 seconds or a fetch failed in the last
+    /// [`RETRY_SECS`], so a stream of unknown-`kid` tokens can't hammer the
+    /// provider's JWKS URI.
     fn refresh_jwks_on_miss(&mut self) -> Result<(), OidcError> {
         const MIN_REFRESH_ON_MISS_SECS: u64 = 10;
         let now = current_timestamp();
@@ -749,7 +850,16 @@ impl OidcAuth {
         if refreshed_recently {
             return Ok(());
         }
-        self.refresh_jwks(now)
+        let uri = self.jwks_uri()?;
+        let key = Self::jwks_key(&uri);
+        if let Some(FetchState::Failed { reason }) = shared_cache::get(&Self::fetch_key(&key)) {
+            return Err(OidcError::JwksFetchFailed(reason));
+        }
+        let jwks = self
+            .fetch_and_keep(&key, || self.fetch_jwks(&uri))
+            .map_err(OidcError::JwksFetchFailed)?;
+        self.jwks_cache = Some(jwks);
+        Ok(())
     }
 
     /// Find a key in the JWKS by kid and algorithm compatibility.
@@ -1215,6 +1325,7 @@ mod tests {
         let doc = DiscoveryDoc {
             issuer: first.issuer_url.clone(),
             jwks_uri: "https://idp.example/jwks".to_string(),
+            fetched_at: 990,
         };
         shared_cache::set(&first.discovery_key(), &doc, first.cache_ttl());
         let jwks = JwksCache {
@@ -1230,12 +1341,136 @@ mod tests {
         fresh.ensure_jwks().expect("JWKS from the host cache");
         assert_eq!(fresh.jwks_cache.as_ref().map(|c| c.fetched_at), Some(990));
 
-        // A cached JWKS older than jwks_refresh_seconds is not used.
+        // A copy older than jwks_refresh_seconds is fetched again. Natively
+        // the fetch fails, so the copy serves and the failure is kept.
         mock_time::set_mock_timestamp(990 + fresh.jwks_refresh_seconds);
         let mut late = create_test_config();
         late.ensure_discovery()
-            .expect("discovery from the host cache");
-        assert!(late.ensure_jwks().is_err(), "a stale JWKS triggers a fetch");
+            .expect("the discovery copy serves when the fetch fails");
+        late.ensure_jwks()
+            .expect("the JWKS copy serves when the fetch fails");
+        assert!(matches!(
+            fetch_state(&OidcAuth::jwks_key(&doc.jwks_uri)),
+            Some(FetchState::Failed { .. })
+        ));
+    }
+
+    /// The state of the fetch of the document under `key`.
+    fn fetch_state(key: &str) -> Option<FetchState> {
+        shared_cache::get(&OidcAuth::fetch_key(key))
+    }
+
+    /// A config whose discovery is done, and the host cache key of its JWKS.
+    fn discovered_config() -> (OidcAuth, String) {
+        let mut config = create_test_config();
+        let jwks_uri = "https://idp.example/jwks".to_string();
+        config.discovery = Some(DiscoveryDoc {
+            issuer: config.issuer_url.clone(),
+            jwks_uri: jwks_uri.clone(),
+            fetched_at: 0,
+        });
+        (config, OidcAuth::jwks_key(&jwks_uri))
+    }
+
+    /// Past jwks_refresh_seconds, a copy serves without a fetch while another
+    /// request fetches the document or after a fetch failed. Natively a fetch
+    /// fails, so a state left as set proves no fetch was made.
+    #[test]
+    fn an_expired_copy_serves_without_a_fetch_while_one_runs_or_after_a_failure() {
+        shared_cache::host::clear();
+        let (config, key) = discovered_config();
+        mock_time::set_mock_timestamp(1_000 + config.jwks_refresh_seconds);
+        let copy = JwksCache {
+            keys: vec![create_test_jwk_ec()],
+            fetched_at: 1_000,
+        };
+        shared_cache::set(&key, &copy, config.cache_ttl());
+
+        for state in [
+            FetchState::Running,
+            FetchState::Failed {
+                reason: "earlier".to_string(),
+            },
+        ] {
+            let expected = serde_json::to_string(&state).unwrap();
+            shared_cache::set(&OidcAuth::fetch_key(&key), &state, RETRY_SECS);
+            let mut request = discovered_config().0;
+            request.ensure_jwks().expect("the copy serves");
+            assert_eq!(request.jwks_cache.map(|c| c.fetched_at), Some(1_000));
+            let after = serde_json::to_string(&fetch_state(&key)).unwrap();
+            assert_eq!(after, expected, "no fetch was made");
+        }
+
+        // Once the last fetch succeeded, an expired copy is fetched again.
+        shared_cache::set(&OidcAuth::fetch_key(&key), &FetchState::Done, RETRY_SECS);
+        discovered_config()
+            .0
+            .ensure_jwks()
+            .expect("the copy serves");
+        assert!(matches!(
+            fetch_state(&key),
+            Some(FetchState::Failed { reason }) if reason == "connection failed"
+        ));
+    }
+
+    /// Without a copy, a failed fetch is remembered: the requests that follow
+    /// answer its reason without fetching.
+    #[test]
+    fn without_a_copy_a_failed_fetch_is_remembered() {
+        shared_cache::host::clear();
+        let (mut config, key) = discovered_config();
+        let result = config.ensure_jwks();
+        assert!(
+            matches!(result, Err(OidcError::JwksFetchFailed(ref r)) if r == "connection failed")
+        );
+        assert!(matches!(fetch_state(&key), Some(FetchState::Failed { .. })));
+
+        let remembered = FetchState::Failed {
+            reason: "remembered".to_string(),
+        };
+        shared_cache::set(&OidcAuth::fetch_key(&key), &remembered, RETRY_SECS);
+        let result = discovered_config().0.ensure_jwks();
+        assert!(matches!(result, Err(OidcError::JwksFetchFailed(ref r)) if r == "remembered"));
+
+        let mut fresh = create_test_config();
+        shared_cache::set(
+            &OidcAuth::fetch_key(&fresh.discovery_key()),
+            &remembered,
+            RETRY_SECS,
+        );
+        let result = fresh.ensure_discovery();
+        assert!(matches!(result, Err(OidcError::DiscoveryFailed(ref r)) if r == "remembered"));
+
+        // A kid miss does not fetch again while the failure is remembered.
+        let (mut config, _) = discovered_config();
+        config.jwks_cache = Some(JwksCache {
+            keys: vec![],
+            fetched_at: 0,
+        });
+        mock_time::set_mock_timestamp(1_000);
+        let result = config.refresh_jwks_on_miss();
+        assert!(matches!(result, Err(OidcError::JwksFetchFailed(ref r)) if r == "remembered"));
+    }
+
+    /// A copy older than jwks_refresh_seconds plus STALE_SECS does not serve.
+    #[test]
+    fn a_copy_past_the_stale_window_does_not_serve() {
+        shared_cache::host::clear();
+        let (mut config, key) = discovered_config();
+        let copy = JwksCache {
+            keys: vec![create_test_jwk_ec()],
+            fetched_at: 1_000,
+        };
+        shared_cache::set(&key, &copy, config.cache_ttl());
+        mock_time::set_mock_timestamp(1_000 + config.jwks_refresh_seconds + STALE_SECS - 1);
+        discovered_config()
+            .0
+            .ensure_jwks()
+            .expect("still within the window");
+        shared_cache::host::clear();
+        shared_cache::set(&key, &copy, config.cache_ttl());
+        mock_time::set_mock_timestamp(1_000 + config.jwks_refresh_seconds + STALE_SECS);
+        assert!(config.ensure_jwks().is_err(), "past the window");
     }
 
     #[test]
@@ -1607,6 +1842,7 @@ mod tests {
         config.discovery = Some(DiscoveryDoc {
             issuer: "https://auth.example.com".to_string(),
             jwks_uri: "https://auth.example.com/.well-known/jwks.json".to_string(),
+            fetched_at: 0,
         });
         let claims = JwtClaims {
             sub: Some("user123".to_string()),
@@ -1653,6 +1889,7 @@ mod tests {
         config.discovery = Some(DiscoveryDoc {
             issuer: "https://auth.example.com".to_string(),
             jwks_uri: "https://auth.example.com/.well-known/jwks.json".to_string(),
+            fetched_at: 0,
         });
         config.audience = Some("my-api".to_string());
 
@@ -1722,6 +1959,7 @@ mod tests {
         config.discovery = Some(DiscoveryDoc {
             issuer: "http://mock-oauth:8080/barbacane".to_string(),
             jwks_uri: "http://mock-oauth:8080/barbacane/jwks".to_string(),
+            fetched_at: 0,
         });
         config.issuer_override = Some("http://localhost:9099/barbacane".to_string());
 
@@ -1746,6 +1984,7 @@ mod tests {
         config.discovery = Some(DiscoveryDoc {
             issuer: "https://auth.example.com".to_string(),
             jwks_uri: "https://auth.example.com/.well-known/jwks.json".to_string(),
+            fetched_at: 0,
         });
 
         let claims = JwtClaims {
@@ -2006,6 +2245,7 @@ mod tests {
         config.discovery = Some(DiscoveryDoc {
             issuer: "http://idp/realm".to_string(),
             jwks_uri: "http://idp/realm/jwks".to_string(),
+            fetched_at: 0,
         });
         let claims = |iss: &str| JwtClaims {
             sub: Some("user123".to_string()),
