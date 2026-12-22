@@ -432,6 +432,13 @@ refused without a request (`HttpError::Unreachable`), and the refusal is logged.
 The host keeps a rotation and per-endpoint circuit breakers only for the pools
 the loaded configurations list.
 
+`host_http_stream`, which a dispatcher imports directly, sends the upstream's
+response to the client as it arrives. The request's `timeout_ms` bounds the
+wait for the response's headers and each wait for body data, not the stream:
+one that keeps sending lasts up to 24 hours. An upstream that fails, or sends
+nothing for `timeout_ms`, before its body ends aborts the client's response
+rather than ending it as if it were complete.
+
 The host sets `Host` from the URL and owns the message framing, so it drops
 these headers when a plugin sets them, on every call, pooled or streamed:
 `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`,

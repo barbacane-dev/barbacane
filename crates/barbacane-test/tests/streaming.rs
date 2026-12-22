@@ -331,6 +331,54 @@ async fn slow_sse_upstream(events: usize, gap: std::time::Duration) -> String {
     format!("http://127.0.0.1:{port}")
 }
 
+/// An upstream that sends one chunk of an SSE body, then closes the
+/// connection without the chunk that ends the body.
+async fn truncating_upstream() -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut request = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => request.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let event = "data: 0\n\n";
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n{:x}\r\n{event}\r\n",
+                    event.len()
+                );
+                let _ = stream.write_all(response.as_bytes()).await;
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            });
+        }
+    });
+    format!("http://127.0.0.1:{port}")
+}
+
+/// An upstream that fails mid-body aborts the client's response: the client
+/// sees a body that did not end, not a complete one.
+#[tokio::test]
+async fn an_upstream_failing_mid_body_aborts_the_response() {
+    let upstream = truncating_upstream().await;
+    let (_tmp, spec_path) = create_streaming_spec(&upstream);
+    let gateway = TestGateway::from_spec(spec_path.to_str().unwrap())
+        .await
+        .expect("failed to start gateway");
+
+    let resp = gateway.get("/stream").await.unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let body = resp.text().await;
+    assert!(body.is_err(), "the body ended as if complete: {body:?}");
+}
+
 /// The value of the first sample of `family` whose line contains every
 /// fragment.
 fn sample(body: &str, family: &str, fragments: &[&str]) -> Option<f64> {
