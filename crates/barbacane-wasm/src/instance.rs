@@ -73,6 +73,34 @@ fn wasi_clock_nanos(clock_id: i32) -> Option<u64> {
     }
 }
 
+/// How long a streamed response may wait for its client to take a chunk. A
+/// client that takes nothing for this long is treated as gone, so it cannot
+/// hold the call, its plugin instance and its request slot.
+pub const STREAM_SEND_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Send `event` to the client, giving up after `limit`: false when the client
+/// is gone or took nothing for that long, and the upstream read then stops.
+async fn send_within(
+    tx: &tokio::sync::mpsc::Sender<StreamEvent>,
+    event: StreamEvent,
+    limit: Duration,
+) -> bool {
+    match tokio::time::timeout(limit, tx.send(event)).await {
+        Ok(Ok(())) => true,
+        Ok(Err(_)) => {
+            tracing::debug!("host_http_stream: client went away, upstream read stopped");
+            false
+        }
+        Err(_) => {
+            tracing::warn!(
+                "host_http_stream: the client took no data for {}s, upstream read stopped",
+                limit.as_secs()
+            );
+            false
+        }
+    }
+}
+
 /// Events sent through the streaming channel by `host_http_stream` (ADR-0023).
 ///
 /// The host function sends `Headers` once (before any chunks), then zero or
@@ -1717,16 +1745,15 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                                     // is no one to stream to.
                                     let mut client_present = true;
                                     if let Some(tx) = &stream_sender {
-                                        if tx
-                                            .send(StreamEvent::Headers {
+                                        client_present = send_within(
+                                            tx,
+                                            StreamEvent::Headers {
                                                 status,
                                                 headers: upstream_headers.clone(),
-                                            })
-                                            .await
-                                            .is_err()
-                                        {
-                                            client_present = false;
-                                        }
+                                            },
+                                            STREAM_SEND_TIMEOUT,
+                                        )
+                                        .await;
                                     }
 
                                     // Forward body chunks as they arrive. Without a
@@ -1788,12 +1815,12 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                                             None => break,
                                         };
                                         if let Some(tx) = &stream_sender {
-                                            if tx.send(StreamEvent::Chunk(chunk)).await.is_err() {
-                                                tracing::debug!(
-                                                    "host_http_stream: client went away, upstream read stopped"
-                                                );
-                                                client_present = false;
-                                            }
+                                            client_present = send_within(
+                                                tx,
+                                                StreamEvent::Chunk(chunk),
+                                                STREAM_SEND_TIMEOUT,
+                                            )
+                                            .await;
                                         } else {
                                             let body = retained.get_or_insert_with(Vec::new);
                                             if body.len().saturating_add(chunk.len()) > limit {
@@ -2850,6 +2877,33 @@ fn in_request_span<F: FnOnce() -> T, T>(f: F) -> impl FnOnce() -> T {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A client that takes nothing ends the stream after the send limit, so
+    /// it cannot hold the call; a client that reads keeps it going, and one
+    /// that left ends it at once.
+    #[tokio::test]
+    async fn a_client_that_takes_nothing_ends_the_stream() {
+        let chunk =
+            |text: &'static str| StreamEvent::Chunk(bytes::Bytes::from_static(text.as_bytes()));
+        let limit = Duration::from_millis(50);
+        let outcome = tokio::time::timeout(Duration::from_secs(5), async {
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<StreamEvent>(1);
+            assert!(send_within(&tx, chunk("a"), limit).await);
+            assert!(
+                !send_within(&tx, chunk("b"), limit).await,
+                "a full channel nobody reads"
+            );
+            assert!(rx.recv().await.is_some());
+            assert!(send_within(&tx, chunk("c"), limit).await, "the client read");
+            drop(rx);
+            assert!(
+                !send_within(&tx, chunk("d"), limit).await,
+                "the client left"
+            );
+        })
+        .await;
+        assert!(outcome.is_ok(), "a stalled client held the send");
+    }
 
     /// A host call's thread runs within the request's span, so what it logs
     /// carries the request's ids.
