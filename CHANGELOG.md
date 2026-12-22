@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **compiler**: `E1072` compares where the security scheme says the credential travels with where the authentication plugin reads it, a header or a query parameter, in both directions. A header scheme with `apikey-auth` on `key_location: query`, a query scheme with a plugin reading a header, and a query scheme naming another parameter than the plugin's now warn, since every request is refused; the message names both places.
+- **oidc-auth**, **oauth2-auth**: a `scope` given as a JSON array of scope tokens, as some issuers send it, reads as the space-separated list. `oidc-auth` refused such a token with `401` and `oauth2-auth` answered `503` to such an introspection response. An array holding an empty token or one with whitespace is still refused.
+- **kafka**: when the cluster's metadata cannot be read, a publish uses the topic's last partition count read, however old, and refuses a record with a key (`502`) when there is none. A metadata error sent keyed records to partition 0, so the records of one key could land on two partitions.
 
 ## [1.0.0] - 2026-12-22
 

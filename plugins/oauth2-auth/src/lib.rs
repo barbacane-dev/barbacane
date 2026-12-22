@@ -72,6 +72,36 @@ fn warn_no_audience() {
     NO_AUDIENCE_WARNINGS.with(|count| count.set(count.get() + 1));
 }
 
+/// A `scope` member: a space-separated string (RFC 7662 section 2.2) or an
+/// array of scope tokens, which becomes that string. A token that is empty or
+/// holds whitespace makes the response invalid.
+fn scope_claim<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Scope {
+        Text(String),
+        Tokens(Vec<String>),
+    }
+    match Option::<Scope>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(Scope::Text(text)) => Ok(Some(text)),
+        Some(Scope::Tokens(tokens)) => {
+            if tokens
+                .iter()
+                .any(|token| token.is_empty() || token.contains(char::is_whitespace))
+            {
+                return Err(serde::de::Error::custom(
+                    "a scope token is empty or holds whitespace",
+                ));
+            }
+            Ok(Some(tokens.join(" ")))
+        }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 thread_local! {
     static NO_AUDIENCE_WARNINGS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
@@ -83,8 +113,9 @@ struct IntrospectionResponse {
     /// REQUIRED. Whether the token is active.
     active: bool,
 
-    /// OPTIONAL. Space-separated list of scopes.
-    #[serde(default)]
+    /// OPTIONAL. Space-separated list of scopes, or an array of scope
+    /// tokens.
+    #[serde(default, deserialize_with = "scope_claim")]
     scope: Option<String>,
 
     /// OPTIONAL. Client identifier for the token.
@@ -1072,6 +1103,30 @@ mod tests {
         );
         assert_eq!(req.headers["x-auth-consumer"], "alice");
         assert!(!req.headers.contains_key("x-auth-consumer-groups"));
+    }
+
+    /// A `scope` given as an array reads as the space-separated string, so
+    /// the scope check and the groups see the same scopes; an array holding
+    /// a token that is not one is an invalid response.
+    #[test]
+    fn a_scope_may_be_an_array_of_tokens() {
+        let plugin = create_test_config();
+        let introspection: IntrospectionResponse = serde_json::from_str(
+            r#"{"active":true,"sub":"alice","scope":["read","write","admin"]}"#,
+        )
+        .unwrap();
+        assert_eq!(introspection.scope.as_deref(), Some("read write admin"));
+        assert!(plugin.check_scopes(&introspection, "read write").is_ok());
+        let req = plugin.admit(Request::new("GET", "/"), &introspection);
+        assert_eq!(req.headers["x-auth-consumer-groups"], "read,write,admin");
+
+        for scope in [r#"["read write"]"#, r#"["read",""]"#, r#"["read",1]"#] {
+            let json = format!(r#"{{"active":true,"scope":{scope}}}"#);
+            assert!(
+                serde_json::from_str::<IntrospectionResponse>(&json).is_err(),
+                "{scope}"
+            );
+        }
     }
 
     /// A 503 names no cause: the introspection endpoint's status and the

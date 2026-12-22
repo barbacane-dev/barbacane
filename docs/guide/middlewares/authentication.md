@@ -171,7 +171,7 @@ Sets headers for downstream:
 - `x-auth-consumer` — Consumer identifier (from `sub`, fallback to `username`)
 - `x-auth-consumer-groups` — Comma-separated groups (from `scope`)
 - `x-auth-sub` — Subject
-- `x-auth-scope` — Token scopes
+- `x-auth-scope` — Token scopes, space-separated (a `scope` the introspection response gives as an array of scope tokens is joined)
 - `x-auth-client-id` — Client ID
 - `x-auth-username` — Username (if present)
 - `x-auth-claims` — Full introspection response as JSON, members the server adds included
@@ -236,8 +236,8 @@ Sets headers for downstream:
 - `x-auth-consumer` — Consumer identifier (from `sub` claim)
 - `x-auth-consumer-groups` — Comma-separated groups: from `groups_claim` when set, else from `scope` (space→comma)
 - `x-auth-sub` — Subject (user ID)
-- `x-auth-scope` — Token scopes
-- `x-auth-claims` — Full JWT payload as JSON
+- `x-auth-scope` — Token scopes, space-separated (a `scope` claim given as an array of scope tokens is joined)
+- `x-auth-claims` — Full JWT payload as JSON, with `scope` as in `x-auth-scope`
 
 ### Error responses
 

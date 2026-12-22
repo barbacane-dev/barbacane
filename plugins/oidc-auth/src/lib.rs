@@ -260,11 +260,41 @@ struct JwtClaims {
     iat: Option<u64>,
     #[serde(default)]
     jti: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "scope_claim")]
     scope: Option<String>,
     /// All non-standard claims (for groups_claim pointer traversal).
     #[serde(flatten)]
     extra: BTreeMap<String, serde_json::Value>,
+}
+
+/// A `scope` claim: a space-separated string (RFC 8693 section 4.2) or an
+/// array of scope tokens, which becomes that string. A token that is empty or
+/// holds whitespace makes the claims invalid.
+fn scope_claim<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Scope {
+        Text(String),
+        Tokens(Vec<String>),
+    }
+    match Option::<Scope>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(Scope::Text(text)) => Ok(Some(text)),
+        Some(Scope::Tokens(tokens)) => {
+            if tokens
+                .iter()
+                .any(|token| token.is_empty() || token.contains(char::is_whitespace))
+            {
+                return Err(serde::de::Error::custom(
+                    "a scope token is empty or holds whitespace",
+                ));
+            }
+            Ok(Some(tokens.join(" ")))
+        }
+    }
 }
 
 /// Parsed JWT token.
@@ -1466,6 +1496,35 @@ mod tests {
         assert_eq!(parsed.header.alg, "RS256");
         assert_eq!(parsed.claims.sub, Some("user123".to_string()));
         assert_eq!(parsed.claims.iss, Some("test-issuer".to_string()));
+    }
+
+    /// A `scope` claim given as an array reads as the space-separated string,
+    /// so the scope checks, the scope header and the groups see the same
+    /// scopes; an array holding a token that is not one is refused.
+    #[test]
+    fn a_scope_claim_may_be_an_array_of_tokens() {
+        let plugin = create_test_config();
+        let token = create_test_jwt(
+            r#"{"alg":"RS256","typ":"JWT"}"#,
+            r#"{"sub":"alice","scope":["read","write","admin"]}"#,
+        );
+        let claims = plugin.parse_jwt(&token).unwrap().claims;
+        assert_eq!(claims.scope.as_deref(), Some("read write admin"));
+        assert!(plugin.check_scopes(&claims, "read write").is_ok());
+        let req = plugin.admit(create_query_request(None), &claims);
+        assert_eq!(req.headers["x-auth-scope"], "read write admin");
+        assert_eq!(req.headers["x-auth-consumer-groups"], "read,write,admin");
+
+        for scope in [r#"["read write"]"#, r#"["read",""]"#, r#"["read",1]"#] {
+            let token = create_test_jwt(
+                r#"{"alg":"RS256","typ":"JWT"}"#,
+                &format!(r#"{{"sub":"alice","scope":{scope}}}"#),
+            );
+            assert!(
+                matches!(plugin.parse_jwt(&token), Err(OidcError::InvalidJson)),
+                "{scope}"
+            );
+        }
     }
 
     #[test]

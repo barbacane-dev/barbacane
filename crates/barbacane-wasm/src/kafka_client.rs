@@ -124,7 +124,9 @@ impl KafkaPublisher {
     ) -> Result<PublishResult, BrokerError> {
         let client = self.get_or_connect(brokers, tls).await?;
 
-        let partitions = self.partition_count(&client, brokers, topic).await;
+        let partitions = self
+            .partition_count(&client, brokers, topic, key.is_some())
+            .await?;
         let partition = choose_partition(
             key.as_deref().map(str::as_bytes),
             partitions,
@@ -165,28 +167,37 @@ impl KafkaPublisher {
     }
 
     /// The number of partitions of `topic`, read from the cluster at most
-    /// every [`PARTITIONS_TTL`]; 1 when the cluster does not list the topic
-    /// (yet), which leaves its records on partition 0.
-    async fn partition_count(&self, client: &Client, brokers: &str, topic: &str) -> usize {
+    /// every [`PARTITIONS_TTL`], as [`partitions_to_use`] picks it for a
+    /// record with or without a key.
+    async fn partition_count(
+        &self,
+        client: &Client,
+        brokers: &str,
+        topic: &str,
+        keyed: bool,
+    ) -> Result<usize, BrokerError> {
         let key = (brokers.to_string(), topic.to_string());
-        if let Some((count, read)) = self.partitions.lock().get(&key) {
+        let last = self.partitions.lock().get(&key).copied();
+        if let Some((count, read)) = last {
             if read.elapsed() < PARTITIONS_TTL {
-                return *count;
+                return Ok(count);
             }
         }
-        let listed = client.list_topics().await.ok().and_then(|topics| {
-            topics
+        let listing = match client.list_topics().await {
+            Ok(topics) => match topics
                 .into_iter()
                 .find(|t| t.name == topic)
                 .map(|t| t.partitions.len())
-        });
-        match listed {
-            Some(count) if count > 0 => {
-                self.partitions.lock().insert(key, (count, Instant::now()));
-                count
-            }
-            _ => 1,
+            {
+                Some(count) if count > 0 => Listing::Partitions(count),
+                _ => Listing::NotListed,
+            },
+            Err(_) => Listing::Unreadable,
+        };
+        if let Listing::Partitions(count) = listing {
+            self.partitions.lock().insert(key, (count, Instant::now()));
         }
+        partitions_to_use(topic, listing, last.map(|(count, _)| count), keyed)
     }
 
     /// Get a cached client or establish a new one.
@@ -372,6 +383,35 @@ mod drop_safety_tests {
     }
 }
 
+/// What the cluster's metadata says about a topic's partitions.
+enum Listing {
+    Partitions(usize),
+    NotListed,
+    Unreadable,
+}
+
+/// The partition count a publish uses: the cluster's; 1 when the cluster does
+/// not list the topic (yet), which leaves its records on partition 0. When the
+/// metadata cannot be read, the last count read, however old; without one, 1
+/// for a record without a key, and an error for a record with a key, which
+/// must not land on a partition the other records of its key do not.
+fn partitions_to_use(
+    topic: &str,
+    listing: Listing,
+    last: Option<usize>,
+    keyed: bool,
+) -> Result<usize, BrokerError> {
+    match (listing, last) {
+        (Listing::Partitions(count), _) => Ok(count),
+        (Listing::NotListed, _) => Ok(1),
+        (Listing::Unreadable, Some(count)) => Ok(count),
+        (Listing::Unreadable, None) if keyed => Err(BrokerError::PublishFailed(format!(
+            "the partitions of topic '{topic}' cannot be read, so a record with a key has no partition"
+        ))),
+        (Listing::Unreadable, None) => Ok(1),
+    }
+}
+
 /// The partition of a record: by its key's murmur2 hash, as Kafka's default
 /// partitioner picks it, so the records of one key keep their order; in turn
 /// for a record without a key.
@@ -461,6 +501,25 @@ mod tests {
         );
     }
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A metadata error keeps the last count read, however old, so a key
+    /// stays on its partition; with no count read, a record with a key is
+    /// refused rather than sent to partition 0, and one without a key goes
+    /// there.
+    #[test]
+    fn a_metadata_error_keeps_the_last_partition_count() {
+        let count = |listing, last, keyed| partitions_to_use("orders", listing, last, keyed).ok();
+        for keyed in [true, false] {
+            assert_eq!(count(Listing::Partitions(6), Some(3), keyed), Some(6));
+            assert_eq!(count(Listing::NotListed, Some(6), keyed), Some(1));
+            assert_eq!(count(Listing::Unreadable, Some(6), keyed), Some(6));
+        }
+        assert_eq!(count(Listing::Unreadable, None, false), Some(1));
+        assert!(matches!(
+            partitions_to_use("orders", Listing::Unreadable, None, true),
+            Err(BrokerError::PublishFailed(message)) if message.contains("'orders'")
+        ));
+    }
 
     #[test]
     fn publisher_starts_empty() {
