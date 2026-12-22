@@ -203,7 +203,7 @@ impl BasicAuth {
         // RFC 7617: WWW-Authenticate: Basic realm="..."
         let www_auth = format!(
             "Basic realm=\"{}\", error=\"{}\", error_description=\"{}\"",
-            self.realm,
+            quoted_string_content(&self.realm),
             error.as_str(),
             error.description()
         );
@@ -220,6 +220,19 @@ impl BasicAuth {
             .with_headers(headers)
             .with_body(body.to_string().into_bytes())
     }
+}
+
+/// `text` escaped for a quoted string (RFC 9110 section 5.6.4): `\` and `"`
+/// take a backslash, so a realm holding them stays one parameter.
+fn quoted_string_content(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c == '\\' || c == '"' {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    escaped
 }
 
 #[cfg(test)]
@@ -529,6 +542,20 @@ mod tests {
     }
 
     // ==================== unauthorized_response ====================
+
+    /// A realm holding `"` or `\` is escaped, so it stays one quoted
+    /// parameter of the challenge.
+    #[test]
+    fn the_realm_is_escaped_in_the_challenge() {
+        let mut plugin = test_plugin();
+        plugin.realm = r#"Ops "east" \ west"#.to_string();
+        let resp = plugin.unauthorized_response(&BasicAuthError::InvalidCredentials);
+        let challenge = resp.header("www-authenticate").unwrap();
+        assert!(
+            challenge.starts_with(r#"Basic realm="Ops \"east\" \\ west", error=""#),
+            "{challenge}"
+        );
+    }
 
     #[test]
     fn unauthorized_response_format() {

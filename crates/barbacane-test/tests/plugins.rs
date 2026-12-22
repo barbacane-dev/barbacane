@@ -422,7 +422,8 @@ async fn test_cors_simple_request_with_origin() {
 
 /// A request from an origin outside the list passes through, and its response
 /// carries no CORS headers; a browser refuses it to the page, a same-origin or
-/// non-browser client is unaffected.
+/// non-browser client is unaffected. It varies on `Origin`, so a cache in front
+/// does not serve it to an allowed origin.
 #[tokio::test]
 async fn test_cors_simple_request_from_unlisted_origin_passes_without_cors_headers() {
     let gateway = TestGateway::from_spec(&fixture("cors.yaml"))
@@ -442,7 +443,10 @@ async fn test_cors_simple_request_from_unlisted_origin_passes_without_cors_heade
         "no CORS header for an unlisted origin: {:?}",
         resp.headers()
     );
-    assert!(resp.headers().get("vary").is_none());
+    assert_eq!(
+        resp.headers().get("vary").and_then(|v| v.to_str().ok()),
+        Some("Origin")
+    );
 }
 
 #[tokio::test]

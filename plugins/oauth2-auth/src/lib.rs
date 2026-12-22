@@ -352,9 +352,7 @@ impl OAuth2Auth {
 
     /// Call the introspection endpoint to validate the token.
     fn introspect_token(&self, token: &str) -> Result<IntrospectionResponse, OAuth2Error> {
-        // Add Basic auth header
-        let credentials = format!("{}:{}", self.client_id, self.client_secret);
-        let encoded = base64_encode(credentials.as_bytes());
+        let authorization = basic_credentials(&self.client_id, &self.client_secret);
 
         // Build request body (application/x-www-form-urlencoded)
         let body = format!("token={}", url_encode(token));
@@ -362,7 +360,7 @@ impl OAuth2Auth {
         let http_request = HttpRequest::new("POST", self.introspection_endpoint.clone())
             .header("content-type", "application/x-www-form-urlencoded")
             .header("accept", "application/json")
-            .header("authorization", format!("Basic {}", encoded))
+            .header("authorization", authorization)
             .timeout_ms((self.timeout * 1000.0) as u64);
 
         // Request body travels via the side-channel inside `call`.
@@ -497,6 +495,14 @@ fn base64_encode(data: &[u8]) -> String {
 }
 
 /// Simple URL encoding for form data.
+/// The `Authorization` value for the client's credentials: HTTP Basic over
+/// the id and the secret, each form-urlencoded first (RFC 6749 section
+/// 2.3.1), so a secret holding `%`, `+` or `:` reaches the server as written.
+fn basic_credentials(client_id: &str, client_secret: &str) -> String {
+    let credentials = format!("{}:{}", url_encode(client_id), url_encode(client_secret));
+    format!("Basic {}", base64_encode(credentials.as_bytes()))
+}
+
 fn url_encode(s: &str) -> String {
     let mut result = String::new();
     for c in s.chars() {
@@ -875,6 +881,20 @@ mod tests {
         assert!(www_auth.contains("Bearer realm=\"api\""));
         assert!(www_auth.contains("error=\"missing_token\""));
         assert!(www_auth.contains("Bearer token required"));
+    }
+
+    /// The client id and secret are form-urlencoded before the Basic encoding
+    /// (RFC 6749 section 2.3.1), so the server decodes them as written.
+    #[test]
+    fn client_credentials_are_form_urlencoded() {
+        assert_eq!(
+            basic_credentials("app", "s3cret"),
+            format!("Basic {}", base64_encode(b"app:s3cret"))
+        );
+        assert_eq!(
+            basic_credentials("my client", "a%b+c:d"),
+            format!("Basic {}", base64_encode(b"my%20client:a%25b%2Bc%3Ad"))
+        );
     }
 
     #[test]

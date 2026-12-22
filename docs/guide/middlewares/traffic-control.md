@@ -137,7 +137,7 @@ Origins can be:
 
 ### Requests from an origin not in the list
 
-A request whose `Origin` is not allowed passes through and its response carries no CORS headers, not even ones the upstream set, as the Fetch model has it: the browser refuses the response to the page, and a same-origin request (a browser sends `Origin` on every `POST`) or a non-browser client is unaffected. A preflight from such an origin is refused with `403 Forbidden`, as are preflights asking for a method or a header not in the list.
+A request whose `Origin` is not allowed, or that sends none, passes through and its response carries no CORS headers, not even ones the upstream set, and `Vary: Origin`, so a cache in front does not serve it to an allowed origin, as the Fetch model has it: the browser refuses the response to the page, and a same-origin request (a browser sends `Origin` on every `POST`) or a non-browser client is unaffected. A preflight from such an origin is refused with `403 Forbidden`, as are preflights asking for a method or a header not in the list.
 
 A preflight is judged by the CORS configuration of the operation for the method it asks about (`Access-Control-Request-Method`): when `GET` and `POST` on one path configure `cors` differently, a preflight for `POST` gets `POST`'s answer.
 

@@ -429,11 +429,10 @@ fn transform_query(
         params.retain(|(k, _)| k != param_name);
     }
 
+    // Every copy of a repeated parameter is renamed, where it stands.
     for (old_name, new_name) in &config.rename {
-        if let Some(pos) = params.iter().position(|(k, _)| k == old_name) {
-            let value = params[pos].1.clone();
-            params.remove(pos);
-            params.push((new_name.clone(), value));
+        for (name, _) in params.iter_mut().filter(|(k, _)| k == old_name) {
+            name.clone_from(new_name);
         }
     }
 
@@ -1116,6 +1115,17 @@ mod tests {
         assert!(result_str.contains("new_name=value"));
         assert!(result_str.contains("other=data"));
         assert!(!result_str.contains("old_name"));
+    }
+
+    /// Every copy of a repeated parameter is renamed, in place, so the
+    /// upstream never sees the old name.
+    #[test]
+    fn a_repeated_query_parameter_is_renamed_in_every_copy() {
+        let req = create_test_request();
+        let mut config = QueryConfig::default();
+        config.rename.insert("tag".to_string(), "label".to_string());
+        let result = transform_query(&Some("tag=a&x=1&tag=b".to_string()), &config, &req, false);
+        assert_eq!(result.as_deref(), Some("label=a&x=1&label=b"));
     }
 
     #[test]
