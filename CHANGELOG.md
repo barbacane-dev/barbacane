@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **plugin schemas**: the formats `credential-location` (a field saying `header` or `query`) and `query-param-name` mark where an authentication plugin reads its credential, so the compiler compares that place with the security scheme's. `apikey-auth` declares them on `key_location` and `query_param`.
+
+### Fixed
+
+- **compiler**: `E1072` compares where the security scheme says the credential travels with where the authentication plugin reads it, a header or a query parameter, in both directions. A header scheme with `apikey-auth` on `key_location: query`, a query scheme with a plugin reading a header, and a query scheme naming another parameter than the plugin's now warn, since every request is refused; the message names both places.
+
 ## [1.0.0] - 2026-12-22
 
 The first stable release of Barbacane. From this release on, the [stability policy](https://github.com/barbacane-dev/barbacane/blob/v1.0.0/docs/reference/stability.md) applies: a spec, a plugin, an artifact, a script or a dashboard built against 1.x keeps working on a later 1.x, except where the policy says otherwise. The `latest` binaries and images, and the `1` and `1.0` image tags, point to this release.
