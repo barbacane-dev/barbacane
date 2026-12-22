@@ -5708,6 +5708,7 @@ paths:
             limits: DeclaredLimits::default(),
             secret_fields: vec![],
             config_schema: None,
+            has_manifest: true,
         };
         let limit = || PluginBundle {
             name: "rate-limit".to_string(),
