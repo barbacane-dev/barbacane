@@ -349,53 +349,6 @@ mod tests {
         );
     }
 
-    /// A data plane left `deploying` when the control plane stopped is not
-    /// connected any more: the start-up and stale sweeps take it offline, as
-    /// they take an `online` one, so `deploy --wait` does not wait on it.
-    #[tokio::test]
-    async fn the_sweeps_take_a_deploying_data_plane_offline() {
-        let Some(pool) = crate::api::test_pool().await else {
-            eprintln!("skip: no database");
-            return;
-        };
-        let project = ProjectsRepository::new(pool.clone())
-            .create(NewProject {
-                name: format!("sweep-{}", Uuid::new_v4().simple()),
-                description: None,
-            })
-            .await
-            .expect("project");
-        let repo = DataPlanesRepository::new(pool.clone());
-        let register = || NewDataPlane {
-            project_id: project.id,
-            name: None,
-            artifact_id: None,
-            metadata: serde_json::json!({}),
-        };
-
-        let at_start = repo.create(register()).await.expect("data plane");
-        repo.mark_deploying(project.id).await.expect("deploying");
-        repo.mark_all_offline().await.expect("sweep");
-        let status = repo
-            .get(at_start.id)
-            .await
-            .expect("get")
-            .expect("row")
-            .status;
-        assert_eq!(status, "offline");
-
-        let stale = repo.create(register()).await.expect("data plane");
-        repo.mark_deploying(project.id).await.expect("deploying");
-        sqlx::query("UPDATE data_planes SET last_seen = NOW() - INTERVAL '1 hour' WHERE id = $1")
-            .bind(stale.id)
-            .execute(&pool)
-            .await
-            .expect("age it");
-        repo.mark_stale_offline(5).await.expect("sweep");
-        let status = repo.get(stale.id).await.expect("get").expect("row").status;
-        assert_eq!(status, "offline");
-    }
-
     /// A new deployment clears the refusal of the one before, so `deploy
     /// --wait` does not stop on it.
     #[tokio::test]
@@ -441,5 +394,52 @@ mod tests {
             .expect("refused");
         repo.mark_one_deploying(plane.id).await.expect("deploying");
         assert_eq!(error().await, None);
+    }
+
+    /// A data plane left `deploying` when the control plane stopped is not
+    /// connected any more: the start-up and stale sweeps take it offline, as
+    /// they take an `online` one, so `deploy --wait` does not wait on it.
+    #[tokio::test]
+    async fn the_sweeps_take_a_deploying_data_plane_offline() {
+        let Some(pool) = crate::api::test_pool().await else {
+            eprintln!("skip: no database");
+            return;
+        };
+        let project = ProjectsRepository::new(pool.clone())
+            .create(NewProject {
+                name: format!("sweep-{}", Uuid::new_v4().simple()),
+                description: None,
+            })
+            .await
+            .expect("project");
+        let repo = DataPlanesRepository::new(pool.clone());
+        let register = || NewDataPlane {
+            project_id: project.id,
+            name: None,
+            artifact_id: None,
+            metadata: serde_json::json!({}),
+        };
+
+        let at_start = repo.create(register()).await.expect("data plane");
+        repo.mark_deploying(project.id).await.expect("deploying");
+        repo.mark_all_offline().await.expect("sweep");
+        let status = repo
+            .get(at_start.id)
+            .await
+            .expect("get")
+            .expect("row")
+            .status;
+        assert_eq!(status, "offline");
+
+        let stale = repo.create(register()).await.expect("data plane");
+        repo.mark_deploying(project.id).await.expect("deploying");
+        sqlx::query("UPDATE data_planes SET last_seen = NOW() - INTERVAL '1 hour' WHERE id = $1")
+            .bind(stale.id)
+            .execute(&pool)
+            .await
+            .expect("age it");
+        repo.mark_stale_offline(5).await.expect("sweep");
+        let status = repo.get(stale.id).await.expect("get").expect("row").status;
+        assert_eq!(status, "offline");
     }
 }
