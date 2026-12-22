@@ -132,10 +132,11 @@ impl DataPlanesRepository {
         .await
     }
 
-    /// Mark the project's connected data planes as loading a deployment.
+    /// Mark the project's connected data planes as loading a deployment; the
+    /// refusal of an earlier one no longer applies.
     pub async fn mark_deploying(&self, project_id: Uuid) -> Result<(), sqlx::Error> {
         sqlx::query(
-            "UPDATE data_planes SET status = 'deploying' WHERE project_id = $1 AND status = 'online'",
+            "UPDATE data_planes SET status = 'deploying', deploy_error = NULL WHERE project_id = $1 AND status = 'online'",
         )
         .bind(project_id)
         .execute(&self.pool)
@@ -143,10 +144,11 @@ impl DataPlanesRepository {
         Ok(())
     }
 
-    /// Mark one data plane as loading a deployment.
+    /// Mark one data plane as loading a deployment; the refusal of an earlier
+    /// one no longer applies.
     pub async fn mark_one_deploying(&self, id: Uuid) -> Result<(), sqlx::Error> {
         sqlx::query(
-            "UPDATE data_planes SET status = 'deploying' WHERE id = $1 AND status <> 'offline'",
+            "UPDATE data_planes SET status = 'deploying', deploy_error = NULL WHERE id = $1 AND status <> 'offline'",
         )
         .bind(id)
         .execute(&self.pool)
@@ -348,6 +350,53 @@ mod tests {
             stored <= MAX_OFFLINE_PER_PROJECT + 1,
             "{registrations} registrations left {stored} records"
         );
+    }
+
+    /// A new deployment clears the refusal of the one before, so `deploy
+    /// --wait` does not stop on it.
+    #[tokio::test]
+    async fn a_new_deployment_clears_the_last_refusal() {
+        let Some(pool) = crate::api::test_pool().await else {
+            eprintln!("skip: no database");
+            return;
+        };
+        let project = ProjectsRepository::new(pool.clone())
+            .create(NewProject {
+                name: format!("refusal-{}", Uuid::new_v4().simple()),
+                description: None,
+            })
+            .await
+            .expect("project");
+        let repo = DataPlanesRepository::new(pool.clone());
+        let plane = repo
+            .create(NewDataPlane {
+                project_id: project.id,
+                name: None,
+                artifact_id: None,
+                metadata: serde_json::json!({}),
+            })
+            .await
+            .expect("data plane");
+        let error = || async {
+            repo.get(plane.id)
+                .await
+                .expect("get")
+                .expect("row")
+                .deploy_error
+        };
+
+        repo.record_deploy_result(plane.id, None, Some("signature"))
+            .await
+            .expect("refused");
+        assert_eq!(error().await.as_deref(), Some("signature"));
+        repo.mark_deploying(project.id).await.expect("deploying");
+        assert_eq!(error().await, None);
+
+        repo.record_deploy_result(plane.id, None, Some("signature"))
+            .await
+            .expect("refused");
+        repo.mark_one_deploying(plane.id).await.expect("deploying");
+        assert_eq!(error().await, None);
     }
 
     /// A data plane left `deploying` when the control plane stopped is not

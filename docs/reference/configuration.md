@@ -33,6 +33,7 @@ without it.
 | `BARBACANE_CONTROL_PLANE_CA` | Data plane | _unset (public CAs)_ | PEM file of the CAs the control plane's certificate is checked against, for the WebSocket and the artifact downloads (`barbacane serve --control-plane-ca`). When set, only these CAs are trusted for the control plane. |
 | `BARBACANE_ARTIFACT_DIR` | Data plane | _unset (the directory of `--artifact`)_; `/var/lib/barbacane` in the image | Where a connected data plane keeps the deployed artifact (`current.bca`) and its id (`current.id`), as `barbacane serve --artifact-dir` sets it. Must be writable by the user the data plane runs as. Connected mode without `--artifact` needs it. |
 | `BARBACANE_CONTROL_URL` | CLI | `http://localhost:9090` | Base URL of the control-plane API for `barbacane control` (`--url`). |
+| `BARBACANE_CONTROL_CA` | CLI | _unset (public CAs)_ | PEM file of the CAs the control plane's certificate is checked against, for `barbacane control` (`--ca`). When set, only these CAs are trusted. |
 
 ## Secure defaults
 

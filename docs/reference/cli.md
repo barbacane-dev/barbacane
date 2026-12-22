@@ -495,7 +495,10 @@ barbacane control deploy --project <ID> [--artifact <ID>] [--wait]
 |--------|-------------|---------|-------------|
 | `--url` | `BARBACANE_CONTROL_URL` | `http://localhost:9090` | Base URL of the control-plane API |
 | `--token` | `BARBACANE_CONTROL_ADMIN_TOKEN` | - | Admin token, sent as a bearer token |
+| `--ca` | `BARBACANE_CONTROL_CA` | - (public CAs) | PEM file of the CAs the control plane's certificate is checked against; when set, only these are trusted |
 | `--output`, `-o` | - | `table` | `table` or `json` |
+
+A connection that does not open within 10 seconds, or a response that sends nothing for 30 seconds, fails the command. A token sent over plain `http://` to a host other than this machine prints a warning.
 
 A request body is JSON, read with `--file` from a file or, with `--file -`, from standard input. An upload takes one flag per form field; a file field takes a path. A download (`artifacts download`, `plugins download`, `specs download-content`) writes to standard output, or to `--out FILE`.
 
@@ -506,7 +509,7 @@ An error response is printed with its status and the problem's detail, as in `er
 | Command | Description |
 |---------|-------------|
 | `push --project <ID> <SPEC>...` | Upload the specs to the project, compile them into one artifact (the first spec, with the others bundled), and wait for the compilation; exits 1 when it fails. `--no-compile` uploads only; `--timeout` (default 120 seconds) bounds the wait |
-| `deploy --project <ID>` | Deploy an artifact (`--artifact`, or the project's latest) to the project's data planes. With `--wait`, wait until every connected data plane runs it, up to `--timeout` |
+| `deploy --project <ID>` | Deploy an artifact (`--artifact`, or the project's latest) to the project's data planes. With `--wait`, wait until every connected data plane runs it, up to `--timeout`; a data plane that reports refusing it fails the command at once, with its name and why |
 
 ```bash
 export BARBACANE_CONTROL_URL=https://control.example.com
@@ -702,7 +705,7 @@ The examples below assume the key is set.
 | `--artifact-dir` | No | - | Directory the artifacts the control plane deploys are kept in (connected mode). Defaults to the directory of `--artifact`; also read from `BARBACANE_ARTIFACT_DIR` (`/var/lib/barbacane` in the image) |
 | `--project-id` | No | - | Project UUID for control plane registration. Required if `--control-plane` is set |
 | `--api-key` | No | - | The data plane API key the control plane issued for the project. Also read from `BARBACANE_CONTROL_API_KEY` |
-| `--data-plane-name` | No | - | Name of this instance in the control plane, at most 128 characters |
+| `--data-plane-name` | No | - | Name of this instance in the control plane, at most 128 characters; a longer one is a usage error |
 | `--allow-plaintext-control-plane` | No | `false` | Allow a `ws://` control plane link to a host other than loopback; the link carries the API key |
 | `--control-plane-ca` | No | - | PEM file of the CAs the control plane's certificate is checked against, for the WebSocket and the artifact downloads, in place of the public CAs. Also read from `BARBACANE_CONTROL_PLANE_CA` |
 
