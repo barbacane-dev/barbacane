@@ -272,7 +272,7 @@ Deploy compiled artifacts to connected data planes for zero-downtime updates.
 barbacane control deploy --project <PROJECT_ID> --artifact <ARTIFACT_ID> --wait
 ```
 
-Without `--artifact`, the project's latest artifact is deployed. `--wait` returns once every connected data plane runs it, or fails after `--timeout` seconds (120 by default).
+Without `--artifact`, the project's latest artifact is deployed. `--wait` returns once every connected data plane runs it. It fails as soon as a data plane reports refusing the deployment, naming it and why, and otherwise after `--timeout` seconds (120 by default).
 
 A deploy makes the artifact the project's deployment (`GET /projects/{id}/deployment` returns it, to the admin token or a data-plane key of the project). The control plane sends it to the connected data planes, which download it with their API key (`GET /artifacts/{id}/download` takes the admin token or the data-plane key of the artifact's project), verify its checksum, and perform a hot-reload. A data plane that registers later without it, a new replica or one that was offline, is sent it on registration.
 

@@ -98,6 +98,17 @@ pub fn command() -> Command {
                 .help("Admin token sent as a bearer token"),
         )
         .arg(
+            Arg::new("ca")
+                .long("ca")
+                .env("BARBACANE_CONTROL_CA")
+                .value_name("PEM")
+                .global(true)
+                .help(
+                    "PEM file of the CAs the control plane's certificate is checked against; \
+                     when set, only these are trusted",
+                ),
+        )
+        .arg(
             Arg::new("output")
                 .long("output")
                 .short('o')
@@ -233,7 +244,13 @@ fn operation_command(op: &Operation) -> Command {
 
 /// Run a `control` subcommand.
 pub async fn run(matches: &ArgMatches) -> ExitCode {
-    let client = Client::new(matches);
+    let client = match Client::new(matches) {
+        Ok(client) => client,
+        Err(failure) => {
+            eprintln!("error: {}", failure.message);
+            return ExitCode::from(1);
+        }
+    };
     let json_output = matches.get_one::<String>("output").map(String::as_str) == Some("json");
     let result = match matches.subcommand() {
         Some(("push", args)) => push(&client, args, json_output).await,
@@ -292,17 +309,46 @@ struct Client {
     token: Option<String>,
 }
 
+/// How long a connection to the control plane may take to open.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long a response may go without sending a byte.
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+
 impl Client {
-    fn new(matches: &ArgMatches) -> Self {
+    fn new(matches: &ArgMatches) -> Result<Self, Failure> {
         let base = matches
             .get_one::<String>("url")
             .map(|u| u.trim_end_matches('/').to_string())
             .unwrap_or_else(|| DEFAULT_URL.to_string());
-        Self {
-            http: reqwest::Client::new(),
-            base,
-            token: matches.get_one::<String>("token").cloned(),
+        let token = matches.get_one::<String>("token").cloned();
+        if token.is_some() {
+            if let Some(host) = plaintext_remote_host(&base) {
+                eprintln!(
+                    "warning: the admin token goes to {host} over plain http; use an https URL"
+                );
+            }
         }
+        let mut http = reqwest::Client::builder()
+            .connect_timeout(CONNECT_TIMEOUT)
+            .read_timeout(READ_TIMEOUT);
+        if let Some(path) = matches.get_one::<String>("ca") {
+            let pem =
+                std::fs::read(path).map_err(|e| Failure::from(format!("reading {path}: {e}")))?;
+            let certificates = reqwest::Certificate::from_pem_bundle(&pem)
+                .map_err(|e| Failure::from(format!("{path}: {e}")))?;
+            if certificates.is_empty() {
+                return Err(Failure::from(format!("{path} holds no PEM certificate")));
+            }
+            http = http.tls_built_in_root_certs(false);
+            for certificate in certificates {
+                http = http.add_root_certificate(certificate);
+            }
+        }
+        let http = http
+            .build()
+            .map_err(|e| Failure::from(format!("the HTTP client: {e}")))?;
+        Ok(Self { http, base, token })
     }
 
     async fn send(
@@ -468,6 +514,35 @@ async fn run_operation(
     Ok(())
 }
 
+/// The host of `url` when it is plain `http://` to a host other than this
+/// machine.
+fn plaintext_remote_host(url: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    if parsed.scheme() != "http" {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    let loopback = host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    (!loopback).then(|| host.to_string())
+}
+
+/// `call`, given up at `deadline` with `late` as the failure.
+async fn before<T>(
+    deadline: Instant,
+    call: impl std::future::Future<Output = Result<T, Failure>>,
+    late: impl FnOnce() -> String,
+) -> Result<T, Failure> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    tokio::time::timeout(left, call)
+        .await
+        .unwrap_or_else(|_| Err(Failure::from(late())))
+}
+
 /// Upload specs to a project, compile them, and wait for the compilation.
 async fn push(client: &Client, args: &ArgMatches, json_output: bool) -> Result<(), Failure> {
     let project = args.get_one::<String>("project").expect("required");
@@ -521,9 +596,12 @@ async fn push(client: &Client, args: &ArgMatches, json_output: bool) -> Result<(
     let deadline =
         Instant::now() + Duration::from_secs(*args.get_one::<u64>("timeout").expect("default"));
     loop {
-        let compilation = client
-            .call_json("GET", &format!("/compilations/{}", encode(&id)), None)
-            .await?;
+        let compilation = before(
+            deadline,
+            client.call_json("GET", &format!("/compilations/{}", encode(&id)), None),
+            || format!("the compilation {id} did not finish in time"),
+        )
+        .await?;
         match compilation["status"].as_str() {
             Some("succeeded") => {
                 print_value(&compilation, json_output);
@@ -569,13 +647,19 @@ async fn deploy(client: &Client, args: &ArgMatches, json_output: bool) -> Result
     let deadline =
         Instant::now() + Duration::from_secs(*args.get_one::<u64>("timeout").expect("default"));
     loop {
-        let planes = client
-            .list_all(&format!("/projects/{}/data-planes", encode(project)))
-            .await?;
+        let planes = before(
+            deadline,
+            client.list_all(&format!("/projects/{}/data-planes", encode(project))),
+            || format!("the data planes did not answer before the timeout ({artifact})"),
+        )
+        .await?;
         let connected: Vec<&Value> = planes
             .iter()
             .filter(|p| p["status"].as_str() != Some("offline"))
             .collect();
+        if let Some(refused) = refused_deployment(&connected, &artifact) {
+            return Err(Failure::from(refused));
+        }
         let behind = connected
             .iter()
             .filter(|p| {
@@ -595,6 +679,26 @@ async fn deploy(client: &Client, args: &ArgMatches, json_output: bool) -> Result
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
+}
+
+/// Why a data plane refused the deployment of `artifact`, when one has: it
+/// reported loading it and failing (`deploy_error`), and runs another.
+fn refused_deployment(connected: &[&Value], artifact: &str) -> Option<String> {
+    connected.iter().find_map(|plane| {
+        let error = plane["deploy_error"].as_str()?;
+        if plane["status"].as_str() != Some("online")
+            || plane["artifact_id"].as_str() == Some(artifact)
+        {
+            return None;
+        }
+        let name = plane["name"]
+            .as_str()
+            .or(plane["id"].as_str())
+            .unwrap_or("a data plane");
+        Some(format!(
+            "{name} refused the deployment of {artifact}: {error}"
+        ))
+    })
 }
 
 /// The bytes of `path`, or of standard input for `-`.
@@ -932,6 +1036,96 @@ mod tests {
     fn path_values_are_percent_encoded() {
         assert_eq!(encode("a b/c"), "a%20b%2Fc");
         assert_eq!(encode("plugin-1.0_x~"), "plugin-1.0_x~");
+    }
+
+    /// The wait ends on a data plane that reported refusing the deployment;
+    /// one still loading it, one running it, and one with no report do not.
+    #[test]
+    fn a_refused_deployment_ends_the_wait() {
+        let plane = |status: &str, artifact: &str, error: Option<&str>| {
+            json!({
+                "id": "a1b2", "name": "edge-1", "status": status,
+                "artifact_id": artifact, "deploy_error": error,
+            })
+        };
+        let refused = plane("online", "old", Some("signature does not verify"));
+        let message = refused_deployment(&[&refused], "new").expect("refused");
+        assert!(
+            message.contains("edge-1") && message.contains("signature does not verify"),
+            "{message}"
+        );
+        for waiting in [
+            plane("deploying", "old", None),
+            plane("online", "new", None),
+            plane("online", "old", None),
+        ] {
+            assert_eq!(refused_deployment(&[&waiting], "new"), None, "{waiting}");
+        }
+    }
+
+    /// A token sent over plain http to another machine is named; https and
+    /// loopback are not.
+    #[test]
+    fn plain_http_to_another_host_is_named() {
+        assert_eq!(
+            plaintext_remote_host("http://control.example:9090").as_deref(),
+            Some("control.example")
+        );
+        for quiet in [
+            "https://control.example",
+            "http://localhost:9090",
+            "http://127.0.0.1:9090",
+            "http://[::1]:9090",
+        ] {
+            assert_eq!(plaintext_remote_host(quiet), None, "{quiet}");
+        }
+    }
+
+    /// A call that has not answered by the deadline fails with the reason
+    /// given, so `--wait` ends at `--timeout`.
+    #[tokio::test]
+    async fn a_poll_ends_at_the_deadline() {
+        let deadline = Instant::now() + Duration::from_millis(20);
+        let never = std::future::pending::<Result<(), Failure>>();
+        let failure = before(deadline, never, || "late".to_string())
+            .await
+            .expect_err("the deadline passed");
+        assert_eq!(failure.message, "late");
+    }
+
+    /// `--ca` reads a PEM file of certificates; a file holding none is
+    /// refused.
+    #[test]
+    fn the_ca_option_reads_pem_certificates() {
+        let dir = tempfile::TempDir::new().expect("dir");
+        let key = rcgen::KeyPair::generate().expect("key");
+        let ca = rcgen::CertificateParams::new(vec!["control.example".to_string()])
+            .expect("params")
+            .self_signed(&key)
+            .expect("certificate");
+        let good = dir.path().join("ca.pem");
+        std::fs::write(&good, ca.pem()).expect("write");
+        let empty = dir.path().join("empty.pem");
+        std::fs::write(&empty, "not a certificate").expect("write");
+        let client = |path: &std::path::Path| {
+            let matches = command()
+                .try_get_matches_from([
+                    "control",
+                    "--ca",
+                    path.to_str().expect("utf-8"),
+                    "projects",
+                    "list",
+                ])
+                .expect("parses");
+            Client::new(&matches)
+        };
+        assert!(client(&good).is_ok());
+        let failure = client(&empty).err().expect("refused");
+        assert!(
+            failure.message.contains("no PEM certificate"),
+            "{}",
+            failure.message
+        );
     }
 
     /// `list_all` reads page after page until one comes back short.

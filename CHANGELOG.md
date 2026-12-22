@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **compiler**: `E1072` compares where the security scheme says the credential travels with where the authentication plugin reads it, a header or a query parameter, in both directions. A header scheme with `apikey-auth` on `key_location: query`, a query scheme with a plugin reading a header, and a query scheme naming another parameter than the plugin's now warn, since every request is refused; the message names both places.
+- **cli**: `barbacane control deploy --wait` fails as soon as a data plane reports refusing the deployment, naming it and why, as the control-plane guide says; it waited until `--timeout`. The control plane clears a data plane's `deploy_error` when it sends it a new deployment, so an earlier refusal does not end the wait.
+- **cli**: `barbacane control` gives up on a connection that does not open within 10 seconds or a response that sends nothing for 30, and each poll of `push` and `deploy --wait` ends at `--timeout`; a stalled control plane held them past it. `--ca` (`BARBACANE_CONTROL_CA`) names the CAs a control plane's private certificate is checked against, and a token sent over plain `http://` to another host prints a warning.
+- **data plane**: a `--data-plane-name` longer than the 128 characters the control plane stores is a usage error; the control plane refused the registration and the data plane retried it forever.
 
 ## [1.0.0] - 2026-12-22
 

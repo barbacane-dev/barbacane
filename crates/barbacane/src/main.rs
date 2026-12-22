@@ -885,8 +885,9 @@ enum Commands {
         #[arg(long, env = "BARBACANE_CONTROL_API_KEY", hide_env_values = true)]
         api_key: Option<String>,
 
-        /// Data plane name for identification in control plane.
-        #[arg(long)]
+        /// Data plane name for identification in control plane, at most 128
+        /// characters.
+        #[arg(long, value_parser = data_plane_name)]
         data_plane_name: Option<String>,
 
         /// PEM file of the CAs the control plane's certificate is checked
@@ -6876,6 +6877,20 @@ fn init_config(config: &serde_json::Value) -> Vec<u8> {
     serde_json::to_vec(config).unwrap_or_default()
 }
 
+/// The longest data-plane name the control plane stores.
+const MAX_DATA_PLANE_NAME_CHARS: usize = 128;
+
+/// A `--data-plane-name`: one the control plane stores, at most
+/// [`MAX_DATA_PLANE_NAME_CHARS`] characters.
+fn data_plane_name(name: &str) -> Result<String, String> {
+    if name.chars().count() > MAX_DATA_PLANE_NAME_CHARS {
+        return Err(format!(
+            "at most {MAX_DATA_PLANE_NAME_CHARS} characters, which the control plane stores"
+        ));
+    }
+    Ok(name.to_string())
+}
+
 /// Run the check command: load the artifact as `serve` does, then run each
 /// plugin's `init` with every configuration the routes give it.
 ///
@@ -8951,6 +8966,25 @@ mod cli_flag_tests {
         }
         assert!(parse("--log-format", "xml").is_err());
         assert!(parse("--log-level", "verbose").is_err());
+    }
+
+    /// A `--data-plane-name` longer than the control plane stores is a usage
+    /// error, not a registration refused and retried forever.
+    #[test]
+    fn a_data_plane_name_fits_what_the_control_plane_stores() {
+        let parse = |name: &str| {
+            super::Cli::try_parse_from([
+                "barbacane",
+                "serve",
+                "--artifact",
+                "a.bca",
+                "--data-plane-name",
+                name,
+            ])
+        };
+        assert!(parse(&"é".repeat(128)).is_ok());
+        let err = parse(&"a".repeat(129)).expect_err("too long");
+        assert!(err.to_string().contains("128"), "{err}");
     }
 
     /// A TLS flag without `--tls-cert` is a usage error: it would set up a

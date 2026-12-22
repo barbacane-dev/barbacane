@@ -675,10 +675,18 @@ async fn a_pinned_data_plane_refuses(signing: Option<&std::path::Path>, what: &s
         None,
     );
     assert_eq!(compilation["status"], "succeeded", "{compilation}");
-    let waited = cp.cli_output(&["deploy", "--project", &project, "--wait", "--timeout", "15"]);
+    let started = std::time::Instant::now();
+    let waited = cp.cli_output(&["deploy", "--project", &project, "--wait", "--timeout", "60"]);
     let stderr = String::from_utf8_lossy(&waited.stderr);
     assert!(!waited.status.success(), "{what}: {stderr}");
-    assert!(stderr.contains("do not run"), "{what}: {stderr}");
+    assert!(
+        stderr.contains("refused the deployment") && stderr.contains("signature"),
+        "{what}: {stderr}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "{what}: the refusal ends the wait, not the timeout"
+    );
 
     let outcome = process
         .log()
