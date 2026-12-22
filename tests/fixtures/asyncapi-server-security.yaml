@@ -19,6 +19,8 @@ servers:
 channels:
   publicEvents:
     address: /events/public
+    servers:
+      - $ref: '#/servers/gateway'
     messages:
       Event:
         contentType: application/json

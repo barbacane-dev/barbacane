@@ -23,6 +23,16 @@ x-barbacane-middlewares:
       required_scopes: "orders:write"
 ```
 
+The chain runs every middleware, so every authentication middleware in it must admit the request. An operation's `security` list holds alternatives, any one of which authorizes the request, and the gateway would then refuse a request carrying only one of them. So when the list offers several, each authentication middleware must read a credential of every alternative, or compilation fails with `E1035`; an empty alternative (`{}`) fails too when the chain authenticates. Two credentials that are both required go in one requirement:
+
+```yaml
+security:
+  - bearerAuth: []     # a token and a key, both required
+    apiKeyAuth: []
+```
+
+An AsyncAPI operation's alternatives are the schemes of the servers its channel reaches, and a server declaring no security is an alternative without a credential: list the channel's `servers` to keep only those the chain authenticates.
+
 ---
 
 ## jwt-auth

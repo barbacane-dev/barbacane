@@ -1555,11 +1555,18 @@ fn compile_inner(
                 require_security_requirement(op, spec, &middleware.name, &location)?;
                 require_implemented_scheme(op, spec, &middleware.name, implements, &location)?;
 
-                let Some(schema) = plugin_schemas.get(key.as_str()) else {
-                    continue;
-                };
                 let mut configured = BTreeSet::new();
-                collect_configured_header_names(schema, &middleware.config, &mut configured)?;
+                if let Some(schema) = plugin_schemas.get(key.as_str()) {
+                    collect_configured_header_names(schema, &middleware.config, &mut configured)?;
+                }
+                require_every_alternative_read(
+                    op,
+                    spec,
+                    &middleware.name,
+                    implements,
+                    &configured,
+                    &location,
+                )?;
                 if configured.is_empty() {
                     continue;
                 }
@@ -3001,6 +3008,99 @@ fn require_implemented_scheme(
     )))
 }
 
+/// Require that an authentication plugin reads a scheme of every alternative
+/// an OpenAPI operation's `security` list offers (E1035).
+///
+/// The requirements are alternatives: OpenAPI admits a request that satisfies
+/// any one of them. The chain runs every middleware, and an authentication
+/// plugin refuses a request without a credential it reads, so an alternative
+/// naming none it reads, `{}` included, is refused although the document
+/// admits it. Two credentials both required belong in one requirement.
+///
+/// A plugin configured to read named headers must read the header of one of
+/// the alternative's schemes it implements: two `apiKey` alternatives in two
+/// headers are two credentials.
+///
+/// An AsyncAPI operation's alternatives are the schemes of the servers its
+/// channel reaches, `{}` for a server declaring none. An alternative naming
+/// only connection-level schemes (`mutualTLS`, a broker mechanism) is left out,
+/// as in E1032: no middleware reads one off the request. A single requirement
+/// is E1032's, and a plugin declaring no `implements` list is exempt.
+fn require_every_alternative_read(
+    op: &crate::spec_parser::Operation,
+    spec: &ApiSpec,
+    plugin: &str,
+    implements: &[String],
+    configured_headers: &BTreeSet<String>,
+    location: &str,
+) -> Result<(), CompileError> {
+    if implements.is_empty() {
+        return Ok(());
+    }
+    let Some(requirements) = op.security.as_ref().or(spec.security.as_ref()) else {
+        return Ok(());
+    };
+    if requirements.len() < 2 {
+        return Ok(());
+    }
+
+    let implemented: BTreeSet<String> = implements
+        .iter()
+        .map(|token| token.to_ascii_lowercase())
+        .collect();
+    let refuses = |requirement: &crate::spec_parser::SecurityRequirement| {
+        if requirement.is_empty() {
+            return true;
+        }
+        let carried: Vec<&crate::spec_parser::SecurityScheme> = requirement
+            .keys()
+            .filter_map(|name| spec.security_schemes.get(name))
+            .filter(|scheme| scheme_carries_a_credential(scheme))
+            .collect();
+        if carried.is_empty() {
+            return false;
+        }
+        let read: Vec<&crate::spec_parser::SecurityScheme> = carried
+            .into_iter()
+            .filter(|scheme| implemented.contains(&scheme_token(scheme).to_ascii_lowercase()))
+            .collect();
+        if read.is_empty() {
+            return true;
+        }
+        // A plugin configured to read named headers reads a scheme of this
+        // alternative only when it reads that scheme's header. `authorization`
+        // and `cookie` are left to the plugin, as in E1072.
+        let headers: Vec<String> = read
+            .iter()
+            .filter_map(|scheme| scheme_header_name(scheme))
+            .filter(|h| h != "authorization" && h != "cookie")
+            .collect();
+        !configured_headers.is_empty()
+            && !headers.is_empty()
+            && !headers.iter().any(|h| configured_headers.contains(h))
+    };
+
+    let Some(refused) = requirements.iter().find(|requirement| refuses(requirement)) else {
+        return Ok(());
+    };
+    let refusal = if refused.is_empty() {
+        "refuses the request without a credential that the empty alternative `{}` admits"
+            .to_string()
+    } else {
+        format!(
+            "reads none of the schemes of the alternative naming {}, so a request carrying \
+             only that credential is refused",
+            joined(refused.keys())
+        )
+    };
+    Err(CompileError::RefusedSecurityAlternative(format!(
+        "{location}: the `security` list offers {} alternatives, any one of which authorizes \
+         the request, but '{plugin}' runs for every request and {refusal}. List one \
+         requirement naming every scheme the chain verifies, or remove the alternative",
+        requirements.len(),
+    )))
+}
+
 /// The scheme types an operation's security requirement resolves to, limited to
 /// the ones describing a credential the client sends.
 ///
@@ -4379,6 +4479,165 @@ mod tests {
                 .expect("oauth2 is implemented too");
         }
 
+        fn api_key_header() -> SecurityScheme {
+            SecurityScheme::ApiKey {
+                name: "X-API-Key".into(),
+                location: "header".into(),
+            }
+        }
+
+        /// Build a spec whose root `security` lists each group as an alternative.
+        fn alternatives(schemes: &[(&str, SecurityScheme)], groups: &[&[&str]]) -> ApiSpec {
+            let mut s = spec(schemes);
+            s.security = Some(
+                groups
+                    .iter()
+                    .map(|names| names.iter().map(|n| ((*n).to_string(), vec![])).collect())
+                    .collect(),
+            );
+            s
+        }
+
+        /// The `security` list holds alternatives and the chain runs every
+        /// middleware, so an alternative naming no scheme the plugin reads is
+        /// refused at run time though the document admits it (E1035).
+        #[test]
+        fn every_alternative_names_a_scheme_each_authentication_plugin_reads() {
+            let jwt = ["http:bearer".to_string(), "oauth2".to_string()];
+            let schemes = [
+                ("BearerAuth", bearer()),
+                ("ApiKeyAuth", api_key_header()),
+                ("OAuth2", SecurityScheme::OAuth2),
+            ];
+            let check = |groups: &[&[&str]]| {
+                require_every_alternative_read(
+                    &op(&[]),
+                    &alternatives(&schemes, groups),
+                    "jwt-auth",
+                    &jwt,
+                    &BTreeSet::new(),
+                    "GET /x",
+                )
+            };
+
+            let err = check(&[&["BearerAuth"], &["ApiKeyAuth"]])
+                .expect_err("jwt-auth refuses a request carrying only the key");
+            assert!(
+                matches!(err, CompileError::RefusedSecurityAlternative(_)),
+                "{err:?}"
+            );
+            let message = err.to_string();
+            assert!(message.contains("`ApiKeyAuth`"), "{message}");
+            assert!(message.contains("2 alternatives"), "{message}");
+
+            let err = check(&[&["BearerAuth"], &[]])
+                .expect_err("jwt-auth refuses the request the empty alternative admits");
+            assert!(err.to_string().contains("`{}`"), "{err}");
+
+            check(&[&["BearerAuth"], &["OAuth2"]]).expect("jwt-auth reads both alternatives");
+            check(&[&["BearerAuth", "ApiKeyAuth"]])
+                .expect("one requirement naming both schemes is E1032's case");
+        }
+
+        /// Two `apiKey` alternatives in two headers are two credentials: a
+        /// plugin configured to read one header refuses the other alternative.
+        #[test]
+        fn a_configured_header_must_be_one_an_alternative_names() {
+            let key = ["apiKey".to_string()];
+            let header = |name: &str| SecurityScheme::ApiKey {
+                name: name.into(),
+                location: "header".into(),
+            };
+            let schemes = [
+                ("PublicKey", header("X-API-Key")),
+                ("InternalKey", header("X-Internal-Key")),
+            ];
+            let s = alternatives(&schemes, &[&["PublicKey"], &["InternalKey"]]);
+            let check = |configured: &[&str]| {
+                require_every_alternative_read(
+                    &op(&[]),
+                    &s,
+                    "apikey-auth",
+                    &key,
+                    &configured.iter().map(|h| (*h).to_string()).collect(),
+                    "GET /x",
+                )
+            };
+
+            let err = check(&["x-api-key"]).expect_err("the internal key is never read");
+            assert!(err.to_string().contains("`InternalKey`"), "{err}");
+            check(&["x-api-key", "x-internal-key"]).expect("both headers are read");
+            check(&[]).expect("a plugin naming no header is compared by type only");
+        }
+
+        /// A plugin declaring no scheme it reads is exempt, and an alternative
+        /// naming only connection-level schemes is left out, as in E1032.
+        #[test]
+        fn alternatives_leave_out_undeclared_plugins_and_connection_schemes() {
+            let jwt = ["http:bearer".to_string()];
+            let schemes = [
+                ("BearerAuth", bearer()),
+                ("ApiKeyAuth", api_key_header()),
+                ("ClientCert", SecurityScheme::MutualTls),
+                (
+                    "Sasl",
+                    SecurityScheme::Transport {
+                        kind: "scramSha256".into(),
+                    },
+                ),
+            ];
+            require_every_alternative_read(
+                &op(&[]),
+                &alternatives(&schemes, &[&["BearerAuth"], &["ApiKeyAuth"]]),
+                "custom-auth",
+                &[],
+                &BTreeSet::new(),
+                "GET /x",
+            )
+            .expect("a plugin with no implements list");
+
+            for connection in ["ClientCert", "Sasl"] {
+                require_every_alternative_read(
+                    &op(&[]),
+                    &alternatives(&schemes, &[&["BearerAuth"], &[connection]]),
+                    "jwt-auth",
+                    &jwt,
+                    &BTreeSet::new(),
+                    "GET /x",
+                )
+                .expect(connection);
+            }
+        }
+
+        /// An AsyncAPI operation's alternatives are the schemes of the servers
+        /// its channel reaches, `{}` for one declaring none: the same check
+        /// applies.
+        #[test]
+        fn asyncapi_server_alternatives_are_checked_too() {
+            let jwt = ["http:bearer".to_string()];
+            let schemes = [("BearerAuth", bearer()), ("ApiKeyAuth", api_key_header())];
+            for groups in [
+                &[&["BearerAuth"][..], &["ApiKeyAuth"][..]][..],
+                &[&["BearerAuth"][..], &[][..]][..],
+            ] {
+                let mut asyncapi = alternatives(&schemes, groups);
+                asyncapi.format = SpecFormat::AsyncApi;
+                let err = require_every_alternative_read(
+                    &op(&[]),
+                    &asyncapi,
+                    "jwt-auth",
+                    &jwt,
+                    &BTreeSet::new(),
+                    "send events",
+                )
+                .expect_err("an alternative jwt-auth refuses");
+                assert!(
+                    matches!(err, CompileError::RefusedSecurityAlternative(_)),
+                    "{err:?}"
+                );
+            }
+        }
+
         /// An `http` scheme is qualified by its authentication scheme: reading
         /// Basic credentials is not reading a Bearer token.
         #[test]
@@ -5247,6 +5506,127 @@ paths:
                 "{requirement} with {config}"
             );
         }
+    }
+
+    /// An operation offering a token or a key as alternatives, with a chain
+    /// verifying each, would demand both, so it fails to compile (E1035). One
+    /// requirement naming both schemes says both are required, and compiles.
+    #[test]
+    fn compile_refuses_alternatives_the_chain_requires_together() {
+        let auth = |name: &str, implements: &str| PluginBundle {
+            name: name.to_string(),
+            version: "1.0.0".to_string(),
+            plugin_type: "middleware".to_string(),
+            category: Some(AUTHENTICATION_CATEGORY.to_string()),
+            implements: vec![implements.to_string()],
+            wasm_bytes: crate::abi::test_module("middleware"),
+            body_access: false,
+            host_functions: vec![],
+            limits: DeclaredLimits::default(),
+            secret_fields: vec![],
+            config_schema: None,
+        };
+        let mock = || PluginBundle {
+            name: "mock".to_string(),
+            plugin_type: "dispatcher".to_string(),
+            category: None,
+            implements: vec![],
+            wasm_bytes: crate::abi::test_module("dispatcher"),
+            ..auth("mock", "")
+        };
+        let compile_spec = |spec: &str| {
+            let temp = TempDir::new().unwrap();
+            let spec_path = create_test_spec(temp.path(), "test.yaml", spec);
+            compile(
+                &[spec_path.as_path()],
+                &[
+                    auth("token-auth", "http:bearer"),
+                    auth("key-auth", "apiKey"),
+                    mock(),
+                ],
+                &temp.path().join("artifact.bca"),
+                &CompileOptions::default(),
+            )
+            .map(|_| ())
+        };
+
+        let openapi = |security: &str| {
+            format!(
+                r#"openapi: "3.1.0"
+info: {{ title: T, version: "1" }}
+components:
+  securitySchemes:
+    bearerAuth: {{ type: http, scheme: bearer }}
+    apiKeyAuth: {{ type: apiKey, in: header, name: X-API-Key }}
+paths:
+  /orders:
+    get:
+      security: {security}
+      x-barbacane-middlewares:
+        - name: token-auth
+          config: {{}}
+        - name: key-auth
+          config: {{}}
+      x-barbacane-dispatch:
+        name: mock
+"#
+            )
+        };
+
+        let err = compile_spec(&openapi("[{ bearerAuth: [] }, { apiKeyAuth: [] }]"))
+            .expect_err("the chain demands both credentials the document offers as alternatives");
+        assert!(
+            matches!(err, CompileError::RefusedSecurityAlternative(_)),
+            "{err:?}"
+        );
+        compile_spec(&openapi("[{ bearerAuth: [], apiKeyAuth: [] }]"))
+            .expect("one requirement naming both schemes requires both");
+
+        // A channel reached through a server declaring no security is reachable
+        // without a credential, so the key the chain demands is an alternative
+        // it refuses. Naming the channel's servers keeps the secured one only.
+        let asyncapi = |channel_servers: &str| {
+            format!(
+                r##"asyncapi: "3.0.0"
+info: {{ title: Events, version: "1" }}
+servers:
+  public:
+    host: events.example.com
+    protocol: http
+    security:
+      - $ref: "#/components/securitySchemes/apiKeyAuth"
+  internal:
+    host: kafka.internal:9092
+    protocol: kafka
+components:
+  securitySchemes:
+    apiKeyAuth: {{ type: httpApiKey, in: header, name: X-API-Key }}
+channels:
+  events:
+    address: /events
+{channel_servers}    messages:
+      created: {{ payload: {{ type: object }} }}
+operations:
+  publish:
+    action: send
+    channel: {{ $ref: "#/channels/events" }}
+    x-barbacane-middlewares:
+      - name: key-auth
+        config: {{}}
+    x-barbacane-dispatch: {{ name: mock }}
+"##
+            )
+        };
+        let err = compile_spec(&asyncapi(""))
+            .expect_err("the unsecured server is an alternative key-auth refuses");
+        assert!(
+            matches!(err, CompileError::RefusedSecurityAlternative(_)),
+            "{err:?}"
+        );
+        compile_spec(&asyncapi(
+            "    servers:\n      - $ref: \"#/servers/public\"\n",
+        ))
+        .expect("a channel reached through the secured server only");
     }
 
     #[test]
