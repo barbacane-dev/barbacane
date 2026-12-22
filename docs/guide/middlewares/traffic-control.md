@@ -38,8 +38,10 @@ x-barbacane-middlewares:
 
 - `client_ip` — The client address the gateway attributes the request to: the TCP peer, or behind the gateway's `--trusted-proxies` the address they report ([client address](../../reference/cli.md#client-address)). `X-Forwarded-For` counts only when the gateway trusts the proxy that sent it, so a client cannot rotate it to get fresh buckets
 - `header:<name>` — Header value (e.g., `header:X-API-Key`). The client chooses the value, so a client can spread its requests over as many buckets as it likes; use it for limits the client is meant to scope itself, not for limits per identity
-- `context:<key>` — Context value set by an upstream middleware (e.g., `context:auth.sub`, which every authentication plugin writes and no client can supply): the source for a limit per identity
+- `context:<key>` — Context value set by an earlier middleware (e.g., `context:auth.sub`, which every authentication plugin writes and no client can supply): the source for a limit per identity. The entry must run after the authentication middleware: global middlewares run before an operation's, so a global entry reading `context:auth.sub` needs the authentication middleware before it in the global list. The compiler warns (`E1077`) when no authentication middleware runs before such an entry
 - Any static string — same limit for all requests sharing that string
+
+A request without the header or context value the key names counts under `unknown`, one bucket every such request shares.
 
 ### Response headers
 
@@ -74,6 +76,10 @@ x-barbacane-middlewares:
       quota: 100
       window: 60
       partition_key: client_ip
+  - name: oidc-auth            # sets context:auth.sub, which the next entry reads
+    config:
+      issuer_url: https://idp.example.com/realms/main
+      audience: my-api
   - name: rate-limit
     config:
       policy_name: per-user-daily

@@ -1535,6 +1535,39 @@ fn compile_inner(
                 }
             }
 
+            // A rate-limit partitioned by `context:auth.*` before any
+            // authentication middleware finds the key unset, so every request
+            // counts in its one `unknown` bucket (E1077).
+            for (at, middleware) in middlewares.iter().enumerate() {
+                if plugin_key(&middleware.name) != "rate-limit" {
+                    continue;
+                }
+                let Some(source) = middleware
+                    .config
+                    .get("partition_key")
+                    .and_then(|key| key.as_str())
+                    .filter(|key| key.starts_with("context:auth."))
+                else {
+                    continue;
+                };
+                let authenticated = middlewares[..at]
+                    .iter()
+                    .any(|m| authentication_plugins.contains_key(plugin_key(&m.name).as_str()));
+                if !authenticated {
+                    warnings.push(CompileWarning {
+                        code: "E1077".to_string(),
+                        message: format!(
+                            "'{}' partitions by '{source}', which no authentication middleware \
+                             has set when it runs, so every request counts in one bucket. Put \
+                             it after the authentication middleware, at the operation's level \
+                             when that is where authentication runs",
+                            middleware.name
+                        ),
+                        location: Some(location.clone()),
+                    });
+                }
+            }
+
             // request-transformer may not write an identity header, which acl,
             // cel, the cache and upstreams read as what an auth plugin set
             // (E1056).
@@ -5656,6 +5689,86 @@ paths:
                 "[{root}] [{operation}]"
             );
         }
+    }
+
+    /// A rate-limit partitioned by `context:auth.*` that runs before every
+    /// authentication middleware of its chain draws a warning (E1077): the
+    /// key is unset, so every request counts in one bucket.
+    #[test]
+    fn compile_warns_about_an_identity_limit_before_authentication() {
+        let auth = || PluginBundle {
+            name: "token-auth".to_string(),
+            version: "1.0.0".to_string(),
+            plugin_type: "middleware".to_string(),
+            category: Some(AUTHENTICATION_CATEGORY.to_string()),
+            implements: vec!["http:bearer".to_string()],
+            wasm_bytes: crate::abi::test_module("middleware"),
+            body_access: false,
+            host_functions: vec![],
+            limits: DeclaredLimits::default(),
+            secret_fields: vec![],
+            config_schema: None,
+        };
+        let limit = || PluginBundle {
+            name: "rate-limit".to_string(),
+            category: None,
+            implements: vec![],
+            ..auth()
+        };
+        let mock = || PluginBundle {
+            name: "mock".to_string(),
+            plugin_type: "dispatcher".to_string(),
+            category: None,
+            implements: vec![],
+            wasm_bytes: crate::abi::test_module("dispatcher"),
+            ..auth()
+        };
+        let e1077 = |global: &str, operation: &str| {
+            let temp = TempDir::new().unwrap();
+            let spec = format!(
+                r#"openapi: "3.1.0"
+info: {{ title: T, version: "1" }}
+components:
+  securitySchemes:
+    bearer: {{ type: http, scheme: bearer }}
+x-barbacane-middlewares: [{global}]
+paths:
+  /thing:
+    get:
+      security:
+        - bearer: []
+      x-barbacane-middlewares: [{operation}]
+      x-barbacane-dispatch:
+        name: mock
+"#
+            );
+            let spec_path = create_test_spec(temp.path(), "test.yaml", &spec);
+            compile(
+                &[spec_path.as_path()],
+                &[auth(), limit(), mock()],
+                &temp.path().join("artifact.bca"),
+                &CompileOptions::default(),
+            )
+            .expect("a warning, not a refusal")
+            .warnings
+            .into_iter()
+            .filter(|w| w.code == "E1077")
+            .map(|w| w.message)
+            .collect::<Vec<_>>()
+        };
+        let by_identity = "{ name: rate-limit, config: { partition_key: 'context:auth.sub' } }";
+        let by_ip = "{ name: rate-limit, config: { partition_key: client_ip } }";
+        let token_auth = "{ name: token-auth }";
+
+        let warned = e1077(by_identity, token_auth);
+        assert_eq!(warned.len(), 1, "{warned:?}");
+        assert!(warned[0].contains("'context:auth.sub'"), "{}", warned[0]);
+
+        let after_auth = format!("{token_auth}, {by_identity}");
+        assert_eq!(e1077("", &after_auth), Vec::<String>::new());
+        assert_eq!(e1077(&after_auth, ""), Vec::<String>::new());
+        assert_eq!(e1077(by_ip, token_auth), Vec::<String>::new());
+        assert_eq!(e1077("", &format!("{by_identity}, {token_auth}")).len(), 1);
     }
 
     /// Scopes a security requirement names for a scheme the chain reads are
