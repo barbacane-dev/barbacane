@@ -124,6 +124,29 @@ pub struct ConnectionManager {
     /// Per project, held from storing a deployment to sending it, so
     /// concurrent deploys reach the data planes in the order they were stored.
     deploy_locks: DashMap<Uuid, Arc<tokio::sync::Mutex<()>>>,
+    /// How long a message may wait for room in a session's channel.
+    send_timeout: std::time::Duration,
+}
+
+/// How long a message waits for room in a session's channel.
+const SESSION_SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Why a message did not reach a data plane.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SendFailure {
+    /// The data plane has no session.
+    NotConnected,
+    /// Its session took nothing for the send timeout, and was ended.
+    NotReading,
+}
+
+impl std::fmt::Display for SendFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotConnected => f.write_str("the data plane has no session"),
+            Self::NotReading => f.write_str("the data plane reads nothing; its session was ended"),
+        }
+    }
 }
 
 impl Default for ConnectionManager {
@@ -153,6 +176,16 @@ impl ConnectionManager {
                 super::protocol::DEFAULT_HEARTBEAT_INTERVAL_SECS,
             )),
             deploy_locks: DashMap::new(),
+            send_timeout: SESSION_SEND_TIMEOUT,
+        }
+    }
+
+    /// A manager whose messages wait at most `send_timeout` for a session.
+    #[cfg(test)]
+    pub fn with_send_timeout(send_timeout: std::time::Duration) -> Self {
+        Self {
+            send_timeout,
+            ..Self::new()
         }
     }
 
@@ -325,19 +358,29 @@ impl ConnectionManager {
 
     /// Send a message to a specific data plane. The map's guard is released
     /// before waiting for room in the session's channel, so a session that
-    /// ends meanwhile can unregister.
+    /// ends meanwhile can unregister. A session with no room for
+    /// `send_timeout` takes no message: its data plane stopped reading, so
+    /// the session is ended, and the data plane is sent the deployment again
+    /// when it registers anew. A deploy then never waits on it.
     pub async fn send(
         &self,
         data_plane_id: Uuid,
         message: ControlPlaneMessage,
-    ) -> Result<(), mpsc::error::SendError<ControlPlaneMessage>> {
+    ) -> Result<(), SendFailure> {
         let tx = self
             .connections
             .get(&data_plane_id)
             .map(|conn| conn.tx.clone());
-        match tx {
-            Some(tx) => tx.send(message).await,
-            None => Err(mpsc::error::SendError(message)),
+        let Some(tx) = tx else {
+            return Err(SendFailure::NotConnected);
+        };
+        match tokio::time::timeout(self.send_timeout, tx.send(message)).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(_)) => Err(SendFailure::NotConnected),
+            Err(_) => {
+                self.unregister(data_plane_id);
+                Err(SendFailure::NotReading)
+            }
         }
     }
 
@@ -485,6 +528,36 @@ mod tests {
 
         manager.unregister(kept_id);
         assert_eq!(manager.connected(), 0);
+    }
+
+    /// A session that reads nothing makes a broadcast wait at most the send
+    /// timeout, and is ended, so a deploy never waits on it; the others get
+    /// the message.
+    #[tokio::test]
+    async fn a_session_that_reads_nothing_does_not_hold_a_broadcast() {
+        let ack = || ControlPlaneMessage::HeartbeatAck {
+            drift_detected: false,
+        };
+        let manager = ConnectionManager::with_send_timeout(std::time::Duration::from_millis(100));
+        let project = Uuid::new_v4();
+        let (stuck, reading) = (Uuid::new_v4(), Uuid::new_v4());
+        let (stuck_tx, _stuck_rx) = mpsc::channel(1);
+        let (reading_tx, mut reading_rx) = mpsc::channel(4);
+        manager.register(stuck, project, Uuid::new_v4(), stuck_tx);
+        manager.register(reading, project, Uuid::new_v4(), reading_tx);
+        manager.send(stuck, ack()).await.expect("room for one");
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            manager.broadcast_to_project(project, ack()),
+        )
+        .await
+        .expect("the broadcast ends");
+        assert!(
+            reading_rx.try_recv().is_ok(),
+            "the reading data plane got it"
+        );
+        assert_eq!(manager.list_for_project(project), vec![reading]);
     }
 
     /// A send waiting for room in a full session channel holds no lock, so
