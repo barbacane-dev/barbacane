@@ -208,6 +208,8 @@ the value is written:
 | `header-name` | a header name, or a list of them | `apikey-auth.header_name`, `cache.vary` |
 | `header-ref` | a selector that may name a header among other things | `rate-limit.partition_key` (`header:x-tenant`), `kafka.key` (`$request.header.x-order-id`) |
 | `header-name-map` | an object whose **keys** are header names | `request-transformer.headers.rename` |
+| `credential-location` | where an authentication plugin reads its credential: `header` or `query` | `apikey-auth.key_location` |
+| `query-param-name` | the query parameter an authentication plugin reads its credential from, when `credential-location` says `query` | `apikey-auth.query_param` |
 
 ```json
 "header_name": {
@@ -220,6 +222,12 @@ the value is written:
 
 A `default` is collected too, since it is the header the plugin reads when the
 configuration leaves the field out.
+
+The compiler compares where an authentication plugin reads its credential with
+where the operation's security scheme says it travels: a header the plugin's
+`header-name` fields name, or the query parameter its `query-param-name` field
+names when its `credential-location` field says `query` (**E1072** warns on a
+single requirement, **E1035** refuses an alternative the plugin does not read).
 
 Names are matched case-insensitively. The `x-auth-*` namespace belongs to the
 auth plugins' output, so naming one is a compile error (**E1056**).

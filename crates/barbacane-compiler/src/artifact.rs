@@ -1569,38 +1569,29 @@ fn compile_inner(
                     &source,
                     &location,
                 )?;
-                let Some(configured) = source.headers() else {
+                if matches!(source, CredentialSource::Unknown) {
                     continue;
-                };
-                // Only a header scheme is comparable. One naming the query
-                // string says the credential is not a header at all, and the
-                // plugin follows the document.
-                //
+                }
                 // Requirements are alternatives, so the plugin agrees with the
-                // document as soon as it reads one of them. Reporting each
-                // header it does not read would fire on every operation an
-                // AsyncAPI channel reaches through more than one server.
-                let scheme_headers = applied_scheme_headers(op, spec);
-                if !scheme_headers.is_empty()
-                    && !scheme_headers.iter().any(|h| configured.contains(h))
-                {
+                // document as soon as it reads one of the places they name.
+                // Reporting each place it does not read would fire on every
+                // operation an AsyncAPI channel reaches through more than one
+                // server.
+                let places = applied_credential_places(op, spec, implements);
+                if !places.is_empty() && !places.iter().any(|place| source.reads_place(place)) {
                     warnings.push(CompileWarning {
                         code: "E1072".to_string(),
                         message: format!(
-                            "the security scheme says {} carries the credential, but '{}' is \
-                             configured to read {}. The document is the contract, so name the \
-                             same header in both",
-                            scheme_headers
+                            "the security scheme says the credential travels in {}, but '{}' \
+                             is configured to read {}. The document is the contract, so name \
+                             the same place in both",
+                            places
                                 .iter()
-                                .map(|h| format!("'{h}'"))
+                                .map(CredentialPlace::describe)
                                 .collect::<Vec<_>>()
                                 .join(" or "),
                             middleware.name,
-                            configured
-                                .iter()
-                                .map(|h| format!("'{h}'"))
-                                .collect::<Vec<_>>()
-                                .join(" and ")
+                            source.describe()
                         ),
                         location: Some(location.clone()),
                     });
@@ -2825,19 +2816,31 @@ const AUTHORIZATION_CATEGORY: &str = "authorization";
 /// Plugins outside the authorization family that refuse clients too.
 const ACCESS_DECIDING_PLUGINS: [&str; 2] = ["ip-restriction", "bot-detection"];
 
-/// The request headers the operation's own security requirement names.
-///
-/// Only schemes that put the credential in a header, so a requirement naming a
-/// key in the query string contributes nothing and nothing is compared.
-fn applied_scheme_headers(op: &crate::spec_parser::Operation, spec: &ApiSpec) -> BTreeSet<String> {
-    let requirements = op.security.as_ref().or(spec.security.as_ref());
-    requirements
+/// The places the operation's security requirements name for a credential of
+/// a type the plugin implements: headers and query parameters, leaving out
+/// `Authorization` and cookies. A plugin declaring no `implements` list is
+/// compared with every scheme.
+fn applied_credential_places(
+    op: &crate::spec_parser::Operation,
+    spec: &ApiSpec,
+    implements: &[String],
+) -> BTreeSet<CredentialPlace> {
+    let implemented: BTreeSet<String> = implements
+        .iter()
+        .map(|token| token.to_ascii_lowercase())
+        .collect();
+    op.security
+        .as_ref()
+        .or(spec.security.as_ref())
         .map(|reqs| {
             reqs.iter()
                 .flat_map(|r| r.keys())
                 .filter_map(|name| spec.security_schemes.get(name))
-                .filter_map(scheme_header_name)
-                .filter(|h| h != "authorization" && h != "cookie")
+                .filter(|scheme| {
+                    implemented.is_empty()
+                        || implemented.contains(&scheme_token(scheme).to_ascii_lowercase())
+                })
+                .filter_map(CredentialPlace::of)
                 .collect()
         })
         .unwrap_or_default()
@@ -3010,12 +3013,44 @@ fn require_implemented_scheme(
     )))
 }
 
+/// Where a security scheme says its credential travels, when it names a
+/// place a plugin's configuration can name too. `Authorization` and cookies
+/// are left to the plugin.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum CredentialPlace {
+    /// A request header, lowercase.
+    Header(String),
+    /// A query parameter.
+    Query(String),
+}
+
+impl CredentialPlace {
+    fn of(scheme: &crate::spec_parser::SecurityScheme) -> Option<Self> {
+        use crate::spec_parser::SecurityScheme;
+        match scheme {
+            SecurityScheme::ApiKey { name, location } if location == "query" => {
+                Some(Self::Query(name.clone()))
+            }
+            _ => scheme_header_name(scheme)
+                .filter(|h| h != "authorization" && h != "cookie")
+                .map(Self::Header),
+        }
+    }
+
+    fn describe(&self) -> String {
+        match self {
+            Self::Header(name) => format!("the header '{name}'"),
+            Self::Query(name) => format!("the query parameter '{name}'"),
+        }
+    }
+}
+
 /// Where an authentication middleware reads its credential, as its
 /// configuration says.
 enum CredentialSource {
     /// The headers its configuration names.
     Headers(BTreeSet<String>),
-    /// A query parameter (`key_location: query`), by name when one is known.
+    /// A query parameter, by name when one is known.
     Query(Option<String>),
     /// Nothing in its configuration says: only the scheme type is compared.
     Unknown,
@@ -3023,19 +3058,26 @@ enum CredentialSource {
 
 impl CredentialSource {
     /// Read from a middleware's configuration, with `headers` the header
-    /// names it is configured to read.
+    /// names it is configured to read. A field whose schema has the format
+    /// `credential-location` says where the credential is read; when it says
+    /// `query`, the field of format `query-param-name` names the parameter.
     fn of(
         config: &serde_json::Value,
         schema: Option<&serde_json::Value>,
         headers: BTreeSet<String>,
     ) -> Self {
-        if config.get("key_location").and_then(|v| v.as_str()) == Some("query") {
-            let name = config
-                .get("query_param")
-                .or_else(|| schema?.pointer("/properties/query_param/default"))
+        let field = |format: &str| -> Option<&str> {
+            let properties = schema?.get("properties")?.as_object()?;
+            let (name, field_schema) = properties.iter().find(|(_, field_schema)| {
+                field_schema.get("format").and_then(|f| f.as_str()) == Some(format)
+            })?;
+            config
+                .get(name)
+                .or_else(|| field_schema.get("default"))
                 .and_then(|v| v.as_str())
-                .map(str::to_string);
-            return Self::Query(name);
+        };
+        if field("credential-location") == Some("query") {
+            return Self::Query(field("query-param-name").map(str::to_string));
         }
         if headers.is_empty() {
             Self::Unknown
@@ -3044,35 +3086,33 @@ impl CredentialSource {
         }
     }
 
-    /// The header names, for the comparison with the schemes' headers (E1072).
-    fn headers(&self) -> Option<&BTreeSet<String>> {
-        match self {
-            Self::Headers(headers) => Some(headers),
-            _ => None,
+    /// Whether the middleware reads where `scheme` says the credential
+    /// travels. A scheme naming no comparable place is left to the plugin.
+    fn reads(&self, scheme: &crate::spec_parser::SecurityScheme) -> bool {
+        CredentialPlace::of(scheme).is_none_or(|place| self.reads_place(&place))
+    }
+
+    fn reads_place(&self, place: &CredentialPlace) -> bool {
+        match (self, place) {
+            (Self::Unknown, _) => true,
+            (Self::Headers(headers), CredentialPlace::Header(name)) => headers.contains(name),
+            (Self::Query(param), CredentialPlace::Query(name)) => {
+                param.as_deref().is_none_or(|p| p == name)
+            }
+            _ => false,
         }
     }
 
-    /// Whether the middleware reads where `scheme` says the credential
-    /// travels. `Authorization` and cookies are left to the plugin, as in
-    /// E1072.
-    fn reads(&self, scheme: &crate::spec_parser::SecurityScheme) -> bool {
-        use crate::spec_parser::SecurityScheme;
-        if let SecurityScheme::ApiKey { name, location } = scheme {
-            if location == "query" {
-                return match self {
-                    Self::Unknown => true,
-                    Self::Headers(_) => false,
-                    Self::Query(param) => param.as_deref().is_none_or(|p| p == name),
-                };
-            }
-        }
-        match scheme_header_name(scheme) {
-            Some(h) if h != "authorization" && h != "cookie" => match self {
-                Self::Unknown => true,
-                Self::Headers(headers) => headers.contains(&h),
-                Self::Query(_) => false,
-            },
-            _ => true,
+    fn describe(&self) -> String {
+        match self {
+            Self::Headers(headers) => headers
+                .iter()
+                .map(|h| format!("the header '{h}'"))
+                .collect::<Vec<_>>()
+                .join(" and "),
+            Self::Query(Some(name)) => format!("the query parameter '{name}'"),
+            Self::Query(None) => "the query string".to_string(),
+            Self::Unknown => "nothing it names".to_string(),
         }
     }
 }
@@ -4654,32 +4694,43 @@ mod tests {
             check(CredentialSource::Unknown).expect("a plugin naming neither is compared by type");
         }
 
-        /// `key_location: query` makes the plugin read the query parameter, so
-        /// the default `header_name` it leaves unused is not a header it reads.
+        /// A field of format `credential-location` set to `query` makes the
+        /// plugin read the parameter the `query-param-name` field names, so the
+        /// default header name it leaves unused is not a header it reads.
         #[test]
         fn a_query_location_replaces_the_configured_headers() {
             let schema = serde_json::json!({
-                "properties": { "query_param": { "type": "string", "default": "api_key" } }
+                "properties": {
+                    "location": { "type": "string", "format": "credential-location", "default": "header" },
+                    "param": { "type": "string", "format": "query-param-name", "default": "api_key" }
+                }
             });
             let headers: BTreeSet<String> = ["x-api-key".to_string()].into();
-            let source = CredentialSource::of(
-                &serde_json::json!({ "key_location": "query" }),
-                Some(&schema),
-                headers.clone(),
-            );
+            let source = |config: serde_json::Value| {
+                CredentialSource::of(&config, Some(&schema), headers.clone())
+            };
             assert!(
-                matches!(&source, CredentialSource::Query(Some(name)) if name == "api_key"),
-                "default parameter"
+                matches!(source(serde_json::json!({ "location": "query" })),
+                    CredentialSource::Query(Some(name)) if name == "api_key"),
+                "the parameter's default"
             );
-            assert!(source.headers().is_none());
-            let source = CredentialSource::of(
-                &serde_json::json!({ "key_location": "query", "query_param": "token" }),
-                Some(&schema),
-                headers.clone(),
-            );
-            assert!(matches!(&source, CredentialSource::Query(Some(name)) if name == "token"));
-            let source = CredentialSource::of(&serde_json::json!({}), Some(&schema), headers);
-            assert!(matches!(source, CredentialSource::Headers(_)));
+            assert!(matches!(
+                source(serde_json::json!({ "location": "query", "param": "token" })),
+                CredentialSource::Query(Some(name)) if name == "token"
+            ));
+            assert!(matches!(
+                source(serde_json::json!({})),
+                CredentialSource::Headers(_)
+            ));
+            // Field names alone say nothing: only the annotations do.
+            assert!(matches!(
+                CredentialSource::of(
+                    &serde_json::json!({ "key_location": "query" }),
+                    None,
+                    headers.clone()
+                ),
+                CredentialSource::Headers(_)
+            ));
         }
 
         /// A plugin declaring no scheme it reads is exempt, and an alternative
@@ -4976,7 +5027,7 @@ mod tests {
         /// through several AsyncAPI servers offers one per server, and warning
         /// per header would fire on every such operation.
         #[test]
-        fn scheme_headers_are_alternatives_for_the_configured_header() {
+        fn scheme_places_are_alternatives_for_the_configured_place() {
             let mut s = spec(&[
                 (
                     "KeyA",
@@ -4999,11 +5050,16 @@ mod tests {
             b.insert("KeyB".to_string(), vec![]);
             s.security = Some(vec![a, b]);
 
-            let headers = applied_scheme_headers(&op(&[]), &s);
-            assert_eq!(headers.len(), 2, "both are offered: {headers:?}");
+            let places = applied_credential_places(&op(&[]), &s, &["apiKey".to_string()]);
+            assert_eq!(places.len(), 2, "both are offered: {places:?}");
             assert!(
-                headers.contains("x-key-a") && headers.contains("x-key-b"),
-                "{headers:?}"
+                places.contains(&CredentialPlace::Header("x-key-a".into()))
+                    && places.contains(&CredentialPlace::Header("x-key-b".into())),
+                "{places:?}"
+            );
+            assert!(
+                applied_credential_places(&op(&[]), &s, &["http:bearer".to_string()]).is_empty(),
+                "a plugin is compared with the schemes of types it implements"
             );
         }
 
@@ -5634,6 +5690,103 @@ paths:
                 "{requirement} with {config}"
             );
         }
+    }
+
+    /// A scheme naming a header and a plugin configured to read the query
+    /// string, or the reverse, warn (E1072): every request would be refused.
+    #[test]
+    fn compile_warns_when_the_scheme_and_the_plugin_name_different_places() {
+        let key_auth = || PluginBundle {
+            name: "key-auth".to_string(),
+            version: "1.0.0".to_string(),
+            plugin_type: "middleware".to_string(),
+            category: Some(AUTHENTICATION_CATEGORY.to_string()),
+            implements: vec!["apiKey".to_string()],
+            wasm_bytes: crate::abi::test_module("middleware"),
+            body_access: false,
+            host_functions: vec![],
+            limits: DeclaredLimits::default(),
+            secret_fields: vec![],
+            config_schema: Some(serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "key_location": {
+                        "type": "string",
+                        "enum": ["header", "query"],
+                        "format": "credential-location",
+                        "default": "header"
+                    },
+                    "header_name": { "type": "string", "format": "header-name", "default": "X-API-Key" },
+                    "query_param": { "type": "string", "format": "query-param-name", "default": "api_key" }
+                }
+            })),
+        };
+        let mock = || PluginBundle {
+            name: "mock".to_string(),
+            plugin_type: "dispatcher".to_string(),
+            category: None,
+            implements: vec![],
+            config_schema: None,
+            wasm_bytes: crate::abi::test_module("dispatcher"),
+            ..key_auth()
+        };
+        let e1072 = |scheme: &str, config: &str| {
+            let temp = TempDir::new().unwrap();
+            let spec = format!(
+                r#"openapi: "3.1.0"
+info: {{ title: T, version: "1" }}
+components:
+  securitySchemes:
+    key: {scheme}
+security:
+  - key: []
+paths:
+  /orders:
+    get:
+      x-barbacane-middlewares:
+        - name: key-auth
+          config: {config}
+      x-barbacane-dispatch:
+        name: mock
+"#
+            );
+            let spec_path = create_test_spec(temp.path(), "test.yaml", &spec);
+            compile(
+                &[spec_path.as_path()],
+                &[key_auth(), mock()],
+                &temp.path().join("artifact.bca"),
+                &CompileOptions::default(),
+            )
+            .expect("a warning, not a refusal")
+            .warnings
+            .into_iter()
+            .filter(|w| w.code == "E1072")
+            .map(|w| w.message)
+            .collect::<Vec<_>>()
+        };
+        let header = "{ type: apiKey, in: header, name: X-API-Key }";
+        let query = "{ type: apiKey, in: query, name: api_key }";
+
+        let warned = e1072(header, "{ key_location: query }");
+        assert_eq!(warned.len(), 1, "{warned:?}");
+        assert!(
+            warned[0].contains("the header 'x-api-key'")
+                && warned[0].contains("the query parameter 'api_key'"),
+            "{}",
+            warned[0]
+        );
+        let warned = e1072(query, "{}");
+        assert_eq!(warned.len(), 1, "{warned:?}");
+        assert!(
+            warned[0].contains("the query parameter 'api_key'"),
+            "{}",
+            warned[0]
+        );
+
+        assert!(e1072(header, "{}").is_empty());
+        assert!(e1072(query, "{ key_location: query }").is_empty());
+        let warned = e1072(query, "{ key_location: query, query_param: token }");
+        assert_eq!(warned.len(), 1, "{warned:?}");
     }
 
     /// An operation offering a token or a key as alternatives, with a chain

@@ -293,7 +293,7 @@ plugins and builds an artifact.
 | E1059 | Schema | A request schema cannot be enforced: its `$schema` names neither a JSON Schema draft nor an OpenAPI dialect, it refers to a resource outside the spec, or it does not compile (an invalid `pattern`, for one) |
 | E1070 | Security | A plugin configuration field that holds a secret is a plaintext literal; use an `env://` or `file://` reference (warning) |
 | E1071 | Manifest | A plugin was bundled without its manifest or config schema, so its configured headers are not admitted (warning) |
-| E1072 | Security | A security scheme and an authentication plugin's configuration name different credential headers (warning) |
+| E1072 | Security | A security scheme and an authentication plugin's configuration name different places for the credential, a header or a query parameter (warning) |
 | E1073 | Schema | A request body schema the gateway does not apply: one for a content type other than JSON and form bodies, or an AsyncAPI message payload in a format other than JSON Schema (warning) |
 | E1074 | Security | An operation's `security` requirement names scopes for a scheme an authentication middleware in its chain reads, and no middleware lists them in `required_scopes`, so a token without them is admitted (warning) |
 | E1075 | Manifest | A plugin publishes a config schema the validator cannot build, so its configuration is not checked (warning) |

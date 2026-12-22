@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **compiler**: `E1072` no longer compares the security scheme's header with the default `header_name` of an `apikey-auth` configured with `key_location: query`, which reads the query string.
+- **compiler**: `E1072` compares where the security scheme says the credential travels with where the authentication plugin reads it, a header or a query parameter, in both directions: a header scheme with `apikey-auth` on `key_location: query`, or a query scheme with a plugin reading a header, now warns, since every request would be refused. A plugin schema marks these places with the formats `credential-location` and `query-param-name`, which `apikey-auth` declares.
 - **data plane**: `serve` and `dev` register SIGTERM and SIGINT before they bind the listener, so a signal sent once the `listening on` line is out drains the gateway and exits 0; during startup, until the handler was registered, the signal ended the process at once.
 
 ## [1.0.0-rc.13] - 2026-12-21
