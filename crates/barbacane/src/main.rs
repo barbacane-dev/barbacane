@@ -5951,6 +5951,20 @@ fn parse_project_id(value: &str) -> Result<String, String> {
         .map_err(|_| "expected a UUID".to_string())
 }
 
+/// The longest data-plane name the control plane stores.
+const MAX_DATA_PLANE_NAME_CHARS: usize = 128;
+
+/// A `--data-plane-name`: one the control plane stores, at most
+/// [`MAX_DATA_PLANE_NAME_CHARS`] characters.
+fn data_plane_name(name: &str) -> Result<String, String> {
+    if name.chars().count() > MAX_DATA_PLANE_NAME_CHARS {
+        return Err(format!(
+            "at most {MAX_DATA_PLANE_NAME_CHARS} characters, which the control plane stores"
+        ));
+    }
+    Ok(name.to_string())
+}
+
 /// `--listen`: an IP address and a port.
 fn parse_listen_address(value: &str) -> Result<String, String> {
     value
@@ -6875,20 +6889,6 @@ fn init_config(config: &serde_json::Value) -> Vec<u8> {
         return b"{}".to_vec();
     }
     serde_json::to_vec(config).unwrap_or_default()
-}
-
-/// The longest data-plane name the control plane stores.
-const MAX_DATA_PLANE_NAME_CHARS: usize = 128;
-
-/// A `--data-plane-name`: one the control plane stores, at most
-/// [`MAX_DATA_PLANE_NAME_CHARS`] characters.
-fn data_plane_name(name: &str) -> Result<String, String> {
-    if name.chars().count() > MAX_DATA_PLANE_NAME_CHARS {
-        return Err(format!(
-            "at most {MAX_DATA_PLANE_NAME_CHARS} characters, which the control plane stores"
-        ));
-    }
-    Ok(name.to_string())
 }
 
 /// Run the check command: load the artifact as `serve` does, then run each
