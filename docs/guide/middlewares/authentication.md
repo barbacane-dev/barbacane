@@ -32,7 +32,7 @@ security:
     apiKeyAuth: []
 ```
 
-An AsyncAPI operation's alternatives are the schemes of the servers its channel reaches, and a server declaring no security, or only a broker mechanism such as SASL (how the broker authenticates, not how clients authenticate to the gateway), is an alternative without a credential: list the channel's `servers` to keep only those the chain authenticates.
+An AsyncAPI operation's alternatives are the schemes of the servers its channel reaches, and a server declaring no security, or only a broker mechanism such as SASL (how the broker authenticates, not how clients authenticate to the gateway), is an alternative without a credential: list the channel's `servers` to keep only those the chain authenticates. An operation that declares `security` of its own (AsyncAPI 3.0) needs one of its schemes as well: each alternative pairs one of the operation's schemes with one of the server's, or stands alone where a server requires nothing.
 
 ---
 

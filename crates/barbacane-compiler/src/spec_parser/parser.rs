@@ -721,8 +721,8 @@ pub fn parse_spec(input: &str) -> Result<ApiSpec, ParseError> {
     let operations = match format {
         SpecFormat::OpenApi => parse_openapi_paths(root_obj, &root, &mut defs)?,
         SpecFormat::AsyncApi => {
-            // AsyncAPI puts the security requirement on the server, and an
-            // inline scheme there is registered as it is read.
+            // AsyncAPI puts security requirements on servers and operations;
+            // an inline scheme is registered as it is read.
             let server_security = parse_server_security(root_obj, &root, &mut security_schemes)?;
             let channel_servers = parse_channel_servers(root_obj, &server_security)?;
             parse_asyncapi_channels(
@@ -730,6 +730,7 @@ pub fn parse_spec(input: &str) -> Result<ApiSpec, ParseError> {
                 &root,
                 &server_security,
                 &channel_servers,
+                &mut security_schemes,
                 &mut defs,
             )?
         }
@@ -1698,6 +1699,7 @@ fn parse_asyncapi_channels(
     spec_root: &Value,
     server_security: &BTreeMap<String, Vec<String>>,
     channel_servers: &BTreeMap<String, Vec<String>>,
+    security_schemes: &mut BTreeMap<String, SecurityScheme>,
     defs: &mut SchemaDefs,
 ) -> Result<Vec<Operation>, ParseError> {
     let mut operations = Vec::new();
@@ -1754,10 +1756,29 @@ fn parse_asyncapi_channels(
             )));
         }
 
-        // AsyncAPI declares the credential on the server the channel is reached
-        // through, so the operation inherits it from there.
+        // The operation needs a credential of the server the channel is reached
+        // through and, when it declares `security`, one of its own as well.
         let reached = operation_servers(op_obj, channel_servers, server_security)?;
         let security = server_security_requirement(reached.as_deref(), server_security);
+        let security = match op_obj.get("security") {
+            None => security,
+            Some(entries) => {
+                let entries = entries.as_array().ok_or_else(|| {
+                    ParseError::SchemaError(format!(
+                        "operation '{op_id}' security must be a list of security schemes"
+                    ))
+                })?;
+                let owner = format!("operation '{op_id}'");
+                let names = parse_security_entries(
+                    &owner,
+                    &format!("operation:{op_id}"),
+                    entries,
+                    spec_root,
+                    security_schemes,
+                )?;
+                operation_security_requirement(security, &names)
+            }
+        };
 
         // Parse operation-level messages (may override or filter channel messages)
         let messages = parse_operation_messages(op_obj, &channel_messages, spec_root, defs)?;
@@ -1833,13 +1854,8 @@ type ChannelInfo = (
     BTreeMap<String, Value>,
 );
 
-/// The security scheme names each AsyncAPI server requires.
-///
-/// AsyncAPI puts the security requirement on the server rather than the
-/// operation: `servers.<name>.security` is a list of Security Scheme Objects,
-/// each satisfying the connection on its own. An entry is normally a `$ref` into
-/// `components.securitySchemes`; an inline object is registered under a
-/// synthesized name so it reaches the header allowlist like any other.
+/// The security scheme names each AsyncAPI server requires: one of them
+/// satisfies the connection.
 fn parse_server_security(
     root: &serde_json::Map<String, Value>,
     spec_root: &Value,
@@ -1859,48 +1875,64 @@ fn parse_server_security(
             by_server.insert(server_name.clone(), Vec::new());
             continue;
         };
-
-        let mut names = Vec::new();
-        for (index, entry) in entries.iter().enumerate() {
-            match entry.get("$ref").and_then(|v| v.as_str()) {
-                Some(reference) => {
-                    let name = reference
-                        .strip_prefix("#/components/securitySchemes/")
-                        .ok_or_else(|| {
-                            ParseError::SchemaError(format!(
-                                "server '{server_name}' security $ref '{reference}' must point \
-                                 into #/components/securitySchemes"
-                            ))
-                        })?;
-                    if !schemes.contains_key(name) {
-                        return Err(ParseError::SchemaError(format!(
-                            "server '{server_name}' requires security scheme '{name}', which is \
-                             not defined under components.securitySchemes"
-                        )));
-                    }
-                    names.push(name.to_string());
-                }
-                // An inline scheme has no name of its own, so it gets one. The
-                // allowlist is keyed on names, and an unnamed scheme would
-                // otherwise contribute nothing and silently drop its header.
-                None => {
-                    let mut visited = HashSet::new();
-                    let Some(resolved) = resolve_component_ref(entry, spec_root, &mut visited)?
-                    else {
-                        continue;
-                    };
-                    let name = format!("{server_name}#{index}");
-                    let scheme = parse_security_scheme(&name, resolved)?;
-                    schemes.insert(name.clone(), scheme);
-                    names.push(name);
-                }
-            }
-        }
-
+        let names = parse_security_entries(
+            &format!("server '{server_name}'"),
+            server_name,
+            entries,
+            spec_root,
+            schemes,
+        )?;
         by_server.insert(server_name.clone(), names);
     }
 
     Ok(by_server)
+}
+
+/// The names of the schemes an AsyncAPI `security` list holds, for `owner` (a
+/// server or an operation). An entry is a `$ref` into
+/// `components.securitySchemes`, or an inline Security Scheme Object, which
+/// is registered as `{prefix}#{index}` so it reaches the header allowlist like
+/// any other.
+fn parse_security_entries(
+    owner: &str,
+    prefix: &str,
+    entries: &[Value],
+    spec_root: &Value,
+    schemes: &mut BTreeMap<String, SecurityScheme>,
+) -> Result<Vec<String>, ParseError> {
+    let mut names = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        match entry.get("$ref").and_then(|v| v.as_str()) {
+            Some(reference) => {
+                let name = reference
+                    .strip_prefix("#/components/securitySchemes/")
+                    .ok_or_else(|| {
+                        ParseError::SchemaError(format!(
+                            "{owner} security $ref '{reference}' must point into \
+                             #/components/securitySchemes"
+                        ))
+                    })?;
+                if !schemes.contains_key(name) {
+                    return Err(ParseError::SchemaError(format!(
+                        "{owner} requires security scheme '{name}', which is not defined \
+                         under components.securitySchemes"
+                    )));
+                }
+                names.push(name.to_string());
+            }
+            None => {
+                let mut visited = HashSet::new();
+                let Some(resolved) = resolve_component_ref(entry, spec_root, &mut visited)? else {
+                    continue;
+                };
+                let name = format!("{prefix}#{index}");
+                let scheme = parse_security_scheme(&name, resolved)?;
+                schemes.insert(name.clone(), scheme);
+                names.push(name);
+            }
+        }
+    }
+    Ok(names)
 }
 
 /// The servers a channel is available on, by channel name.
@@ -2050,6 +2082,32 @@ fn server_security_requirement(
         .collect();
     if reachable_without_a_credential {
         requirements.push(SecurityRequirement::new());
+    }
+    Some(requirements)
+}
+
+/// An operation's requirement when it declares `security` of its own (AsyncAPI
+/// 3.0, Operation Object): one of its `schemes` and, when the server requires
+/// one, a credential of the server too. Each alternative of the server's
+/// requirement is paired with each of the operation's schemes. Without
+/// schemes, the server's requirement stands.
+fn operation_security_requirement(
+    server: Option<Vec<SecurityRequirement>>,
+    schemes: &[String],
+) -> Option<Vec<SecurityRequirement>> {
+    if schemes.is_empty() {
+        return server;
+    }
+    let server = server.unwrap_or_else(|| vec![SecurityRequirement::new()]);
+    let mut requirements: Vec<SecurityRequirement> = Vec::new();
+    for alternative in &server {
+        for scheme in schemes {
+            let mut requirement = alternative.clone();
+            requirement.insert(scheme.clone(), Vec::new());
+            if !requirements.contains(&requirement) {
+                requirements.push(requirement);
+            }
+        }
     }
     Some(requirements)
 }
@@ -4483,6 +4541,126 @@ components:
         assert!(
             requirement[0].contains_key("apiKeyHeader"),
             "{requirement:?}"
+        );
+    }
+
+    /// An AsyncAPI document with servers `servers` (YAML), and one operation
+    /// `publish` declaring `security` (YAML, or nothing when empty).
+    fn asyncapi_with_security(servers: &str, security: &str) -> String {
+        let security = if security.is_empty() {
+            String::new()
+        } else {
+            format!("    security: {security}\n")
+        };
+        format!(
+            r##"
+asyncapi: "3.0.0"
+info: {{ title: Broker API, version: "1.0.0" }}
+servers:
+{servers}
+channels:
+  events:
+    address: /events
+operations:
+  publish:
+    action: send
+    channel:
+      $ref: '#/channels/events'
+{security}    x-barbacane-dispatch:
+      name: mock
+components:
+  securitySchemes:
+    ServerKey: {{ type: httpApiKey, name: X-Server-Key, in: header }}
+    OtherServerKey: {{ type: httpApiKey, name: X-Other-Key, in: header }}
+    OperationKey: {{ type: httpApiKey, name: X-Operation-Key, in: header }}
+    OperationToken: {{ type: http, scheme: bearer }}
+"##
+        )
+    }
+
+    /// The requirement of the document's one operation, each alternative as
+    /// its sorted scheme names.
+    fn alternatives(yaml: &str) -> Option<Vec<Vec<String>>> {
+        let spec = parse_spec(yaml).unwrap();
+        spec.operations[0].security.as_ref().map(|requirement| {
+            requirement
+                .iter()
+                .map(|alternative| alternative.keys().cloned().collect())
+                .collect()
+        })
+    }
+
+    /// An operation's own `security` applies on top of its server's (AsyncAPI
+    /// 3.0, Operation Object): one of the operation's schemes, and one of the
+    /// server's when the server requires one.
+    #[test]
+    fn an_asyncapi_operation_s_security_adds_to_its_server_s() {
+        let open = "  open: { host: broker.example.com, protocol: ws }";
+        let keyed = "  keyed:\n    host: broker.example.com\n    protocol: ws\n    security:\n      - $ref: '#/components/securitySchemes/ServerKey'";
+        let doubly_keyed = "  keyed:\n    host: broker.example.com\n    protocol: ws\n    security:\n      - $ref: '#/components/securitySchemes/ServerKey'\n      - $ref: '#/components/securitySchemes/OtherServerKey'";
+        let op_key = "[{ $ref: '#/components/securitySchemes/OperationKey' }]";
+        let op_either = "[{ $ref: '#/components/securitySchemes/OperationKey' }, { $ref: '#/components/securitySchemes/OperationToken' }]";
+        let names = |list: &[&[&str]]| -> Option<Vec<Vec<String>>> {
+            Some(
+                list.iter()
+                    .map(|a| a.iter().map(|n| n.to_string()).collect())
+                    .collect(),
+            )
+        };
+
+        assert_eq!(alternatives(&asyncapi_with_security(open, "")), None);
+        assert_eq!(
+            alternatives(&asyncapi_with_security(open, op_key)),
+            names(&[&["OperationKey"]])
+        );
+        assert_eq!(
+            alternatives(&asyncapi_with_security(keyed, op_key)),
+            names(&[&["OperationKey", "ServerKey"]])
+        );
+        assert_eq!(
+            alternatives(&asyncapi_with_security(doubly_keyed, op_either)),
+            names(&[
+                &["OperationKey", "OtherServerKey"],
+                &["OperationToken", "OtherServerKey"],
+                &["OperationKey", "ServerKey"],
+                &["OperationToken", "ServerKey"],
+            ])
+        );
+        // A server that requires nothing leaves the operation's scheme alone
+        // as an alternative.
+        let mixed = format!("{keyed}\n{open}");
+        assert_eq!(
+            alternatives(&asyncapi_with_security(&mixed, op_key)),
+            names(&[&["OperationKey", "ServerKey"], &["OperationKey"]])
+        );
+        // An empty list adds nothing.
+        assert_eq!(
+            alternatives(&asyncapi_with_security(keyed, "[]")),
+            names(&[&["ServerKey"]])
+        );
+    }
+
+    /// An inline scheme in an operation's `security` is registered under a
+    /// name of its own; a `$ref` to a scheme that is not defined names the
+    /// operation.
+    #[test]
+    fn an_asyncapi_operation_s_inline_or_undefined_scheme() {
+        let open = "  open: { host: broker.example.com, protocol: ws }";
+        let inline =
+            asyncapi_with_security(open, "[{ type: httpApiKey, name: X-Inline, in: header }]");
+        assert_eq!(
+            alternatives(&inline),
+            Some(vec![vec!["operation:publish#0".to_string()]])
+        );
+        let spec = parse_spec(&inline).unwrap();
+        assert!(spec.security_schemes.contains_key("operation:publish#0"));
+
+        let undefined =
+            asyncapi_with_security(open, "[{ $ref: '#/components/securitySchemes/Missing' }]");
+        let error = parse_spec(&undefined).unwrap_err().to_string();
+        assert!(
+            error.contains("operation 'publish'") && error.contains("Missing"),
+            "{error}"
         );
     }
 
