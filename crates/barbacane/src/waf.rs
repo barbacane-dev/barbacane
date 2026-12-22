@@ -68,6 +68,9 @@ pub fn should_audit(engine: AuditEngine, blocked: bool, matched: bool) -> bool {
 /// has to continue the same transaction rather than start a new one.
 pub struct WafInspection<'r> {
     tx: Transaction<'r>,
+    /// Why the request body was not inspected, when detection-only mode let
+    /// an unreadable one through; it counts as a match of rule 200002.
+    unparsed_body: Option<String>,
 }
 
 /// What the stage decided about a request.
@@ -233,7 +236,13 @@ impl WafStage {
         }
         let verdict = tx.process_request_headers();
         if let decision @ WafDecision::Block { .. } = Self::decide(&tx, verdict) {
-            return (decision, WafInspection { tx });
+            return (
+                decision,
+                WafInspection {
+                    tx,
+                    unparsed_body: None,
+                },
+            );
         }
 
         if !body.is_empty() {
@@ -241,20 +250,26 @@ impl WafStage {
         }
         let verdict = tx.process_request_body();
         let mut decision = Self::decide(&tx, verdict);
+        let mut unparsed_body = None;
         // A body its type's parser cannot read has not been inspected, and an
         // application may read it all the same (a JSON byte order mark, `NaN`,
         // deep nesting), so a blocking stage refuses it, as ModSecurity's
-        // recommended rule 200002 does.
-        if self.is_blocking() && matches!(decision, WafDecision::Allow) {
+        // recommended rule 200002 does; detection-only records it.
+        if matches!(decision, WafDecision::Allow) {
             if let Some(parapet::collections::BodyError::Malformed(detail)) = tx.body_error() {
-                decision = WafDecision::Block {
-                    status: 400,
-                    rule_id: UNPARSED_BODY_RULE_ID,
-                    message: format!("request body cannot be parsed for inspection: {detail}"),
-                };
+                let message = format!("request body cannot be parsed for inspection: {detail}");
+                if self.is_blocking() {
+                    decision = WafDecision::Block {
+                        status: 400,
+                        rule_id: UNPARSED_BODY_RULE_ID,
+                        message,
+                    };
+                } else {
+                    unparsed_body = Some(message);
+                }
             }
         }
-        (decision, WafInspection { tx })
+        (decision, WafInspection { tx, unparsed_body })
     }
 
     fn decide(tx: &Transaction<'_>, verdict: Verdict) -> WafDecision {
@@ -310,7 +325,11 @@ impl WafInspection<'_> {
     /// The ids of every rule that matched, for the match counter. Includes
     /// rules that only scored, which is what detection-only mode needs.
     pub fn matched_rule_ids(&self) -> Vec<u32> {
-        self.tx.matched_ids()
+        let mut ids = self.tx.matched_ids();
+        if self.unparsed_body.is_some() {
+            ids.push(UNPARSED_BODY_RULE_ID);
+        }
+        ids
     }
 
     /// Run phase 5 (logging and correlation) on a request that blocked before
@@ -324,7 +343,8 @@ impl WafInspection<'_> {
     /// The rules that matched and would appear in the audit log, in match
     /// order. Excludes `nolog` rules, which matched and scored but do not log.
     pub fn audit_matches(&self) -> Vec<WafAuditMatch> {
-        self.tx
+        let mut matches: Vec<WafAuditMatch> = self
+            .tx
             .matches()
             .iter()
             .filter(|m| m.logged)
@@ -335,7 +355,17 @@ impl WafInspection<'_> {
                 tags: m.tags.clone(),
                 matched_var: m.matched_name.clone(),
             })
-            .collect()
+            .collect();
+        if let Some(message) = &self.unparsed_body {
+            matches.push(WafAuditMatch {
+                rule_id: UNPARSED_BODY_RULE_ID,
+                message: message.clone(),
+                data: String::new(),
+                tags: Vec::new(),
+                matched_var: "REQBODY_ERROR".to_string(),
+            });
+        }
+        matches
     }
 
     /// The outbound anomaly score the response accumulated, for logging.
@@ -478,11 +508,32 @@ SecRule REMOTE_ADDR "@rx ." "id:5,phase:5,pass,nolog,msg:'phase 5 ran'"
             body(&blocking, br#"{"comment":"fine"}"#),
             WafDecision::Allow
         ));
+        // Detection-only lets it through and records it as rule 200002, for
+        // the match counter and the audit record.
         let detecting = stage(EngineMode::DetectionOnly);
-        assert!(matches!(
-            body(&detecting, br#"{"comment":"#),
-            WafDecision::Allow
-        ));
+        let inspect = |body: &[u8]| {
+            detecting.inspect_request(
+                "POST",
+                "/submit",
+                None,
+                "HTTP/1.1",
+                &[("Host".to_string(), "example.test".to_string())],
+                body,
+                Some("application/json"),
+                Some("203.0.113.7"),
+            )
+        };
+        let (decision, inspection) = inspect(br#"{"comment":"#);
+        assert!(matches!(decision, WafDecision::Allow));
+        assert!(inspection
+            .matched_rule_ids()
+            .contains(&UNPARSED_BODY_RULE_ID));
+        assert!(inspection
+            .audit_matches()
+            .iter()
+            .any(|m| m.rule_id == UNPARSED_BODY_RULE_ID));
+        let (_, readable) = inspect(br#"{"comment":"fine"}"#);
+        assert!(!readable.matched_rule_ids().contains(&UNPARSED_BODY_RULE_ID));
     }
 
     #[test]

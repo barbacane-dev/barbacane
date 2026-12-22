@@ -123,6 +123,65 @@ async fn test_metrics_records_validation_failures() {
     );
 }
 
+/// The limits checked before routing count as validation failures too, by
+/// reason: a URI too long (414), a header too large (431), and a declared
+/// `Content-Length` over the body limit (413).
+#[tokio::test]
+async fn test_metrics_records_limit_refusals() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let gateway = TestGateway::from_spec(&fixture("validation.yaml"))
+        .await
+        .expect("failed to start gateway");
+    let client = reqwest::Client::new();
+    let base = gateway.base_url();
+
+    let long = format!("{base}/users?q={}", "a".repeat(9000));
+    assert_eq!(client.get(&long).send().await.unwrap().status(), 414);
+    let big_header = client
+        .get(format!("{base}/users"))
+        .header("x-big", "a".repeat(9000))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(big_header.status(), 431);
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", gateway.port()))
+        .await
+        .unwrap();
+    stream
+        .write_all(
+            b"POST /users HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\
+              Content-Length: 2000000\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let mut head = vec![0u8; 64];
+    let read = stream.read(&mut head).await.unwrap();
+    assert!(
+        String::from_utf8_lossy(&head[..read]).starts_with("HTTP/1.1 413"),
+        "{}",
+        String::from_utf8_lossy(&head[..read])
+    );
+
+    let body = gateway
+        .admin_get("/metrics")
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    for reason in ["uri_too_long", "header_too_large", "body_too_large"] {
+        assert_eq!(
+            sample(
+                &body,
+                "barbacane_validation_failures_total{",
+                &[&format!("reason=\"{reason}\"")]
+            ),
+            Some(1.0),
+            "{reason}: {body}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn test_metrics_records_404_responses() {
     let gateway = TestGateway::from_spec(&fixture("minimal.yaml"))

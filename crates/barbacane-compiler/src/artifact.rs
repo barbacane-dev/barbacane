@@ -4017,10 +4017,21 @@ Set `unsupported_rules: skip` to build without them.                      The ar
                 // Drop them so the artifact contains only what will run: an
                 // artifact whose rule set does not match what the gateway
                 // enforces is worse than one that is honestly smaller.
+                // A chain's links carry no id: they go with their starter,
+                // up to the link that ends the chain.
                 let skip: std::collections::HashSet<u32> = skipped_rules.iter().copied().collect();
+                let mut in_skipped_chain = false;
                 directives.retain(|d| match d {
                     parapet::Directive::Rule(rule) | parapet::Directive::Action(rule) => {
-                        rule.id().is_none_or(|id| !skip.contains(&id))
+                        if in_skipped_chain {
+                            in_skipped_chain = rule.is_chained();
+                            return false;
+                        }
+                        let skipped = rule.id().is_some_and(|id| skip.contains(&id));
+                        if skipped {
+                            in_skipped_chain = rule.is_chained();
+                        }
+                        !skipped
                     }
                     _ => true,
                 });
@@ -8757,6 +8768,39 @@ mod waf_tests {
             "the sealed rule set still contains rules that cannot compile"
         );
         assert_eq!(rebuilt.rule_count(), 1);
+    }
+
+    /// A skipped chain starter takes its links with it, so none of them is
+    /// left to run as a rule of its own.
+    #[test]
+    fn skip_drops_a_chain_with_its_starter() {
+        let dir = tempdir("unsupported-chain");
+        let rules = ruleset(
+            &dir,
+            "SecRule ARGS \"@rx attack\" \"id:1,phase:2,deny\"\n\
+             SecRule ARGS \"@rx (\" \"id:942100,phase:2,deny,chain\"\n\
+             SecRule REQUEST_HEADERS:User-Agent \"@rx bot\" \"chain\"\n\
+             SecRule REQUEST_URI \"@rx admin\" \"t:none\"\n\
+             SecRule ARGS \"@rx other\" \"id:2,phase:2,deny\"\n",
+        );
+        let sealed = seal_waf_ruleset(&rules, &test_root(&rules), UnsupportedRules::Skip)
+            .expect("must seal");
+        assert_eq!(sealed.skipped_rules, vec![942100]);
+        let directives: Vec<parapet::Directive> =
+            serde_json::from_slice(&sealed.rules_json).unwrap();
+        let ids: Vec<Option<u32>> = directives
+            .iter()
+            .filter_map(|d| match d {
+                parapet::Directive::Rule(rule) | parapet::Directive::Action(rule) => {
+                    Some(rule.id())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, [Some(1), Some(2)]);
+        let (rebuilt, errors) = parapet::RuleSet::compile_all(&directives, &parapet::NoDataLoader);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(rebuilt.rule_count(), 2);
     }
 
     #[test]
