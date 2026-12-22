@@ -65,6 +65,76 @@ paths:
     (dir, spec)
 }
 
+/// A dispatcher importing `host_log` with another signature than the host's.
+const MISLINKED_DISPATCHER: &str = r#"(module
+  (@custom "barbacane_abi" "\02\00\00\00")
+  (import "barbacane" "host_log" (func (param i32)))
+  (memory (export "memory") 1)
+  (func (export "alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "init") (param i32 i32) (result i32) (i32.const 0))
+  (func (export "dispatch") (param i32 i32) (result i32) (i32.const 0))
+)"#;
+
+/// A plugin whose imports do not link against the host functions cannot
+/// answer any request, so the gateway refuses to load it.
+#[tokio::test]
+async fn a_plugin_that_does_not_link_is_refused_at_load() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let plugin_dir = dir.path().join("mislinked");
+    std::fs::create_dir(&plugin_dir).expect("plugin dir");
+    std::fs::write(
+        plugin_dir.join("mislinked.wasm"),
+        wat::parse_str(MISLINKED_DISPATCHER).expect("valid WAT"),
+    )
+    .expect("wasm");
+    std::fs::write(
+        plugin_dir.join("plugin.toml"),
+        r#"[plugin]
+name = "mislinked"
+version = "0.1.0"
+type = "dispatcher"
+wasm = "mislinked.wasm"
+
+[capabilities]
+host_functions = ["log"]
+"#,
+    )
+    .expect("plugin.toml");
+    std::fs::write(
+        dir.path().join("barbacane.yaml"),
+        format!(
+            "plugins:\n  mislinked:\n    path: {}\n",
+            plugin_dir.join("mislinked.wasm").display()
+        ),
+    )
+    .expect("manifest");
+    let spec = dir.path().join("api.yaml");
+    std::fs::write(
+        &spec,
+        r#"openapi: "3.1.0"
+info: { title: Mislinked plugin, version: "1.0.0" }
+paths:
+  /never:
+    get:
+      operationId: never
+      x-barbacane-dispatch:
+        name: mislinked
+      responses:
+        "200": { description: never }
+"#,
+    )
+    .expect("spec");
+
+    let started = TestGateway::from_spec(spec.to_str().expect("utf-8")).await;
+    let Err(barbacane_test::TestError::StartupFailed(log)) = started else {
+        panic!("the gateway must refuse the plugin at load");
+    };
+    assert!(
+        log.contains("plugin 'mislinked' cannot be loaded") && log.contains("host_log"),
+        "{log}"
+    );
+}
+
 #[tokio::test]
 async fn a_trapping_plugin_is_answered_with_500_and_logged_with_its_name() {
     let (_dir, spec) = spec_with_trapping_plugin();

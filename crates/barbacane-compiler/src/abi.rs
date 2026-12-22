@@ -18,6 +18,10 @@ pub const ABI_SECTION: &str = "barbacane_abi";
 /// The ABI version this compiler and its gateway speak.
 pub const ABI_VERSION: u32 = 2;
 
+/// The most elements a plugin's table may start with. `barbacane_wasm` lets a
+/// table grow to the same number, so a larger one cannot be instantiated.
+pub const MAX_TABLE_ELEMENTS: u64 = 10_000;
+
 /// Host functions a plugin may still import, each with its replacement and
 /// the earliest release that may drop it.
 pub const DEPRECATED_IMPORTS: &[DeprecatedImport] = &[DeprecatedImport {
@@ -64,6 +68,8 @@ pub enum AbiMismatch {
     Memories(u32),
     /// More than one table, defined or imported.
     Tables(u32),
+    /// A table that starts with more than [`MAX_TABLE_ELEMENTS`] elements.
+    TableElements(u64),
 }
 
 impl std::fmt::Display for AbiMismatch {
@@ -78,6 +84,11 @@ impl std::fmt::Display for AbiMismatch {
             Self::MissingExport(name) => write!(f, "it does not export `{name}`"),
             Self::Memories(n) => write!(f, "it has {n} linear memories, and a plugin has one"),
             Self::Tables(n) => write!(f, "it has {n} tables, and a plugin has at most one"),
+            Self::TableElements(n) => write!(
+                f,
+                "its table starts with {n} elements, and a plugin's table holds at most \
+                 {MAX_TABLE_ELEMENTS}"
+            ),
         }
     }
 }
@@ -105,16 +116,26 @@ pub fn check(wasm: &[u8], plugin_type: &str) -> Result<Option<AbiMismatch>, Stri
     let mut version = None;
     let mut exports = Vec::new();
     let (mut memories, mut tables) = (0u32, 0u32);
+    let mut table_elements = 0u64;
     for payload in wasmparser::Parser::new(0).parse_all(wasm) {
         let payload = payload.map_err(|e| format!("not a WebAssembly module: {e}"))?;
         match payload {
             wasmparser::Payload::MemorySection(reader) => memories += reader.count(),
-            wasmparser::Payload::TableSection(reader) => tables += reader.count(),
+            wasmparser::Payload::TableSection(reader) => {
+                for table in reader {
+                    let table = table.map_err(|e| format!("unreadable table: {e}"))?;
+                    tables += 1;
+                    table_elements = table_elements.max(table.ty.initial);
+                }
+            }
             wasmparser::Payload::ImportSection(reader) => {
                 for import in reader.into_imports() {
                     match import.map_err(|e| format!("unreadable import: {e}"))?.ty {
                         wasmparser::TypeRef::Memory(_) => memories += 1,
-                        wasmparser::TypeRef::Table(_) => tables += 1,
+                        wasmparser::TypeRef::Table(table) => {
+                            tables += 1;
+                            table_elements = table_elements.max(table.initial);
+                        }
                         _ => {}
                     }
                 }
@@ -149,6 +170,9 @@ pub fn check(wasm: &[u8], plugin_type: &str) -> Result<Option<AbiMismatch>, Stri
     }
     if tables > 1 {
         return Ok(Some(AbiMismatch::Tables(tables)));
+    }
+    if table_elements > MAX_TABLE_ELEMENTS {
+        return Ok(Some(AbiMismatch::TableElements(table_elements)));
     }
     Ok(None)
 }
@@ -235,6 +259,32 @@ mod tests {
         assert_eq!(
             check(&with("(table 1 funcref) (table 1 funcref)"), "dispatcher"),
             Ok(Some(AbiMismatch::Tables(2)))
+        );
+    }
+
+    /// A table larger at the start than the gateway lets one grow cannot be
+    /// instantiated, defined or imported.
+    #[test]
+    fn a_table_over_the_element_limit_is_named() {
+        let with = |extra: &str| {
+            module(&format!(
+                r#"{extra} (@custom "barbacane_abi" "\02\00\00\00") {DISPATCHER_EXPORTS}"#
+            ))
+        };
+        assert_eq!(
+            check(&with("(table 10000 funcref)"), "dispatcher"),
+            Ok(None)
+        );
+        assert_eq!(
+            check(&with("(table 10001 funcref)"), "dispatcher"),
+            Ok(Some(AbiMismatch::TableElements(10_001)))
+        );
+        assert_eq!(
+            check(
+                &with(r#"(import "env" "t" (table 20000 funcref))"#),
+                "dispatcher"
+            ),
+            Ok(Some(AbiMismatch::TableElements(20_000)))
         );
     }
 
