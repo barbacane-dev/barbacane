@@ -1377,34 +1377,24 @@ impl Gateway {
                 format!("failed to resolve secrets: {}", messages.join(", "))
             })?;
 
-        // WA-3: map each plugin name to the secret references in its own config
-        // (collected from the raw, pre-substitution configs), so the pool can
-        // scope host_get_secret per plugin — a plugin can resolve the secrets it
-        // declares, not another plugin's secrets held in the shared store.
-        let mut secret_refs_by_plugin: HashMap<String, HashSet<String>> = HashMap::new();
-        for op in &routes.operations {
-            for mw in &op.middlewares {
-                secret_refs_by_plugin
-                    .entry(mw.name.clone())
-                    .or_default()
-                    .extend(barbacane_wasm::collect_secret_references(&mw.config));
-            }
-            secret_refs_by_plugin
-                .entry(op.dispatch.name.clone())
+        // Replace secret references in route configs with resolved values, and
+        // note the references each config names, by the instance key of its
+        // resolved form, so host_get_secret resolves only those.
+        let mut secret_refs: HashMap<barbacane_wasm::InstanceKey, HashSet<String>> = HashMap::new();
+        let mut scope = |name: &str, config: &mut serde_json::Value| {
+            let refs = barbacane_wasm::collect_secret_references(config);
+            *config = barbacane_wasm::resolve_config_secrets(config, &secrets_store);
+            secret_refs
+                .entry(barbacane_wasm::InstanceKey::new(name, config))
                 .or_default()
-                .extend(barbacane_wasm::collect_secret_references(
-                    &op.dispatch.config,
-                ));
-        }
-
-        // Replace secret references in route configs with resolved values
+                .extend(refs);
+        };
         let mut resolved_operations = routes.operations;
         for op in &mut resolved_operations {
             for mw in &mut op.middlewares {
-                mw.config = barbacane_wasm::resolve_config_secrets(&mw.config, &secrets_store);
+                scope(&mw.name, &mut mw.config);
             }
-            op.dispatch.config =
-                barbacane_wasm::resolve_config_secrets(&op.dispatch.config, &secrets_store);
+            scope(&op.dispatch.name, &mut op.dispatch.config);
         }
 
         // Create rate limiter for host_rate_limit_check calls
@@ -1445,7 +1435,7 @@ impl Gateway {
             Some(Arc::new(kafka_publisher)),
             Some(Arc::new(ldap_client)),
         )
-        .with_secret_scopes(secret_refs_by_plugin)
+        .with_secret_scopes(secret_refs)
         .with_plugin_limits(per_plugin_limits)
         .with_metrics(Arc::clone(&metrics));
 
