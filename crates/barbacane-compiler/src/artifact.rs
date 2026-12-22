@@ -1367,6 +1367,13 @@ fn compile_inner(
                             op.method, op.path, spec_file
                         )));
                     }
+                    if let Some(url) = schemeless_nats_url(name, config) {
+                        return Err(CompileError::PlaintextUpstream(format!(
+                            "{} {} in '{}' - NATS URL {url} names no scheme, so it is \
+                             reached as nats://, in plaintext; write tls://",
+                            op.method, op.path, spec_file
+                        )));
+                    }
                 }
             }
 
@@ -2442,6 +2449,18 @@ fn scan_plaintext_secrets(
 fn is_plaintext_url(url: &str) -> bool {
     let url = url.trim_start().to_ascii_lowercase();
     url.starts_with("http://") || url.starts_with("ws://") || url.starts_with("nats://")
+}
+
+/// The `url` of a `nats` configuration that names no scheme, which the
+/// gateway reaches as `nats://`, in plaintext.
+fn schemeless_nats_url<'a>(name: &str, config: &'a serde_json::Value) -> Option<&'a str> {
+    if crate::manifest::normalize_plugin_name(name) != "nats" {
+        return None;
+    }
+    config
+        .get("url")
+        .and_then(serde_json::Value::as_str)
+        .filter(|url| !url.contains("://"))
 }
 
 /// The brokers of a `kafka` configuration that reaches them in plaintext,
@@ -6711,7 +6730,8 @@ paths:
     }
 
     /// E1031 covers brokers reached in plaintext: a `kafka` dispatcher without
-    /// `tls: true`, and a `nats://` server.
+    /// `tls: true`, and a `nats://` server or one named with no scheme, which
+    /// the gateway reaches as `nats://`.
     #[test]
     fn compile_rejects_plaintext_brokers() {
         let compile_dispatch = |dispatch: &str, allow_plaintext: bool| {
@@ -6742,6 +6762,7 @@ paths:
             r#"{ name: kafka, config: { brokers: "kafka.internal:9092", topic: t, tls: false } }"#,
             r#"{ name: nats, config: { url: "nats://nats.internal:4222", subject: s } }"#,
             r#"{ name: nats, config: { url: "NATS://nats.internal:4222", subject: s } }"#,
+            r#"{ name: nats, config: { url: "nats.internal:4222", subject: s } }"#,
         ] {
             let refused = compile_dispatch(dispatch, false);
             assert!(
