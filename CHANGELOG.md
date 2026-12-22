@@ -14,7 +14,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **compiler**: `E1072` compares where the security scheme says the credential travels with where the authentication plugin reads it, a header or a query parameter, in both directions. A header scheme with `apikey-auth` on `key_location: query`, a query scheme with a plugin reading a header, and a query scheme naming another parameter than the plugin's now warn, since every request is refused; the message names both places.
-- **docs**: corrections across the guides and references. The FIPS guide checks FIPS mode with the build's own tests rather than a function that does not exist, and says the control plane's TLS, signatures and hashes stay outside the module, as the cryptography guide now lists. The `plugin.toml` example names capabilities, the data-plane WebSocket takes an API key on its upgrade, a missed header deadline closes the connection without a `408`, and the `--dev` and `--control-plane` help texts say what they do. The plugin guide shows how to read a secret, `request-size-limit` can only lower `--max-body-size`, `http-upstream` answers no `503` for an open breaker, `fire-and-forget` and `http-log` make the client wait for their call, `http-log` sends no credentials, `ws-upstream` keeps the request path, the `cel`, `cors` and `opa-authz` examples compile, and the extensions reference lists `lambda`.
 
 ## [1.0.0] - 2026-12-22
 
