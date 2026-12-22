@@ -1,7 +1,6 @@
 //! Data planes repository for managing connected data plane records.
 
 use super::Page;
-use chrono::Utc;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -78,12 +77,14 @@ impl DataPlanesRepository {
         .await
     }
 
-    /// Update last_seen timestamp (called on heartbeat).
+    /// Update last_seen timestamp (called on heartbeat). A data plane the
+    /// stale sweep took offline is online again: its session is open.
     pub async fn update_last_seen(&self, id: Uuid) -> Result<Option<DataPlane>, sqlx::Error> {
         sqlx::query_as::<_, DataPlane>(
             r#"
             UPDATE data_planes
-            SET last_seen = NOW()
+            SET last_seen = NOW(),
+                status = CASE WHEN status = 'offline' THEN 'online' ELSE status END
             WHERE id = $1
             RETURNING *
             "#,
@@ -93,7 +94,9 @@ impl DataPlanesRepository {
         .await
     }
 
-    /// Update the artifact ID (called when data plane downloads new artifact).
+    /// Update the artifact ID (called on a heartbeat naming the artifact the
+    /// data plane runs). A data plane the stale sweep took offline is online
+    /// again: its session is open.
     pub async fn update_artifact(
         &self,
         id: Uuid,
@@ -102,7 +105,8 @@ impl DataPlanesRepository {
         sqlx::query_as::<_, DataPlane>(
             r#"
             UPDATE data_planes
-            SET artifact_id = $2, last_seen = NOW()
+            SET artifact_id = $2, last_seen = NOW(),
+                status = CASE WHEN status = 'offline' THEN 'online' ELSE status END
             WHERE id = $1
             RETURNING *
             "#,
@@ -203,17 +207,17 @@ impl DataPlanesRepository {
         Ok(result.rows_affected())
     }
 
-    /// Mark offline the connected data planes not seen in the last N minutes.
+    /// Mark offline the connected data planes not seen in the last N minutes,
+    /// by the database's clock, which wrote `last_seen`.
     pub async fn mark_stale_offline(&self, stale_minutes: i64) -> Result<u64, sqlx::Error> {
-        let cutoff = Utc::now() - chrono::Duration::minutes(stale_minutes);
         let result = sqlx::query(
             r#"
             UPDATE data_planes
             SET status = 'offline'
-            WHERE status <> 'offline' AND last_seen < $1
+            WHERE status <> 'offline' AND last_seen < NOW() - make_interval(mins => $1::int)
             "#,
         )
-        .bind(cutoff)
+        .bind(stale_minutes)
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected())
@@ -229,14 +233,13 @@ impl DataPlanesRepository {
         &self,
         retention_minutes: i64,
     ) -> Result<u64, sqlx::Error> {
-        let cutoff = Utc::now() - chrono::Duration::minutes(retention_minutes);
         let result = sqlx::query(
             r#"
             DELETE FROM data_planes
-            WHERE status = 'offline' AND last_seen < $1
+            WHERE status = 'offline' AND last_seen < NOW() - make_interval(mins => $1::int)
             "#,
         )
-        .bind(cutoff)
+        .bind(retention_minutes)
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected())
@@ -392,5 +395,68 @@ mod tests {
         repo.mark_stale_offline(5).await.expect("sweep");
         let status = repo.get(stale.id).await.expect("get").expect("row").status;
         assert_eq!(status, "offline");
+    }
+
+    /// A heartbeat from a data plane the stale sweep took offline brings it
+    /// back online, since its session is open; a `deploying` one stays so.
+    #[tokio::test]
+    async fn a_heartbeat_brings_a_swept_data_plane_back_online() {
+        let Some(pool) = crate::api::test_pool().await else {
+            eprintln!("skip: no database");
+            return;
+        };
+        let project = ProjectsRepository::new(pool.clone())
+            .create(NewProject {
+                name: format!("heartbeat-{}", Uuid::new_v4().simple()),
+                description: None,
+            })
+            .await
+            .expect("project");
+        let repo = DataPlanesRepository::new(pool.clone());
+        let plane = repo
+            .create(NewDataPlane {
+                project_id: project.id,
+                name: None,
+                artifact_id: None,
+                metadata: serde_json::json!({}),
+            })
+            .await
+            .expect("data plane");
+        let artifact = crate::db::ArtifactsRepository::new(pool.clone())
+            .create(
+                Some(project.id),
+                serde_json::json!({}),
+                vec![0],
+                "0",
+                "1.0.0",
+            )
+            .await
+            .expect("artifact");
+        let status = || async { repo.get(plane.id).await.expect("get").expect("row").status };
+        let sweep = || async {
+            sqlx::query(
+                "UPDATE data_planes SET last_seen = NOW() - INTERVAL '1 hour' WHERE id = $1",
+            )
+            .bind(plane.id)
+            .execute(&pool)
+            .await
+            .expect("age it");
+            repo.mark_stale_offline(5).await.expect("sweep");
+            assert_eq!(status().await, "offline");
+        };
+
+        sweep().await;
+        repo.update_last_seen(plane.id).await.expect("heartbeat");
+        assert_eq!(status().await, "online");
+
+        sweep().await;
+        repo.update_artifact(plane.id, artifact.id)
+            .await
+            .expect("heartbeat with its artifact");
+        assert_eq!(status().await, "online");
+
+        repo.mark_deploying(project.id).await.expect("deploying");
+        repo.update_last_seen(plane.id).await.expect("heartbeat");
+        assert_eq!(status().await, "deploying");
     }
 }

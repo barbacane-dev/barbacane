@@ -8,8 +8,8 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::db::{
-    ArtifactsRepository, CompilationsRepository, PluginWithBinary, PluginsRepository,
-    ProjectPluginConfigsRepository, SpecsRepository,
+    ArtifactsRepository, CompilationsRepository, CompiledArtifact, PluginWithBinary,
+    PluginsRepository, ProjectPluginConfigsRepository, SpecsRepository,
 };
 
 /// Run the compilation worker loop until `stop` turns true or the channel
@@ -71,6 +71,24 @@ async fn write_spec(
     Ok(path)
 }
 
+/// The compiler's warnings as a compilation records them: `code`,
+/// `message`, and `location` when there is one.
+fn warnings_json(warnings: &[barbacane_compiler::CompileWarning]) -> serde_json::Value {
+    warnings
+        .iter()
+        .map(|warning| {
+            let mut entry = serde_json::json!({
+                "code": warning.code,
+                "message": warning.message,
+            });
+            if let Some(location) = &warning.location {
+                entry["location"] = location.clone().into();
+            }
+            entry
+        })
+        .collect()
+}
+
 /// Process a single compilation job.
 async fn process_compilation(pool: &PgPool, compilation_id: Uuid) -> anyhow::Result<()> {
     let compilations_repo = CompilationsRepository::new(pool.clone());
@@ -115,6 +133,7 @@ async fn process_compilation(pool: &PgPool, compilation_id: Uuid) -> anyhow::Res
     )
     .await?;
     let mut spec_paths = vec![spec_path];
+    let mut compiled_specs = vec![(spec_id, spec_revision.revision)];
 
     let additional_spec_ids: Vec<Uuid> =
         serde_json::from_value(compilation.additional_specs.clone()).unwrap_or_default();
@@ -131,6 +150,7 @@ async fn process_compilation(pool: &PgPool, compilation_id: Uuid) -> anyhow::Res
                 .await?;
             return Ok(());
         };
+        compiled_specs.push((additional_id, revision.revision));
         spec_paths.push(
             write_spec(
                 temp_dir.path(),
@@ -235,26 +255,19 @@ async fn process_compilation(pool: &PgPool, compilation_id: Uuid) -> anyhow::Res
             hasher.update(&artifact_data);
             let sha256 = hex::encode(hasher.finalize());
 
-            // Store artifact (with project_id if available)
-            // Note: We store just the manifest, not the full result with warnings
             let artifact = artifacts_repo
-                .create(
-                    compilation.project_id,
-                    serde_json::to_value(&result.manifest)?,
-                    artifact_data,
-                    &sha256,
-                    barbacane_compiler::COMPILER_VERSION,
+                .record_compilation(
+                    compilation_id,
+                    &CompiledArtifact {
+                        project_id: compilation.project_id,
+                        manifest: serde_json::to_value(&result.manifest)?,
+                        data: artifact_data,
+                        sha256,
+                        compiler_version: barbacane_compiler::COMPILER_VERSION.to_string(),
+                        specs: compiled_specs,
+                    },
+                    warnings_json(&result.warnings),
                 )
-                .await?;
-
-            // Link artifact to specs
-            artifacts_repo
-                .link_to_spec(artifact.id, spec_id, spec_revision.revision)
-                .await?;
-
-            // Mark compilation succeeded
-            compilations_repo
-                .mark_succeeded(compilation_id, artifact.id, serde_json::json!([]))
                 .await?;
 
             tracing::info!(
@@ -654,18 +667,107 @@ mod tests {
         spec: Uuid,
         additional: &[Uuid],
     ) -> (String, serde_json::Value) {
+        let done = compiled(pool, project, spec, additional).await;
+        (done.status, done.errors)
+    }
+
+    /// Run a compilation of `spec` bundling `additional`, and read it back.
+    async fn compiled(
+        pool: &PgPool,
+        project: Uuid,
+        spec: Uuid,
+        additional: &[Uuid],
+    ) -> crate::db::Compilation {
         let repo = CompilationsRepository::new(pool.clone());
         let compilation = repo
             .create(spec, Some(project), true, serde_json::json!(additional))
             .await
             .expect("compilation");
         run_compilation(pool, compilation.id).await;
-        let done = repo
-            .get(compilation.id)
+        repo.get(compilation.id)
             .await
             .expect("get")
-            .expect("exists");
-        (done.status, done.errors)
+            .expect("exists")
+    }
+
+    /// Register a dispatcher carrying its manifest, as the registry stores
+    /// one, and enable it in `project`.
+    async fn enable_dispatcher(pool: &PgPool, project: Uuid, name: &str) {
+        let module = wat::parse_str(format!(
+            r#"(module
+                (@custom "barbacane_abi" "\02\00\00\00")
+                (@custom "barbacane_manifest" "[plugin]\nname = \"{name}\"\nversion = \"1.0.0\"\ntype = \"dispatcher\"\n")
+                (memory (export "memory") 1)
+                (func (export "alloc") (param i32) (result i32) (i32.const 1024))
+                (func (export "init") (param i32 i32) (result i32) (i32.const 0))
+                (func (export "dispatch") (param i32 i32) (result i32) (i32.const 0)))"#
+        ))
+        .expect("valid WAT");
+        PluginsRepository::new(pool.clone())
+            .create(crate::db::NewPlugin {
+                name: name.to_string(),
+                version: "1.0.0".to_string(),
+                plugin_type: "dispatcher".to_string(),
+                description: None,
+                capabilities: serde_json::json!([]),
+                config_schema: serde_json::json!({}),
+                wasm_binary: module,
+                sha256: "0".repeat(64),
+            })
+            .await
+            .expect("register the plugin");
+        ProjectPluginConfigsRepository::new(pool.clone())
+            .create(
+                project,
+                crate::db::NewProjectPluginConfig {
+                    plugin_name: name.to_string(),
+                    plugin_version: "1.0.0".to_string(),
+                    enabled: true,
+                    limits: None,
+                },
+            )
+            .await
+            .expect("enable the plugin");
+    }
+
+    /// A compilation records the compiler's warnings, and its artifact is
+    /// linked to every spec compiled into it, at the revision compiled.
+    #[tokio::test]
+    async fn a_compilation_records_its_warnings_and_every_spec() {
+        let Some(pool) = pool().await else {
+            eprintln!("skip: no database");
+            return;
+        };
+        let name = format!("warn-{}", Uuid::new_v4().simple());
+        // E1073: a body schema for a content type the gateway does not apply.
+        let spec = format!(
+            "openapi: 3.1.0\ninfo: {{ title: t, version: '1' }}\npaths:\n  /notes:\n    post:\n      requestBody:\n        content:\n          text/plain:\n            schema: {{ type: string }}\n      x-barbacane-dispatch: {{ name: {name} }}\n      responses: {{ '200': {{ description: ok }} }}\n"
+        );
+        let (project, specs) =
+            project_with_specs(&pool, &[("api.yaml", &spec), ("other.yaml", EMPTY_SPEC)]).await;
+        enable_dispatcher(&pool, project, &name).await;
+
+        let done = compiled(&pool, project, specs[0], &specs[1..]).await;
+        assert_eq!(done.status, "succeeded", "{}", done.errors);
+        let body_schema = done
+            .warnings
+            .as_array()
+            .and_then(|warnings| warnings.iter().find(|w| w["code"] == "E1073"))
+            .unwrap_or_else(|| panic!("{}", done.warnings));
+        assert!(body_schema["location"].is_string(), "{}", done.warnings);
+
+        let linked: Vec<(Uuid, i32)> = sqlx::query_as(
+            "SELECT spec_id, spec_revision FROM artifact_specs WHERE artifact_id = $1",
+        )
+        .bind(done.artifact_id.expect("an artifact"))
+        .fetch_all(&pool)
+        .await
+        .expect("links");
+        let mut expected: Vec<(Uuid, i32)> = specs.iter().map(|id| (*id, 1)).collect();
+        let mut linked = linked;
+        linked.sort();
+        expected.sort();
+        assert_eq!(linked, expected);
     }
 
     #[tokio::test]
