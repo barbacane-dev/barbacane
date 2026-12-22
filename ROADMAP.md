@@ -103,7 +103,7 @@ Released on 2026-12-21.
 
 - [x] **The stable release**: the [stability policy](docs/reference/stability.md) applies and `latest` moves to 1.0; specs are read by serde-saphyr 3.1, plugins run on Wasmtime 48.0.12, and the plugin SDK is licensed under MIT or Apache-2.0.
 
-Released on 2026-12-21.
+Released on 2026-12-22.
 
 ---
 

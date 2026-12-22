@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.0.0] - 2026-12-21
+## [1.0.0] - 2026-12-22
 
 The first stable release of Barbacane. From this release on, the [stability policy](https://github.com/barbacane-dev/barbacane/blob/v1.0.0/docs/reference/stability.md) applies: a spec, a plugin, an artifact, a script or a dashboard built against 1.x keeps working on a later 1.x, except where the policy says otherwise. The `latest` binaries and images, and the `1` and `1.0` image tags, point to this release.
 
