@@ -33,6 +33,7 @@ fn artifact_without_capabilities(dir: &Path) -> PathBuf {
         limits: DeclaredLimits::default(),
         secret_fields: vec![],
         config_schema: None,
+        has_manifest: true,
     };
     let spec = root().join("tests/fixtures/minimal.yaml");
     compile(

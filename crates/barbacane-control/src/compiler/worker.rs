@@ -436,6 +436,7 @@ fn registry_bundle(plugin: PluginWithBinary) -> anyhow::Result<barbacane_compile
         limits: capabilities.limits,
         secret_fields,
         config_schema,
+        has_manifest: true,
     })
 }
 

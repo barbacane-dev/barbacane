@@ -10,17 +10,35 @@ use super::model::{
 
 /// Resolve a JSON Reference like `#/components/schemas/User` from the spec root.
 ///
-/// Only local references (`#/...`) are supported. Returns `None` for external refs.
+/// Only local references (`#/...`) are supported. The fragment is
+/// percent-decoded, then read as a JSON Pointer (RFC 6901 section 6), so it
+/// can index an array (`#/paths/~1users/get/parameters/0`). Returns `None` for
+/// external refs.
 fn resolve_ref<'a>(root: &'a Value, ref_path: &str) -> Option<&'a Value> {
-    if !ref_path.starts_with("#/") {
+    let fragment = ref_path.strip_prefix('#')?;
+    if !fragment.starts_with('/') {
         return None;
     }
-    let mut current = root;
-    for segment in ref_path[2..].split('/') {
-        let unescaped = segment.replace("~1", "/").replace("~0", "~");
-        current = current.get(&unescaped)?;
+    root.pointer(&percent_decode(fragment)?)
+}
+
+/// `text` with each `%XX` escape decoded; `None` when an escape is malformed
+/// or the result is not UTF-8.
+fn percent_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            decoded.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            decoded.push(bytes[i]);
+            i += 1;
+        }
     }
-    Some(current)
+    String::from_utf8(decoded).ok()
 }
 
 /// Definitions a schema carries for the references that cannot be inlined.
@@ -747,8 +765,18 @@ pub fn parse_spec(input: &str) -> Result<ApiSpec, ParseError> {
 
 /// Parse a spec from a file path.
 pub fn parse_spec_file(path: &std::path::Path) -> Result<ApiSpec, ParseError> {
-    let content = std::fs::read_to_string(path)?;
-    let mut spec = parse_spec(&content)?;
+    parse_named_spec(&read_spec_file(path)?, path)
+}
+
+/// The text of a spec file: `E1002` when it is not UTF-8.
+pub fn read_spec_file(path: &std::path::Path) -> Result<String, ParseError> {
+    String::from_utf8(std::fs::read(path)?)
+        .map_err(|e| ParseError::ParseError(format!("the file is not UTF-8: {e}")))
+}
+
+/// Parse the text of the spec file at `path`, named after the file.
+pub fn parse_named_spec(content: &str, path: &std::path::Path) -> Result<ApiSpec, ParseError> {
+    let mut spec = parse_spec(content)?;
     spec.filename = path
         .file_name()
         .and_then(|s| s.to_str())
@@ -1688,9 +1716,12 @@ fn parse_asyncapi_channels(
     let channel_lookup = build_channel_lookup(channels, spec_root, defs)?;
 
     for (op_id, op_value) in ops {
-        let op_obj = op_value.as_object().ok_or_else(|| {
-            ParseError::SchemaError(format!("operation '{}' must be an object", op_id))
-        })?;
+        // An operation may be a reference to one under `components/operations`.
+        let op_obj = resolve_component_ref(op_value, spec_root, &mut HashSet::new())?
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                ParseError::SchemaError(format!("operation '{}' must be an object", op_id))
+            })?;
 
         // Extract action (send/receive)
         let action = op_obj
@@ -3913,6 +3944,42 @@ paths:
         }
     }
 
+    /// An AsyncAPI operation may be a reference to one under
+    /// `components/operations`; it reads as the operation it names.
+    #[test]
+    fn an_asyncapi_operation_may_be_a_reference() {
+        let spec = parse_spec(
+            r##"
+asyncapi: "3.0.0"
+info: { title: T, version: "1" }
+channels:
+  orders:
+    address: orders
+    messages: {}
+operations:
+  sendOrder:
+    $ref: "#/components/operations/sendOrder"
+components:
+  operations:
+    sendOrder:
+      action: send
+      channel: { $ref: "#/channels/orders" }
+      x-barbacane-dispatch: { name: mock }
+"##,
+        )
+        .unwrap();
+        assert_eq!(spec.operations.len(), 1);
+        assert_eq!(spec.operations[0].method, "SEND");
+        assert_eq!(spec.operations[0].path, "orders");
+        assert_eq!(
+            spec.operations[0]
+                .dispatch
+                .as_ref()
+                .map(|d| d.name.as_str()),
+            Some("mock")
+        );
+    }
+
     // ── $ref resolution tests ────────────────────────────────────────────
 
     #[test]
@@ -4001,6 +4068,55 @@ paths:
             tenant.schema.as_ref().unwrap().get("type").unwrap(),
             "string"
         );
+    }
+
+    /// A reference is a JSON Pointer in a URI fragment: it may index an array
+    /// and be percent-encoded.
+    #[test]
+    fn a_ref_may_index_an_array_and_be_percent_encoded() {
+        let yaml = r##"
+openapi: "3.1.0"
+info:
+  title: Test API
+  version: "1.0.0"
+components:
+  schemas:
+    Order Id:
+      type: string
+      minLength: 3
+paths:
+  /orders:
+    get:
+      parameters:
+        - name: tenant
+          in: header
+          required: true
+          schema:
+            $ref: "#/components/schemas/Order%20Id"
+      x-barbacane-dispatch:
+        name: mock
+  /invoices:
+    get:
+      parameters:
+        - $ref: "#/paths/~1orders/get/parameters/0"
+      x-barbacane-dispatch:
+        name: mock
+"##;
+        let spec = parse_spec(yaml).unwrap();
+        assert_eq!(spec.operations.len(), 2);
+        for op in &spec.operations {
+            let tenant = op
+                .parameters
+                .iter()
+                .find(|p| p.name == "tenant")
+                .unwrap_or_else(|| panic!("{}: {:?}", op.path, op.parameters));
+            assert_eq!(tenant.location, "header", "{}", op.path);
+            assert!(tenant.required, "{}", op.path);
+        }
+        assert!(matches!(
+            parse_spec(&yaml.replace("Order%20Id", "Order%2")),
+            Err(ParseError::UnresolvedRef(_))
+        ));
     }
 
     #[test]

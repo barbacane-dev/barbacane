@@ -394,6 +394,7 @@ fn resolve_plugin(
         limits,
         secret_fields,
         config_schema,
+        has_manifest: metadata.is_some(),
     })
 }
 
@@ -592,6 +593,8 @@ pub struct ResolvedPlugin {
     /// annotations on it. Absent for a URL-sourced plugin, whose schema is not
     /// fetched, and for one that ships none.
     pub config_schema: Option<serde_json::Value>,
+    /// Whether the plugin's manifest was read, embedded or as `plugin.toml`.
+    pub has_manifest: bool,
 }
 
 /// Why a plugin entry in `barbacane.yaml` was refused.
