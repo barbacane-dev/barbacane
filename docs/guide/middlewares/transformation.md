@@ -270,6 +270,8 @@ Every pointer is an RFC 6901 JSON Pointer: a `/` before each segment, `~0` for a
 
 Body transformations only apply to responses with JSON bodies. A body that is not JSON passes through unchanged, with one exception: when `remove` is set, the plugin answers `502 Bad Gateway` (`application/problem+json`, type `urn:barbacane:error:response-transform-failed`) instead, because the fields it must strip could not be found. Set `allow_non_json: true` on operations whose upstream legitimately returns other content types alongside JSON.
 
+The gateway reads a compressed body as its HTTP client inflates it, gzip or deflate, so a route running a middleware that reads bodies does not offer the upstream the client's other encodings. A body that still arrives encoded (`br`, `zstd`) cannot be read: when `remove` is set it is refused with the same `502`, whatever `allow_non_json` says.
+
 ### Transformation order
 
 Transformations are applied in this order:

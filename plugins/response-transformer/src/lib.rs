@@ -94,6 +94,22 @@ impl ResponseTransformer {
         }
 
         if let Some(body_config) = &self.body {
+            // A body still encoded (`br`, `zstd`) cannot be read, so fields it
+            // should lose would reach the client: refuse it, whatever
+            // `allow_non_json` says.
+            if !body_config.remove.is_empty() && encoded(&resp) {
+                log_message(
+                    Level::Error,
+                    "refusing the response: its body is encoded, so the configured fields cannot be removed",
+                );
+                return ProblemDetails::new(
+                    502,
+                    "urn:barbacane:error:response-transform-failed",
+                    "Bad Gateway",
+                )
+                .detail("The upstream response could not be transformed.")
+                .into_response();
+            }
             match transform_body(&resp.body, body_config) {
                 Ok(body) => resp.body = body,
                 Err(reason) => {
@@ -111,6 +127,21 @@ impl ResponseTransformer {
 
         resp
     }
+}
+
+/// Whether the response carries a body under a content coding other than
+/// `identity`, which the gateway did not decode.
+fn encoded(resp: &Response) -> bool {
+    resp.body.as_ref().is_some_and(|body| !body.is_empty())
+        && resp
+            .headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("content-encoding"))
+            .flat_map(|(_, values)| values)
+            .flat_map(|value| value.split(','))
+            .any(|coding| {
+                !coding.trim().eq_ignore_ascii_case("identity") && !coding.trim().is_empty()
+            })
 }
 
 // ---------------------------------------------------------------------------
@@ -913,6 +944,29 @@ mod tests {
         let resp = plugin.on_response(response_with_body(b"plain text"));
         assert_eq!(resp.status, 200);
         assert_eq!(resp.body.as_deref(), Some(&b"plain text"[..]));
+    }
+
+    /// A body still encoded cannot have fields removed: it is refused, even
+    /// with `allow_non_json`, rather than reaching the client whole.
+    #[test]
+    fn an_encoded_body_with_fields_to_remove_is_refused() {
+        let mut plugin = plugin_with_body(
+            serde_json::json!({ "remove": ["/password"], "allow_non_json": true }),
+        );
+        for coding in ["br", "zstd", "gzip, br"] {
+            let mut resp = response_with_body(b"\x1b\x00compressed");
+            resp.headers
+                .insert("content-encoding".to_string(), vec![coding.to_string()]);
+            let resp = plugin.on_response(resp);
+            assert_eq!(resp.status, 502, "{coding}");
+        }
+        let mut identity = response_with_body(br#"{"password":"x","id":1}"#);
+        identity
+            .headers
+            .insert("content-encoding".to_string(), vec!["identity".to_string()]);
+        let resp = plugin.on_response(identity);
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.body.as_deref(), Some(&br#"{"id":1}"#[..]));
     }
 
     #[test]
