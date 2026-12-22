@@ -14,9 +14,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **compiler**: `E1072` compares where the security scheme says the credential travels with where the authentication plugin reads it, a header or a query parameter, in both directions. A header scheme with `apikey-auth` on `key_location: query`, a query scheme with a plugin reading a header, and a query scheme naming another parameter than the plugin's now warn, since every request is refused; the message names both places.
-- **cli**: `barbacane dev` prints the compiler's warnings, at start and after each reload, as `compile` does; it printed none.
-- **cli**: `barbacane validate` refuses an operation under `/__barbacane/` with `E1010`, as `compile` does and the CLI reference says.
-- **cli**: `barbacane compile` prints the warnings the compiler logs besides the coded ones: the digests to pin for a remote plugin, a plugin bundled without a manifest, and a cached plugin that no longer matches its pin. It prints a note when the artifact is unsigned, and its help names `BARBACANE_SIGNING_KEY`.
 
 ## [1.0.0] - 2026-12-22
 
