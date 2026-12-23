@@ -54,18 +54,93 @@ fn drop_read_only_requirements(schema: &mut Value) {
         if dropped.is_empty() {
             return;
         }
-        let retain = |schema: &mut serde_json::Map<String, Value>| {
-            if let Some(Value::Array(required)) = schema.get_mut("required") {
-                required.retain(|name| name.as_str().is_none_or(|n| !dropped.contains(n)));
-            }
-        };
-        retain(obj);
-        if let Some(Value::Array(members)) = obj.get_mut("allOf") {
-            for member in members.iter_mut().filter_map(Value::as_object_mut) {
-                retain(member);
-            }
-        }
+        prune_required(obj, &dropped, &defs, &mut HashSet::new());
     });
+}
+
+/// Remove the `dropped` names from `schema`'s `required` and from those of its
+/// `allOf` members. A schema that reaches by `$ref` a definition requiring one
+/// of them gets a pruned copy of the definition in place of the reference, so
+/// the definition stays as it is for its other uses. `seen` holds the
+/// definitions copied on the way here, which a recursive one refers to again.
+fn prune_required(
+    schema: &mut serde_json::Map<String, Value>,
+    dropped: &HashSet<String>,
+    defs: &serde_json::Map<String, Value>,
+    seen: &mut HashSet<String>,
+) {
+    if let Some(Value::Array(required)) = schema.get_mut("required") {
+        required.retain(|name| name.as_str().is_none_or(|n| !dropped.contains(n)));
+    }
+    if let Some(Value::Array(members)) = schema.get_mut("allOf") {
+        for member in members.iter_mut().filter_map(Value::as_object_mut) {
+            prune_required(member, dropped, defs, seen);
+        }
+    }
+    let Some(name) = def_name(schema.get("$ref")) else {
+        return;
+    };
+    let Some(def) = defs.get(&name).and_then(Value::as_object) else {
+        return;
+    };
+    if seen.contains(&name) || !requires_any(def, dropped, defs, &mut HashSet::new()) {
+        return;
+    }
+    let mut copy = def.clone();
+    seen.insert(name.clone());
+    prune_required(&mut copy, dropped, defs, seen);
+    seen.remove(&name);
+    schema.remove("$ref");
+    match schema.get_mut("allOf") {
+        Some(Value::Array(members)) => members.push(Value::Object(copy)),
+        _ => {
+            schema.insert("allOf".to_string(), Value::Array(vec![Value::Object(copy)]));
+        }
+    }
+}
+
+/// Whether `schema` requires one of `names`, itself, through an `allOf`
+/// member, or through the definition its `$ref` names.
+fn requires_any(
+    schema: &serde_json::Map<String, Value>,
+    names: &HashSet<String>,
+    defs: &serde_json::Map<String, Value>,
+    seen: &mut HashSet<String>,
+) -> bool {
+    let own = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .is_some_and(|required| {
+            required
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|name| names.contains(name))
+        });
+    let members = schema
+        .get("allOf")
+        .and_then(Value::as_array)
+        .is_some_and(|members| {
+            members
+                .iter()
+                .filter_map(Value::as_object)
+                .any(|member| requires_any(member, names, defs, seen))
+        });
+    own || members
+        || def_name(schema.get("$ref")).is_some_and(|name| {
+            seen.insert(name.clone())
+                && defs
+                    .get(&name)
+                    .and_then(Value::as_object)
+                    .is_some_and(|def| requires_any(def, names, defs, seen))
+        })
+}
+
+/// The `$defs` entry a `$ref` names, unescaped (RFC 6901).
+fn def_name(reference: Option<&Value>) -> Option<String> {
+    reference
+        .and_then(Value::as_str)
+        .and_then(|r| r.strip_prefix("#/$defs/"))
+        .map(|name| name.replace("~1", "/").replace("~0", "~"))
 }
 
 /// Add to `out` the names of the properties `schema` declares read-only: its
@@ -85,12 +160,7 @@ fn read_only_properties(
             }
         }
     }
-    if let Some(name) = schema
-        .get("$ref")
-        .and_then(Value::as_str)
-        .and_then(|r| r.strip_prefix("#/$defs/"))
-        .map(|name| name.replace("~1", "/").replace("~0", "~"))
-    {
+    if let Some(name) = def_name(schema.get("$ref")) {
         if let Some(def) = defs.get(&name).and_then(Value::as_object) {
             if seen.insert(name) {
                 read_only_properties(def, defs, read_only, out, seen);
@@ -108,11 +178,7 @@ fn read_only_properties(
 /// `read_only` definitions.
 fn is_read_only(schema: &Value, read_only: &HashSet<String>) -> bool {
     schema.get("readOnly") == Some(&Value::Bool(true))
-        || schema
-            .get("$ref")
-            .and_then(Value::as_str)
-            .and_then(|r| r.strip_prefix("#/$defs/"))
-            .is_some_and(|name| read_only.contains(&name.replace("~1", "/").replace("~0", "~")))
+        || def_name(schema.get("$ref")).is_some_and(|name| read_only.contains(&name))
 }
 
 /// Call `f` on every schema object in `value`: the value itself and each
@@ -256,6 +322,50 @@ mod tests {
                 "name is still required: {schema}"
             );
         }
+    }
+
+    /// A composition whose `required` sits in a shared definition it reaches by
+    /// `$ref` drops a property another member declares read-only, for that
+    /// composition only: the definition used on its own still requires it.
+    #[test]
+    fn a_read_only_property_required_by_a_shared_definition_is_not_required() {
+        let pool = json!({
+            "Named": {
+                "type": "object",
+                "required": ["id", "name"],
+                "properties": {"name": {"type": "string"}}
+            },
+            "NamedAlias": {"$ref": "#/$defs/Named"},
+            "Tree": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {"children": {"type": "array", "items": {"$ref": "#/$defs/Tree"}}}
+            }
+        });
+        let read_only_id = json!({"properties": {"id": {"type": "integer", "readOnly": true}}});
+        for shared in ["#/$defs/Named", "#/$defs/NamedAlias"] {
+            let schema = json!({"allOf": [{"$ref": shared}, read_only_id]});
+            let validator = request_validator(&schema, Some(&pool)).expect("builds");
+            assert!(validator.is_valid(&json!({"name": "Rex"})), "{shared}");
+            assert!(
+                !validator.is_valid(&json!({"id": 1})),
+                "name is still required: {shared}"
+            );
+        }
+
+        // The shared definition on its own keeps its requirement.
+        let alone =
+            request_validator(&json!({"$ref": "#/$defs/Named"}), Some(&pool)).expect("builds");
+        assert!(!alone.is_valid(&json!({"name": "Rex"})));
+
+        // A recursive definition is copied once, its own references kept.
+        let tree = json!({"allOf": [{"$ref": "#/$defs/Tree"}, read_only_id]});
+        let validator = request_validator(&tree, Some(&pool)).expect("builds");
+        assert!(validator.is_valid(&json!({"children": [{"id": 2}]})));
+        assert!(
+            !validator.is_valid(&json!({"children": [{}]})),
+            "a child, a Tree on its own, still requires id"
+        );
     }
 
     /// `required` inside instance data is not a schema keyword.
