@@ -55,6 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **plugin runtime**: a plugin that holds bodies gets memory for its largest request and response body together, plus 4 MiB: a dispatcher or a `body_access` middleware holds both, a middleware with `http_call` or `http_pool` the responses it reads. It got room for a request body only, so `http-upstream` answered `500` to an upstream response near the 16 MiB `BARBACANE_MAX_UPSTREAM_RESPONSE_BYTES`; such a response now reaches the client, and one over it is answered `502`.
 - **plugin runtime**: a large result a host function hands a plugin (a cached entry, a body read through `host_body_read`) adds fuel and time to the call as a large payload does, and encoding a cached entry no longer counts against the plugin's deadline.
 - **cache**: a cacheable response up to 8 MiB is stored and served whole, and a larger one passes through unstored, as the caching guide says; a response over a few MiB answered `500`.
+- **compiler**: a relative WAF `ruleset` is read from the folder of the spec that declares `x-barbacane-waf`; in a build of several specs it was read from the first spec's folder, whichever spec declared it.
 
 ## [1.0.0] - 2026-12-22
 
