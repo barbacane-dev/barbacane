@@ -19,5 +19,12 @@ syn = { version = "2", features = ["full", "parsing"] }
 quote = "1"
 proc-macro2 = "1"
 
+# The crate example (a doctest) is written against the SDK, which depends on
+# this crate. Without a version, the dependency is dropped when the crate is
+# published, so it does not need the SDK on crates.io first.
+[dev-dependencies]
+barbacane-plugin-sdk = { path = "../barbacane-plugin-sdk" }
+serde = { workspace = true }
+
 [lints]
 workspace = true
