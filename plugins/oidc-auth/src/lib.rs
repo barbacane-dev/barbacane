@@ -134,10 +134,6 @@ struct JwksCache {
     fetched_at: u64,
 }
 
-/// How long past `jwks_refresh_seconds` a copy of the discovery document or
-/// the JWKS still serves while the provider cannot be reached.
-const STALE_SECS: u64 = 3600;
-
 /// How long a failed fetch is remembered: requests in that window make no
 /// fetch of their own.
 const RETRY_SECS: u32 = 10;
@@ -743,8 +739,8 @@ impl OidcAuth {
     }
 
     /// The document under `key` in the host cache, fetched again once it is
-    /// older than `jwks_refresh_seconds`. Up to [`STALE_SECS`] past that, the
-    /// copy serves without a fetch while another request fetches the
+    /// older than `jwks_refresh_seconds`. Up to [`Self::max_age`], the copy
+    /// serves without a fetch while another request fetches the
     /// document or for [`RETRY_SECS`] after a fetch failed, and serves when
     /// this request's fetch fails. Without a copy, a failure remembered is
     /// returned without a fetch.
@@ -755,8 +751,7 @@ impl OidcAuth {
     ) -> Result<T, String> {
         let now = current_timestamp();
         let age = |doc: &T| now.saturating_sub(doc.fetched_at());
-        let held = shared_cache::get::<T>(key)
-            .filter(|doc| age(doc) < self.jwks_refresh_seconds.saturating_add(STALE_SECS));
+        let held = shared_cache::get::<T>(key).filter(|doc| age(doc) < self.max_age());
         let state = || shared_cache::get::<FetchState>(&Self::fetch_key(key));
         let Some(doc) = held else {
             if let Some(FetchState::Failed { reason }) = state() {
@@ -821,13 +816,16 @@ impl OidcAuth {
         format!("fetch:{key}")
     }
 
-    /// How long the host cache keeps the discovery document and the JWKS:
-    /// `jwks_refresh_seconds`, then [`STALE_SECS`] in which a copy serves only
-    /// when it cannot be fetched again.
+    /// The age past which a copy of the discovery document or the JWKS no
+    /// longer serves: twice `jwks_refresh_seconds`. Past the first period, a
+    /// copy serves only when it cannot be fetched again.
+    fn max_age(&self) -> u64 {
+        self.jwks_refresh_seconds.saturating_mul(2)
+    }
+
+    /// How long the host cache keeps the discovery document and the JWKS.
     fn cache_ttl(&self) -> u32 {
-        self.jwks_refresh_seconds
-            .saturating_add(STALE_SECS)
-            .min(u64::from(u32::MAX)) as u32
+        self.max_age().min(u64::from(u32::MAX)) as u32
     }
 
     /// How long a running fetch keeps other requests holding a copy from
@@ -1452,7 +1450,7 @@ mod tests {
         assert!(matches!(result, Err(OidcError::JwksFetchFailed(ref r)) if r == "remembered"));
     }
 
-    /// A copy older than jwks_refresh_seconds plus STALE_SECS does not serve.
+    /// A copy twice jwks_refresh_seconds old does not serve.
     #[test]
     fn a_copy_past_the_stale_window_does_not_serve() {
         shared_cache::host::clear();
@@ -1462,14 +1460,14 @@ mod tests {
             fetched_at: 1_000,
         };
         shared_cache::set(&key, &copy, config.cache_ttl());
-        mock_time::set_mock_timestamp(1_000 + config.jwks_refresh_seconds + STALE_SECS - 1);
+        mock_time::set_mock_timestamp(1_000 + 2 * config.jwks_refresh_seconds - 1);
         discovered_config()
             .0
             .ensure_jwks()
             .expect("still within the window");
         shared_cache::host::clear();
         shared_cache::set(&key, &copy, config.cache_ttl());
-        mock_time::set_mock_timestamp(1_000 + config.jwks_refresh_seconds + STALE_SECS);
+        mock_time::set_mock_timestamp(1_000 + 2 * config.jwks_refresh_seconds);
         assert!(config.ensure_jwks().is_err(), "past the window");
     }
 

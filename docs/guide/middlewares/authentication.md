@@ -233,9 +233,9 @@ x-barbacane-middlewares:
 
 ### Provider outages
 
-Once `jwks_refresh_seconds` has passed, the first request fetches the document again while the others keep using the copy held. When the fetch fails, the copy keeps serving for up to an hour past `jwks_refresh_seconds`, the data plane logs a warning, and no request fetches again for 10 seconds. With no copy held, a failed fetch answers `503`, and so does every request in the next 10 seconds, without a fetch.
+Once `jwks_refresh_seconds` has passed, the first request fetches the document again while the others keep using the copy held. When the fetch fails, the copy keeps serving until it is twice `jwks_refresh_seconds` old, the data plane logs a warning, and no request fetches again for 10 seconds. With no copy held, a failed fetch answers `503`, and so does every request in the next 10 seconds, without a fetch.
 
-A key the provider removes from its JWKS is therefore still accepted while the provider cannot be reached, for up to an hour.
+A key the provider removes from its JWKS is therefore still accepted while the provider cannot be reached, for up to twice `jwks_refresh_seconds` after the copy was fetched (10 minutes at the default). When the provider can be reached, the removal is learned at the next fetch, at most `jwks_refresh_seconds` later. A lower `jwks_refresh_seconds` shortens both, and with them how long a copy serves through an outage.
 
 ### Context headers
 
