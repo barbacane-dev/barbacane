@@ -44,8 +44,9 @@ compiled with it included; on a path item or an operation it fails compilation
 with `E1017`. Specs compiled together that set different blocks fail
 compilation with `E1080`: set it in one spec, or the same in each.
 
-`ruleset` is resolved relative to the spec. Point it at a directory containing
-the `.conf` files and, for CRS, the setup file. The directory, and every file
+`ruleset` is resolved relative to the folder of the spec that declares it, in
+a build of several specs too. Point it at a directory containing the `.conf`
+files and, for CRS, the setup file. The directory, and every file
 the compiler reads from it, must be in the rule set folder, symbolic links
 followed: the folder `--waf-ruleset-root` names, or `BARBACANE_WAF_RULESET_ROOT`,
 or else the project's (the folder of `barbacane.yaml`). A rule set elsewhere,
