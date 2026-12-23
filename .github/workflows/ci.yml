@@ -67,6 +67,7 @@ jobs:
               - '.github/workflows/ci.yml'
             plugins:
               - 'plugins/**'
+              - 'tests/fixture-plugins/**'
               - 'crates/barbacane-plugin-sdk/**'
               - 'crates/barbacane-plugin-macros/**'
               - 'crates/barbacane-sigv4/**'
@@ -532,6 +533,24 @@ jobs:
             fi
             if ! (cd "$p" && cargo test --locked 2>&1); then
               echo "::error::Plugin $name tests failed"
+              failed=1
+            fi
+            echo "::endgroup::"
+          done
+          exit $failed
+
+      # The fixture plugins the gateway tests load have unit tests of their
+      # own. compat-1.0 stays as written for all of 1.x, so the fixtures get
+      # their tests here, not the format and lint gates.
+      - name: Run the fixture plugins' unit tests
+        run: |
+          failed=0
+          for manifest in tests/fixture-plugins/*/Cargo.toml tests/fixture-plugins/*/*/Cargo.toml; do
+            [ -f "$manifest" ] || continue
+            dir=$(dirname "$manifest")
+            echo "::group::$dir"
+            if ! (cd "$dir" && cargo test --locked 2>&1); then
+              echo "::error::Fixture plugin $dir tests failed"
               failed=1
             fi
             echo "::endgroup::"
