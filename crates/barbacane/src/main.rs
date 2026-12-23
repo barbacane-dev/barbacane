@@ -9237,3 +9237,17 @@ mod introspection_cors_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod host_function_tests {
+    /// The compiler refuses a `barbacane` import outside its list (E1043), and
+    /// the data plane links the runtime's, so the two lists are the same.
+    #[test]
+    fn the_compiler_knows_every_host_function_the_runtime_links() {
+        let compiler: std::collections::BTreeSet<&str> = barbacane_compiler::wasi::HOST_FUNCTIONS
+            .iter()
+            .copied()
+            .collect();
+        assert_eq!(compiler, barbacane_wasm::host_functions());
+    }
+}

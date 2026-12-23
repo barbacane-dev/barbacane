@@ -2941,6 +2941,29 @@ mod tests {
         );
     }
 
+    /// The linker defines in the `barbacane` module exactly the host functions
+    /// `host_functions` lists, which the compiler's list mirrors.
+    #[test]
+    fn the_linker_defines_the_listed_host_functions() {
+        let engine = wasmtime::Engine::default();
+        let mut linker = Linker::new(&engine);
+        add_host_functions(&mut linker).expect("host functions");
+        let mut store = Store::new(
+            &engine,
+            PluginState::new("probe".into(), &PluginLimits::default()),
+        );
+        let defined: std::collections::BTreeSet<String> = linker
+            .iter(&mut store)
+            .filter(|(module, _, _)| *module == "barbacane")
+            .map(|(_, name, _)| name.to_string())
+            .collect();
+        let listed: std::collections::BTreeSet<String> = crate::validate::host_functions()
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(defined, listed);
+    }
+
     /// Every function `WASI_IMPORTS` lists has a stub the plugin links against.
     #[test]
     fn every_listed_wasi_function_links() {
