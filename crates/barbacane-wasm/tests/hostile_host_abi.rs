@@ -361,6 +361,32 @@ fn no_host_function_panics_on_hostile_pointers() {
 
 /// Positive control: the harness reports a panic as one, so a pass above
 /// means none happened.
+/// The `barbacane` host functions that take no pointer, which hostile
+/// pointers cannot reach.
+const POINTER_FREE: &[&str] = &[
+    "host_body_clear",
+    "host_body_len",
+    "host_clock_now",
+    "host_get_unix_timestamp",
+    "host_http_response_body_len",
+    "host_span_end",
+    "host_time_now",
+    "host_uuid_generate",
+];
+
+/// Every host function the gateway links is called with hostile pointers or
+/// named as taking none, so a new one cannot be left out of the test above.
+#[test]
+fn every_host_function_is_tried_or_takes_no_pointer() {
+    let tried: std::collections::BTreeSet<&str> = HOST_FNS
+        .iter()
+        .filter(|(module, ..)| *module == "barbacane")
+        .map(|(_, name, ..)| *name)
+        .chain(POINTER_FREE.iter().copied())
+        .collect();
+    assert_eq!(tried, barbacane_wasm::host_functions());
+}
+
 #[test]
 fn the_harness_sees_a_panic() {
     let caught = catch_unwind(|| panic!("boom")).map_err(|p| p.downcast_ref::<&str>().copied());

@@ -122,6 +122,11 @@ fn find_barbacane_binary() -> Option<PathBuf> {
 /// becomes healthy. `true` = loaded & serving (verification did NOT reject);
 /// `false` = the process refused to start / never became healthy.
 async fn gateway_loads_artifact(artifact: &Path) -> bool {
+    load_artifact(artifact).await.0
+}
+
+/// [`gateway_loads_artifact`], with the gateway's log.
+async fn load_artifact(artifact: &Path) -> (bool, String) {
     // Callers check for the binary first: `false` here must mean "refused".
     let binary = find_barbacane_binary().expect("callers require the barbacane binary");
 
@@ -143,8 +148,9 @@ async fn gateway_loads_artifact(artifact: &Path) -> bool {
     // `announced_port` returns the moment it does rather than waiting out the
     // timeout. A port means it bound, which is already most of the answer.
     let Some(port) = process.announced_port("listening on", STARTUP_TIMEOUT) else {
+        let log = process.log().text();
         process.kill_and_reap();
-        return false;
+        return (false, log);
     };
 
     let client = reqwest::Client::new();
@@ -161,8 +167,20 @@ async fn gateway_loads_artifact(artifact: &Path) -> bool {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
+    let log = process.log().text();
     process.kill_and_reap();
-    healthy
+    (healthy, log)
+}
+
+/// Assert the gateway refused `artifact` for the checksum of `member`, not for
+/// another reason: a flipped byte can also break the member's parsing.
+async fn assert_refused_for_the_checksum_of(artifact: &Path, member: &str) {
+    let (loaded, log) = load_artifact(artifact).await;
+    assert!(!loaded, "the gateway must refuse the artifact:\n{log}");
+    assert!(
+        log.contains("checksum mismatch") && log.contains(member),
+        "refused for the checksum of {member}:\n{log}"
+    );
 }
 
 /// Tampering a bundled plugin's WASM bytes must make the load FAIL.
@@ -173,13 +191,7 @@ async fn tampered_plugin_wasm_is_rejected() {
     }
     let dir = TempDir::new().expect("temp dir");
     let tampered = tamper_artifact(dir.path(), |name| name.ends_with(".wasm"));
-
-    let loaded = gateway_loads_artifact(&tampered).await;
-    assert!(
-        !loaded,
-        "gateway must refuse to load an artifact whose bundled plugin WASM was \
-         tampered (hash mismatch / signature invalid)"
-    );
+    assert_refused_for_the_checksum_of(&tampered, ".wasm").await;
 }
 
 /// Corrupting `routes.json` (one flipped byte) must make the load FAIL.
@@ -190,12 +202,7 @@ async fn tampered_routes_is_rejected() {
     }
     let dir = TempDir::new().expect("temp dir");
     let tampered = tamper_artifact(dir.path(), |name| name == "routes.json");
-
-    let loaded = gateway_loads_artifact(&tampered).await;
-    assert!(
-        !loaded,
-        "gateway must refuse to load an artifact whose routes.json was tampered"
-    );
+    assert_refused_for_the_checksum_of(&tampered, "routes.json").await;
 }
 
 /// Tampering the `manifest.json` itself must make the load FAIL — verification

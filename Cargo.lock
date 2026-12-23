@@ -518,8 +518,10 @@ dependencies = [
 name = "barbacane-plugin-macros"
 version = "1.0.0"
 dependencies = [
+ "barbacane-plugin-sdk",
  "proc-macro2",
  "quote",
+ "serde",
  "syn",
 ]
 

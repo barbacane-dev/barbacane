@@ -300,11 +300,13 @@ async fn test_ldap_auth_filter_injection_is_inert() {
         return;
     };
 
-    // Unescaped, this username would turn the filter into (cn=*)(cn=*) and
-    // match the whole directory, so the bind with johndoe's password would
-    // succeed. Escaped, a compliant server matches nothing (401); glauth
-    // rejects the escaped filter outright, which the plugin reports as 503.
-    // Either way the request must never be authenticated.
+    // The request must never be authenticated: escaped, a compliant server
+    // matches nothing (401) and glauth rejects the filter (503). This test
+    // cannot show the escaping itself: glauth decodes an escape and then
+    // treats it as a wildcard (it matches `(cn=johndo\2a)` to johndoe), and a
+    // filter matching several entries is refused anyway. The plugin's unit
+    // test `username_is_escaped_before_reaching_the_filter` pins the filter it
+    // sends.
     let resp = gateway
         .request_builder(reqwest::Method::GET, "/protected")
         .header("Authorization", basic("*)(cn=*", "dogood"))
