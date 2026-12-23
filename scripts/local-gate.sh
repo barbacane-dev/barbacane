@@ -156,6 +156,18 @@ for name in ${plugins[@]+"${plugins[@]}"}; do
   step "plugin $name" plugin_checks "$name"
 done
 
+# The fixture plugins' own unit tests; compat-1.0 stays as written for 1.x,
+# so the fixtures get no format or lint gate.
+if $full || touches '^tests/fixture-plugins/|^crates/barbacane-(plugin-sdk|plugin-macros)/'; then
+  fixture_tests() {
+    for manifest in tests/fixture-plugins/*/Cargo.toml tests/fixture-plugins/*/*/Cargo.toml; do
+      [[ -f "$manifest" ]] || continue
+      (cd "$(dirname "$manifest")" && cargo "$tc" test --locked)
+    done
+  }
+  step "fixture plugin tests" fixture_tests
+fi
+
 # vacuum's rules differ between versions, so the gate runs the one CI pins,
 # installed once under the user's cache.
 vacuum_version="$(grep -oE '@quobix/vacuum@[0-9.]+' .github/workflows/ci.yml | head -1 | cut -d@ -f3)"
