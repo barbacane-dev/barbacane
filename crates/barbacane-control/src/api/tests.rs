@@ -1347,12 +1347,26 @@ async fn deleting_a_project_deletes_its_artifacts() {
 }
 
 /// Each deploy of a project takes the next number, and the deployment the
-/// data planes fetch carries it with the signature made for it.
+/// data planes fetch carries it with the signature made for it, by an Ed25519
+/// or an ML-DSA-87 key.
 #[tokio::test]
-async fn each_deployment_takes_the_next_number_and_its_signature() {
+async fn each_deployment_takes_the_next_number_and_its_ed25519_signature() {
+    deployments_take_numbers_and_signatures(barbacane_compiler::signing::SigningAlgorithm::Ed25519)
+        .await;
+}
+
+#[tokio::test]
+async fn each_deployment_takes_the_next_number_and_its_ml_dsa_87_signature() {
+    deployments_take_numbers_and_signatures(barbacane_compiler::signing::SigningAlgorithm::MlDsa87)
+        .await;
+}
+
+async fn deployments_take_numbers_and_signatures(
+    algorithm: barbacane_compiler::signing::SigningAlgorithm,
+) {
     use barbacane_compiler::signing::{
         deployment_statement, generate_signing_key, load_signing_key, sign_deployment,
-        verify_deployment, SigningAlgorithm,
+        verify_deployment,
     };
     let Some((app, pool)) = make_app_with_pool().await else {
         eprintln!("skip: database not available");
@@ -1363,7 +1377,7 @@ async fn each_deployment_takes_the_next_number_and_its_signature() {
         .parse()
         .expect("project id");
     let artifacts = crate::db::ArtifactsRepository::new(pool.clone());
-    let key = load_signing_key(&generate_signing_key(SigningAlgorithm::Ed25519).unwrap()).unwrap();
+    let key = load_signing_key(&generate_signing_key(algorithm).unwrap()).unwrap();
     let projects = crate::db::ProjectsRepository::new(pool.clone());
     let mut numbers = Vec::new();
     let mut last = None;

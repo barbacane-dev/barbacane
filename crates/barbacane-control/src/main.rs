@@ -208,11 +208,15 @@ fn check_health(url: &str) -> anyhow::Result<()> {
 
 /// Read and parse the key `BARBACANE_SIGNING_KEY` names, when it names one.
 fn check_signing_key() -> anyhow::Result<()> {
-    let Some(path) = std::env::var_os("BARBACANE_SIGNING_KEY").filter(|p| !p.is_empty()) else {
-        return Ok(());
-    };
-    let path = std::path::PathBuf::from(path);
-    let key = std::fs::read(&path).with_context(|| {
+    match std::env::var_os("BARBACANE_SIGNING_KEY").filter(|p| !p.is_empty()) {
+        Some(path) => check_signing_key_file(std::path::Path::new(&path)),
+        None => Ok(()),
+    }
+}
+
+/// Read and parse the signing key at `path`.
+fn check_signing_key_file(path: &std::path::Path) -> anyhow::Result<()> {
+    let key = std::fs::read(path).with_context(|| {
         format!(
             "cannot read the signing key {} (BARBACANE_SIGNING_KEY); the control plane's image \
              runs as uid 65532, so the file must be readable by it",
@@ -490,6 +494,33 @@ mod tests {
         assert_eq!(level(Some("debug")), Some(LevelFilter::DEBUG));
         for unset in [None, Some(""), Some("info,=[")] {
             assert_eq!(level(unset), Some(LevelFilter::INFO), "{unset:?}");
+        }
+    }
+
+    /// A key the control plane cannot read, or cannot use, is refused before
+    /// the start goes on; an Ed25519 or ML-DSA-87 key is accepted.
+    #[test]
+    fn a_signing_key_the_control_plane_cannot_use_is_refused() {
+        use barbacane_compiler::signing::{generate_signing_key, SigningAlgorithm};
+        let dir = std::env::temp_dir().join(format!("bcp-signing-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let err = check_signing_key_file(&dir.join("absent.pem"))
+            .expect_err("a missing file")
+            .to_string();
+        assert!(err.contains("cannot read the signing key"), "{err}");
+
+        let garbage = dir.join("garbage.pem");
+        std::fs::write(&garbage, "not a key").unwrap();
+        let err = check_signing_key_file(&garbage)
+            .expect_err("a file that is not a key")
+            .to_string();
+        assert!(err.contains("is not usable"), "{err}");
+
+        for algorithm in [SigningAlgorithm::Ed25519, SigningAlgorithm::MlDsa87] {
+            let path = dir.join(format!("{}.pem", algorithm.name()));
+            std::fs::write(&path, generate_signing_key(algorithm).unwrap()).unwrap();
+            check_signing_key_file(&path).unwrap_or_else(|e| panic!("{}: {e}", algorithm.name()));
         }
     }
 
