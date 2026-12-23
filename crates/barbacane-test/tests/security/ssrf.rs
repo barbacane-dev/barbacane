@@ -22,10 +22,12 @@
 //! The security invariant is therefore: **a request whose `opa_url` points at a
 //! blocked address must never return 200** (the protected upstream must never be
 //! reached): the host refuses the connection and the middleware fails closed
-//! (403/503). The fixture's targets do not answer, so a failed connection looks
-//! the same with or without the guard; `a_live_loopback_target_is_refused_by_the_guard_alone`
+//! (403/503). The fixture's targets do not answer, so a failed connection would
+//! also give a status other than 200; the tests check the guard's own reason in
+//! the gateway's log as well. `a_live_loopback_target_is_refused_by_the_guard_alone`
 //! points at a target that answers and allows, and checks the guard is what
-//! refuses it.
+//! refuses it. `metadata.google.internal` resolves only on GCP, so its test
+//! checks the status alone.
 
 use barbacane_test::TestGateway;
 
@@ -40,6 +42,19 @@ async fn ssrf_gateway() -> TestGateway {
         .expect("ssrf fixture failed to compile/start")
 }
 
+/// Assert the egress guard refused `host`: its reason is in the gateway's
+/// log. A target that does not answer refuses the connection too, so a status
+/// other than 200 alone would pass without the guard.
+fn assert_refused_by_the_guard(gw: &TestGateway, host: &str) {
+    let reason = format!("target blocked by SSRF policy: {host}");
+    assert!(
+        gw.log()
+            .wait_for(&reason, std::time::Duration::from_secs(5)),
+        "the guard refused {host}:\n{}",
+        gw.log().text()
+    );
+}
+
 /// The protected response (200 "reached") must never be returned for an
 /// `opa_url` pointing at the instance-metadata service.
 #[tokio::test]
@@ -52,6 +67,7 @@ async fn metadata_endpoint_is_blocked() {
         "host must refuse outbound HTTP to 169.254.169.254 (metadata SSRF); \
          the protected upstream must never be reached"
     );
+    assert_refused_by_the_guard(&gw, "169.254.169.254");
 }
 
 /// Loopback targets must be blocked.
@@ -64,6 +80,7 @@ async fn loopback_is_blocked() {
         200,
         "host must refuse outbound HTTP to 127.0.0.0/8 (loopback SSRF)"
     );
+    assert_refused_by_the_guard(&gw, "127.0.0.1");
 }
 
 /// RFC1918 private addresses must be blocked.
@@ -76,6 +93,17 @@ async fn private_rfc1918_is_blocked() {
         200,
         "host must refuse outbound HTTP to 10.0.0.0/8 (private-network SSRF)"
     );
+    assert_refused_by_the_guard(&gw, "10.0.0.1");
+}
+
+/// The guard checks the address a hostname resolves to, not the name:
+/// `localhost` resolves to loopback and is refused.
+#[tokio::test]
+async fn a_hostname_resolving_to_loopback_is_blocked() {
+    let gw = ssrf_gateway().await;
+    let resp = gw.get("/ssrf-dns-loopback").await.unwrap();
+    assert_ne!(resp.status(), 200);
+    assert_refused_by_the_guard(&gw, "localhost");
 }
 
 /// A hostname that resolves to a metadata/link-local IP must be blocked after

@@ -72,6 +72,24 @@ paths:
         "503": { description: blocked or unavailable }
 
   # link-local hostname that resolves to the metadata IP via DNS (DNS-rebind shape).
+  /ssrf-dns-loopback:
+    get:
+      operationId: ssrfDnsLoopback
+      x-barbacane-middlewares:
+        - name: opa-authz
+          config:
+            opa_url: "http://localhost:9/v1/data/authz/allow"
+            timeout: 2
+            deny_message: "blocked"
+      x-barbacane-dispatch:
+        name: mock
+        config:
+          status: 200
+          body: '{"reached":"dns-loopback"}'
+          content_type: application/json
+      responses:
+        "200": { description: reached }
+        "503": { description: blocked or unavailable }
   /ssrf-dns-metadata:
     get:
       operationId: ssrfDnsMetadata
