@@ -1162,6 +1162,14 @@ async fn test_secrets_missing_file_fails_startup() {
 /// A temp spec whose `/protected` route requires oidc-auth against the issuer
 /// at `issuer_url`.
 fn oidc_auth_spec(issuer_url: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    oidc_auth_spec_refreshing(issuer_url, 300)
+}
+
+/// [`oidc_auth_spec`] with `jwks_refresh_seconds` set to `refresh`.
+fn oidc_auth_spec_refreshing(
+    issuer_url: &str,
+    refresh: u64,
+) -> (tempfile::TempDir, std::path::PathBuf) {
     let temp = tempfile::TempDir::new().expect("temp dir");
     let spec = format!(
         r#"openapi: "3.0.3"
@@ -1173,7 +1181,7 @@ x-barbacane-middlewares:
     config:
       issuer_url: "{issuer_url}"
       audience: "test-audience"
-      jwks_refresh_seconds: 300
+      jwks_refresh_seconds: {refresh}
 paths:
   /protected:
     get:
@@ -1396,6 +1404,79 @@ async fn test_oidc_auth_ml_dsa_token() {
             resp.text().await.unwrap_or_default()
         );
     }
+}
+
+/// Once `jwks_refresh_seconds` has passed, a provider that cannot be reached
+/// leaves the discovery document and the JWKS held serving; the failed fetch
+/// is remembered, so the requests that follow do not fetch again.
+#[tokio::test]
+async fn test_oidc_auth_serves_the_held_keys_while_the_provider_is_down() {
+    use wiremock::{matchers::any, Mock, ResponseTemplate};
+
+    let issuer = mock_oidc_issuer().await;
+    let (_temp, spec) = oidc_auth_spec_refreshing(&issuer.uri(), 10);
+    let gateway = TestGateway::from_spec(spec.to_str().unwrap())
+        .await
+        .expect("failed to start gateway");
+    let token = create_oidc_token(&issuer.uri(), "k1");
+    let status = || async {
+        gateway
+            .request_builder(reqwest::Method::GET, "/protected")
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap()
+            .status()
+    };
+    assert_eq!(status().await, 200);
+
+    issuer.reset().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&issuer)
+        .await;
+    tokio::time::sleep(std::time::Duration::from_secs(11)).await;
+    for _ in 0..3 {
+        assert_eq!(status().await, 200, "the held keys serve");
+    }
+    assert_eq!(
+        issuer_hits(&issuer, "/.well-known/openid-configuration").await,
+        1,
+        "one discovery attempt"
+    );
+    assert_eq!(issuer_hits(&issuer, "/jwks").await, 1, "one JWKS attempt");
+}
+
+/// A discovery that fails with nothing held answers 503, and the failure is
+/// remembered: the requests that follow answer 503 without fetching again.
+#[tokio::test]
+async fn test_oidc_auth_remembers_a_failed_discovery() {
+    use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
+
+    let issuer = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&issuer)
+        .await;
+    let (_temp, spec) = oidc_auth_spec(&issuer.uri());
+    let gateway = TestGateway::from_spec(spec.to_str().unwrap())
+        .await
+        .expect("failed to start gateway");
+    let token = create_oidc_token(&issuer.uri(), "k1");
+    for _ in 0..3 {
+        let resp = gateway
+            .request_builder(reqwest::Method::GET, "/protected")
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 503);
+    }
+    assert_eq!(
+        issuer_hits(&issuer, "/.well-known/openid-configuration").await,
+        1,
+        "one discovery attempt"
+    );
 }
 
 /// Discovery and the JWKS are fetched once and reused across requests, up to
