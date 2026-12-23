@@ -218,18 +218,33 @@ if $full || touches '^docs/|^book\.toml$'; then
 fi
 
 # The gateway suite runs the prebuilt data-plane binary and the plugins' WASM.
+# A test target is its file and the folder of its modules (tests/security.rs
+# and tests/security/); it runs when either changes, when it names a changed
+# fixture spec, or when it names a touched plugin.
+fixtures=()
+while IFS= read -r path; do
+  [[ "$path" == tests/fixtures/* ]] && fixtures+=("$(basename "$path")")
+done <<<"$changed"
 gateway_tests=()
 if $full; then
   gateway_tests=(all)
 else
   for file in crates/barbacane-test/tests/*.rs; do
     stem="$(basename "$file" .rs)"
-    if touches "^$file\$"; then
+    sources=("$file")
+    [[ -d "${file%.rs}" ]] && sources+=("${file%.rs}")
+    if touches "^$file\$|^${file%.rs}/"; then
       gateway_tests+=("$stem")
       continue
     fi
+    for fixture in ${fixtures[@]+"${fixtures[@]}"}; do
+      if grep -rqF "\"$fixture\"" "${sources[@]}"; then
+        gateway_tests+=("$stem")
+        continue 2
+      fi
+    done
     for name in ${plugins[@]+"${plugins[@]}"}; do
-      if grep -qE "plugins/$name/|\"$name\"|name: $name\b" "$file"; then
+      if grep -rqE "plugins/$name/|\"$name\"|name: $name\b" "${sources[@]}"; then
         gateway_tests+=("$stem")
         break
       fi
