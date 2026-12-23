@@ -73,12 +73,31 @@ assert_codes() {
   fi
 }
 
+assert_code_count() {
+  local spec="$1"
+  local label="$2"
+  local code="$3"
+  local expected="$4"
+  local actual
+  actual=$(vacuum spectral-report -r "$RULESET" --functions "$FUNCTIONS_DIR" -o "$spec" 2>/dev/null \
+    | sed -n '/^\[/,$p' \
+    | jq --arg code "$code" '[.[] | select(.code == $code)] | length' 2>/dev/null)
+  if [ "${actual:-0}" -eq "$expected" ]; then
+    echo "  PASS  $label ($expected $code)"
+    PASS=$((PASS + 1))
+  else
+    echo "  FAIL  $label: expected $expected $code, got ${actual:-0}"
+    FAIL=$((FAIL + 1))
+  fi
+}
+
 echo "Running Barbacane vacuum ruleset tests..."
 echo ""
 
 # Valid specs should produce zero barbacane violations
 echo "--- Valid specs (expect 0 barbacane violations) ---"
 assert_zero_violations "$SCRIPT_DIR/valid-complete.yaml" "valid-complete"
+assert_zero_violations "$SCRIPT_DIR/valid-dispatch-without-config.yaml" "valid-dispatch-without-config"
 assert_zero_violations "$ROOT_DIR/tests/fixtures/minimal.yaml" "fixtures/minimal"
 assert_zero_violations "$ROOT_DIR/tests/fixtures/jwt-auth.yaml" "fixtures/jwt-auth"
 assert_zero_violations "$ROOT_DIR/tests/fixtures/rate-limit.yaml" "fixtures/rate-limit"
@@ -120,6 +139,11 @@ echo "--- middleware entries (exact rule codes) ---"
 # compiler error E1011.
 assert_codes "$SCRIPT_DIR/invalid-middleware-entries.yaml" "invalid-middleware-entries" \
   "barbacane-middleware-config-valid,barbacane-middlewares-shape,barbacane-op-middleware-has-name,barbacane-op-middlewares-shape"
+echo ""
+
+echo "--- plaintext upstreams (E1031) ---"
+assert_code_count "$SCRIPT_DIR/invalid-plaintext-upstream.yaml" "invalid-plaintext-upstream" \
+  barbacane-no-plaintext-upstream 7
 echo ""
 
 echo "--- enabled: false (exact rule codes) ---"

@@ -57,7 +57,6 @@ The Barbacane ruleset includes the following rules, grouped by category.
 | `barbacane-dispatch-required` | error | Every operation must declare `x-barbacane-dispatch` |
 | `barbacane-dispatch-has-name` | error | Dispatch block must include a `name` field |
 | `barbacane-dispatch-known-plugin` | error | Plugin name must be a known dispatcher (`http-upstream`, `kafka`, `lambda`, `mock`, `nats`, `s3`, `ws-upstream`) |
-| `barbacane-dispatch-has-config` | error | Dispatch block must include a `config` object |
 | `barbacane-dispatch-config-valid` | error | Config must validate against the plugin's JSON Schema (required fields, types, no unknown fields) |
 
 ### Middleware Validation
@@ -102,7 +101,7 @@ Authentication plugins are those whose `plugin.toml` declares `category = "authe
 
 | Rule | Severity | Description |
 |------|----------|-------------|
-| `barbacane-no-plaintext-upstream` | warn | `http-upstream` URLs should use HTTPS |
+| `barbacane-no-plaintext-upstream` | warn | A URL a dispatcher or middleware calls in plaintext (`http://`, `ws://`, `nats://`), or `kafka` brokers without `tls: true`; the compiler refuses them (`E1031`) |
 | `barbacane-secret-ref-format` | error | Secret references must match `env://VAR_NAME` or `file:///path` |
 | `barbacane-dispatch-config-valid` / `barbacane-middleware-config-valid` | warn | A secret field (marked `writeOnly` in the plugin schema) set to a plaintext literal should use an `env://` / `file://` reference instead (mirrors compiler warning E1070) |
 | `barbacane-dispatch-config-valid` / `barbacane-middleware-config-valid` | warn | A field whose value reaches the client (marked `x-barbacane-client-visible` in the plugin schema) holds an `env://` / `file://` reference (mirrors compiler error E1076) |

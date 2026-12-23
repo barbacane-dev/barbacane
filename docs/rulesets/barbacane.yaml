@@ -45,15 +45,6 @@ rules:
           - s3
           - ws-upstream
 
-  barbacane-dispatch-has-config:
-    description: x-barbacane-dispatch must include a "config" object.
-    documentationUrl: https://docs.barbacane.dev/reference/extensions.html#x-barbacane-dispatch
-    severity: error
-    given: "$.paths[*][*]['x-barbacane-dispatch']"
-    then:
-      field: config
-      function: truthy
-
   barbacane-dispatch-config-valid:
     description: Dispatch config must validate against the plugin's JSON Schema.
     documentationUrl: https://docs.barbacane.dev/guide/dispatchers.html
@@ -259,10 +250,13 @@ rules:
   # ---------------------------------------------------------------------------
 
   barbacane-no-plaintext-upstream:
-    description: "Upstream URLs should use HTTPS/WSS; plaintext HTTP/WS is insecure."
-    documentationUrl: https://docs.barbacane.dev/guide/dispatchers.html#http-upstream
+    description: "URLs the gateway calls should use HTTPS, WSS or TLS; plaintext ones fail compilation (E1031)."
+    documentationUrl: https://docs.barbacane.dev/reference/cli.html#error-codes
     severity: warn
-    given: "$.paths[*][*]['x-barbacane-dispatch']"
+    given:
+      - "$.paths[*][*]['x-barbacane-dispatch']"
+      - "$.paths[*][*]['x-barbacane-middlewares'][*]"
+      - "$['x-barbacane-middlewares'][*]"
     then:
       function: barbacane-no-plaintext-upstream
 
