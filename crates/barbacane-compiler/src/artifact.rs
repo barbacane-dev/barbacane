@@ -13,8 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::spec_parser::parser::{ALLOW_ENCODED_SLASHES, KNOWN_EXTENSIONS};
 use crate::spec_parser::{
-    parse_spec_file, ApiSpec, DispatchConfig, Message, MiddlewareConfig, Parameter, RequestBody,
-    ResponseContent, SpecFormat,
+    parse_named_spec, read_spec_file, ApiSpec, DispatchConfig, Message, MiddlewareConfig,
+    Parameter, RequestBody, ResponseContent, SpecFormat,
 };
 
 use crate::error::{CompileError, CompileWarning};
@@ -657,6 +657,7 @@ pub fn compile_with_manifest(
             limits: p.limits,
             secret_fields: p.secret_fields,
             config_schema: p.config_schema,
+            has_manifest: p.has_manifest,
         })
         .collect();
 
@@ -985,6 +986,9 @@ pub struct PluginBundle {
     /// which configured values name a request header. Absent for a plugin whose
     /// schema the compiler cannot see.
     pub config_schema: Option<serde_json::Value>,
+    /// Whether the plugin's manifest was read, embedded or as `plugin.toml`.
+    /// Without it, `category` and the declared capabilities are unknown.
+    pub has_manifest: bool,
 }
 
 /// Parse spec files into (ApiSpec, content, sha256) tuples.
@@ -992,9 +996,10 @@ fn parse_specs(spec_paths: &[&Path]) -> Result<Vec<(ApiSpec, String, String)>, C
     let mut specs = Vec::new();
     let mut names = HashSet::new();
     for path in spec_paths {
-        let content = std::fs::read_to_string(path)?;
+        // One read, so the routes and the embedded spec come from the same text.
+        let content = read_spec_file(path)?;
         let sha256 = compute_sha256(content.as_bytes());
-        let spec = parse_spec_file(path)?;
+        let spec = parse_named_spec(&content, path)?;
         if let Some(name) = &spec.filename {
             if !names.insert(name.clone()) {
                 return Err(CompileError::DuplicateSpecFile(name.clone()));
@@ -1182,7 +1187,7 @@ fn compile_inner(
     // to it, which changes what an artifact admits, so say so rather than
     // letting the difference show up as a dropped header at runtime (E1071).
     for plugin in plugins {
-        if plugin.config_schema.is_none() || plugin.category.is_none() {
+        if !plugin.has_manifest || plugin.config_schema.is_none() {
             warnings.push(CompileWarning {
                 code: "E1071".to_string(),
                 message: format!(
@@ -1527,6 +1532,39 @@ fn compile_inner(
                          operation's level when it is set there",
                         middlewares[cache_at].name, decision.name, decision.name
                     )));
+                }
+            }
+
+            // A rate-limit partitioned by `context:auth.*` before any
+            // authentication middleware finds the key unset, so every request
+            // counts in its one `unknown` bucket (E1077).
+            for (at, middleware) in middlewares.iter().enumerate() {
+                if plugin_key(&middleware.name) != "rate-limit" {
+                    continue;
+                }
+                let Some(source) = middleware
+                    .config
+                    .get("partition_key")
+                    .and_then(|key| key.as_str())
+                    .filter(|key| key.starts_with("context:auth."))
+                else {
+                    continue;
+                };
+                let authenticated = middlewares[..at]
+                    .iter()
+                    .any(|m| authentication_plugins.contains_key(plugin_key(&m.name).as_str()));
+                if !authenticated {
+                    warnings.push(CompileWarning {
+                        code: "E1077".to_string(),
+                        message: format!(
+                            "'{}' partitions by '{source}', which no authentication middleware \
+                             has set when it runs, so every request counts in one bucket. Put \
+                             it after the authentication middleware, at the operation's level \
+                             when that is where authentication runs",
+                            middleware.name
+                        ),
+                        location: Some(location.clone()),
+                    });
                 }
             }
 
@@ -1905,22 +1943,17 @@ fn compile_inner(
 
     let manifest_json = serde_json::to_string_pretty(&manifest)?;
 
-    // Create the .bca archive (tar.gz)
-    let file = File::create(output)?;
-    let encoder = GzEncoder::new(file, Compression::default());
-    let mut archive = Builder::new(encoder);
-
-    // Add manifest.json and routes.json
-    add_file_to_tar(&mut archive, "manifest.json", manifest_json.as_bytes())?;
-    add_file_to_tar(&mut archive, "routes.json", routes_json.as_bytes())?;
+    // The .bca archive (tar.gz): manifest, routes, WAF rules, specs, plugins.
+    let mut members: Vec<(String, &[u8])> = vec![
+        ("manifest.json".to_string(), manifest_json.as_bytes()),
+        ("routes.json".to_string(), routes_json.as_bytes()),
+    ];
     if let Some(rules_json) = &sealed_waf {
-        add_file_to_tar(&mut archive, WAF_RULES_PATH, rules_json)?;
+        members.push((WAF_RULES_PATH.to_string(), rules_json));
         for (name, bytes) in &sealed_waf_data {
-            add_file_to_tar(&mut archive, &format!("{WAF_DATA_PREFIX}{name}"), bytes)?;
+            members.push((format!("{WAF_DATA_PREFIX}{name}"), bytes));
         }
     }
-
-    // Add source specs under specs/ directory
     for (spec, content, _) in specs {
         let filename = spec
             .filename
@@ -1928,19 +1961,12 @@ fn compile_inner(
             .and_then(|p| Path::new(p).file_name())
             .and_then(|n| n.to_str())
             .unwrap_or("spec.yaml");
-        let archive_path = format!("specs/{}", filename);
-        add_file_to_tar(&mut archive, &archive_path, content.as_bytes())?;
+        members.push((format!("specs/{}", filename), content.as_bytes()));
     }
-
-    // Add plugins
     for plugin in plugins {
-        let wasm_path = format!("plugins/{}.wasm", plugin.name);
-        add_file_to_tar(&mut archive, &wasm_path, &plugin.wasm_bytes)?;
+        members.push((format!("plugins/{}.wasm", plugin.name), &plugin.wasm_bytes));
     }
-
-    // Finish the archive
-    let encoder = archive.into_inner()?;
-    encoder.finish()?;
+    write_artifact(output, &members, MAX_ARTIFACT_BYTES)?;
 
     // Sort warnings for deterministic output
     warnings.sort_by(|a, b| {
@@ -2127,6 +2153,57 @@ fn configured_signing_key(
 }
 
 /// Add a file to a tar archive from bytes.
+/// Write `members` to `output` as a tar.gz artifact. An archive that would
+/// expand past `limit`, the most a data plane reads, fails, and no file is
+/// left behind.
+fn write_artifact(
+    output: &Path,
+    members: &[(String, &[u8])],
+    limit: u64,
+) -> Result<(), CompileError> {
+    let write = || -> std::io::Result<()> {
+        let encoder = GzEncoder::new(File::create(output)?, Compression::default());
+        let mut archive = Builder::new(CappedWriter {
+            inner: encoder,
+            left: limit,
+        });
+        for (name, content) in members {
+            add_file_to_tar(&mut archive, name, content)?;
+        }
+        archive.into_inner()?.inner.finish()?;
+        Ok(())
+    };
+    write().map_err(|e| {
+        let _ = std::fs::remove_file(output);
+        CompileError::Io(e)
+    })
+}
+
+/// A writer that fails once more than `left` bytes went through it.
+struct CappedWriter<W> {
+    inner: W,
+    left: u64,
+}
+
+impl<W: Write> Write for CappedWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let len = buf.len() as u64;
+        if len > self.left {
+            return Err(std::io::Error::other(format!(
+                "the artifact expands to more than {} MiB, the most a data plane loads",
+                MAX_ARTIFACT_BYTES >> 20
+            )));
+        }
+        let written = self.inner.write(buf)?;
+        self.left -= written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 fn add_file_to_tar<W: Write>(
     archive: &mut Builder<W>,
     name: &str,
@@ -4022,10 +4099,21 @@ Set `unsupported_rules: skip` to build without them.                      The ar
                 // Drop them so the artifact contains only what will run: an
                 // artifact whose rule set does not match what the gateway
                 // enforces is worse than one that is honestly smaller.
+                // A chain's links carry no id: they go with their starter,
+                // up to the link that ends the chain.
                 let skip: std::collections::HashSet<u32> = skipped_rules.iter().copied().collect();
+                let mut in_skipped_chain = false;
                 directives.retain(|d| match d {
                     parapet::Directive::Rule(rule) | parapet::Directive::Action(rule) => {
-                        rule.id().is_none_or(|id| !skip.contains(&id))
+                        if in_skipped_chain {
+                            in_skipped_chain = rule.is_chained();
+                            return false;
+                        }
+                        let skipped = rule.id().is_some_and(|id| skip.contains(&id));
+                        if skipped {
+                            in_skipped_chain = rule.is_chained();
+                        }
+                        !skipped
                     }
                     _ => true,
                 });
@@ -5341,6 +5429,45 @@ paths:
         )
     }
 
+    /// An AsyncAPI operation's own `security` requires a credential as a
+    /// server's does, so a chain verifying nothing draws E1033.
+    #[test]
+    fn compile_warns_when_nothing_verifies_an_asyncapi_operation_s_credential() {
+        let temp = TempDir::new().unwrap();
+        let spec = r##"asyncapi: "3.0.0"
+info: { title: Events, version: "1.0.0" }
+servers:
+  broker: { host: broker.example.com, protocol: ws }
+channels:
+  events:
+    address: /events
+operations:
+  publish:
+    action: send
+    channel: { $ref: '#/channels/events' }
+    security:
+      - $ref: '#/components/securitySchemes/OperationKey'
+    x-barbacane-dispatch:
+      name: mock
+components:
+  securitySchemes:
+    OperationKey: { type: httpApiKey, name: X-Operation-Key, in: header }
+"##;
+        let spec_path = create_test_spec(temp.path(), "events.yaml", spec);
+        let result = compile(
+            &[spec_path.as_path()],
+            &[],
+            &temp.path().join("artifact.bca"),
+            &CompileOptions::default(),
+        )
+        .expect("a warning, not a refusal");
+        assert!(
+            result.warnings.iter().any(|w| w.code == "E1033"),
+            "got: {:?}",
+            result.warnings
+        );
+    }
+
     /// An operation requiring a credential with no authentication plugin in its
     /// chain forwards the credential and lets the request through, which the
     /// document does not say (E1033). A warning, since an upstream may be the
@@ -5411,6 +5538,7 @@ paths:
             limits: DeclaredLimits::default(),
             secret_fields: vec![],
             config_schema: None,
+            has_manifest: true,
         };
         let plugins = vec![
             bundle("request-transformer", "middleware"),
@@ -5472,6 +5600,7 @@ paths:
             limits: DeclaredLimits::default(),
             secret_fields: vec![],
             config_schema: None,
+            has_manifest: true,
         };
         let plugins = vec![
             bundle("memo-cache", Some(CACHING_CATEGORY), "middleware"),
@@ -5533,6 +5662,7 @@ paths:
             limits: DeclaredLimits::default(),
             secret_fields: vec![],
             config_schema: None,
+            has_manifest: true,
         };
         let cache = || PluginBundle {
             name: "memo-cache".to_string(),
@@ -5600,6 +5730,87 @@ paths:
         }
     }
 
+    /// A rate-limit partitioned by `context:auth.*` that runs before every
+    /// authentication middleware of its chain draws a warning (E1077): the
+    /// key is unset, so every request counts in one bucket.
+    #[test]
+    fn compile_warns_about_an_identity_limit_before_authentication() {
+        let auth = || PluginBundle {
+            name: "token-auth".to_string(),
+            version: "1.0.0".to_string(),
+            plugin_type: "middleware".to_string(),
+            category: Some(AUTHENTICATION_CATEGORY.to_string()),
+            implements: vec!["http:bearer".to_string()],
+            wasm_bytes: crate::abi::test_module("middleware"),
+            body_access: false,
+            host_functions: vec![],
+            limits: DeclaredLimits::default(),
+            secret_fields: vec![],
+            config_schema: None,
+            has_manifest: true,
+        };
+        let limit = || PluginBundle {
+            name: "rate-limit".to_string(),
+            category: None,
+            implements: vec![],
+            ..auth()
+        };
+        let mock = || PluginBundle {
+            name: "mock".to_string(),
+            plugin_type: "dispatcher".to_string(),
+            category: None,
+            implements: vec![],
+            wasm_bytes: crate::abi::test_module("dispatcher"),
+            ..auth()
+        };
+        let e1077 = |global: &str, operation: &str| {
+            let temp = TempDir::new().unwrap();
+            let spec = format!(
+                r#"openapi: "3.1.0"
+info: {{ title: T, version: "1" }}
+components:
+  securitySchemes:
+    bearer: {{ type: http, scheme: bearer }}
+x-barbacane-middlewares: [{global}]
+paths:
+  /thing:
+    get:
+      security:
+        - bearer: []
+      x-barbacane-middlewares: [{operation}]
+      x-barbacane-dispatch:
+        name: mock
+"#
+            );
+            let spec_path = create_test_spec(temp.path(), "test.yaml", &spec);
+            compile(
+                &[spec_path.as_path()],
+                &[auth(), limit(), mock()],
+                &temp.path().join("artifact.bca"),
+                &CompileOptions::default(),
+            )
+            .expect("a warning, not a refusal")
+            .warnings
+            .into_iter()
+            .filter(|w| w.code == "E1077")
+            .map(|w| w.message)
+            .collect::<Vec<_>>()
+        };
+        let by_identity = "{ name: rate-limit, config: { partition_key: 'context:auth.sub' } }";
+        let by_ip = "{ name: rate-limit, config: { partition_key: client_ip } }";
+        let token_auth = "{ name: token-auth }";
+
+        let warned = e1077(by_identity, token_auth);
+        assert_eq!(warned.len(), 1, "{warned:?}");
+        assert!(warned[0].contains("'context:auth.sub'"), "{}", warned[0]);
+
+        let after_auth = format!("{token_auth}, {by_identity}");
+        assert_eq!(e1077("", &after_auth), Vec::<String>::new());
+        assert_eq!(e1077(&after_auth, ""), Vec::<String>::new());
+        assert_eq!(e1077(by_ip, token_auth), Vec::<String>::new());
+        assert_eq!(e1077("", &format!("{by_identity}, {token_auth}")).len(), 1);
+    }
+
     /// Scopes a security requirement names for a scheme the chain reads are
     /// enforced only through a middleware's `required_scopes`; those none
     /// lists draw a warning (E1074).
@@ -5617,6 +5828,7 @@ paths:
             limits: DeclaredLimits::default(),
             secret_fields: vec![],
             config_schema: None,
+            has_manifest: true,
         };
         let mock = || PluginBundle {
             name: "mock".to_string(),
@@ -5725,6 +5937,7 @@ paths:
                     "query_param": { "type": "string", "format": "query-param-name", "default": "api_key" }
                 }
             })),
+            has_manifest: true,
         };
         let mock = || PluginBundle {
             name: "mock".to_string(),
@@ -5811,6 +6024,7 @@ paths:
             limits: DeclaredLimits::default(),
             secret_fields: vec![],
             config_schema: None,
+            has_manifest: true,
         };
         let mock = || PluginBundle {
             name: "mock".to_string(),
@@ -6445,6 +6659,7 @@ paths:
             limits: DeclaredLimits::default(),
             secret_fields: vec![],
             config_schema: Some(serde_json::json!({"type": 12})),
+            has_manifest: true,
         };
         let warnings = compile(
             &[spec_path.as_path()],
@@ -6457,6 +6672,90 @@ paths:
         let codes: Vec<&str> = warnings.iter().map(|w| w.code.as_str()).collect();
         assert_eq!(codes, ["E1075"], "{warnings:?}");
         assert!(warnings[0].message.contains("plugin 'mock'"));
+    }
+
+    /// An artifact that would expand past the limit the data plane reads is
+    /// refused when written, and leaves no file.
+    #[test]
+    fn an_artifact_over_the_size_limit_is_not_written() {
+        let temp = TempDir::new().unwrap();
+        let output = temp.path().join("artifact.bca");
+        let wasm = vec![0u8; 64 << 10];
+        let members = [
+            ("manifest.json".to_string(), b"{}".as_slice()),
+            ("plugins/big.wasm".to_string(), wasm.as_slice()),
+        ];
+        let err = write_artifact(&output, &members, 32 << 10)
+            .expect_err("over the limit")
+            .to_string();
+        assert!(err.contains("the most a data plane loads"), "{err}");
+        assert!(!output.exists());
+
+        write_artifact(&output, &members, 128 << 10).expect("under the limit");
+        let mut archive = open_artifact(&output, 128 << 10).unwrap();
+        assert_eq!(archive.entries().unwrap().count(), 2);
+    }
+
+    /// A spec that is not UTF-8 fails with E1002, the code for a spec that
+    /// does not parse, not with an uncoded I/O error.
+    #[test]
+    fn a_spec_that_is_not_utf8_is_a_parse_error() {
+        let temp = TempDir::new().unwrap();
+        let spec_path = temp.path().join("api.yaml");
+        std::fs::write(&spec_path, b"openapi: \"3.1.0\"\ninfo: { title: \xff }\n").unwrap();
+        let Err(err) = compile(
+            &[spec_path.as_path()],
+            &[],
+            &temp.path().join("artifact.bca"),
+            &CompileOptions::default(),
+        ) else {
+            panic!("compiled a spec that is not UTF-8");
+        };
+        let err = err.to_string();
+        assert!(err.starts_with("E1002") && err.contains("UTF-8"), "{err}");
+    }
+
+    /// E1071 names a bundle without its manifest or config schema; a manifest
+    /// that declares no `category` (it is optional) is not a missing one.
+    #[test]
+    fn a_bundle_without_its_manifest_or_schema_is_named() {
+        let temp = TempDir::new().unwrap();
+        let spec_path = create_test_spec(
+            temp.path(),
+            "test.yaml",
+            "openapi: \"3.1.0\"\ninfo: { title: T, version: \"1\" }\npaths:\n  /x:\n    get:\n      x-barbacane-dispatch: { name: mock }\n",
+        );
+        let codes = |has_manifest: bool, config_schema: Option<serde_json::Value>| {
+            let mock = PluginBundle {
+                name: "mock".to_string(),
+                version: "1.0.0".to_string(),
+                plugin_type: "dispatcher".to_string(),
+                category: None,
+                implements: vec![],
+                wasm_bytes: crate::abi::test_module("dispatcher"),
+                body_access: false,
+                host_functions: vec![],
+                limits: DeclaredLimits::default(),
+                secret_fields: vec![],
+                config_schema,
+                has_manifest,
+            };
+            compile(
+                &[spec_path.as_path()],
+                &[mock],
+                &temp.path().join("artifact.bca"),
+                &CompileOptions::default(),
+            )
+            .expect("compiles")
+            .warnings
+            .into_iter()
+            .map(|w| w.code)
+            .collect::<Vec<_>>()
+        };
+        let schema = || Some(serde_json::json!({"type": "object"}));
+        assert_eq!(codes(true, schema()), Vec::<String>::new());
+        assert_eq!(codes(false, schema()), ["E1071"]);
+        assert_eq!(codes(true, None), ["E1071"]);
     }
 
     /// A reference in a field the client receives would send the operator's
@@ -6488,6 +6787,7 @@ paths:
                     "upstream_token": { "type": "string" }
                 }
             })),
+            has_manifest: true,
         };
         let compile_config = |name: &str, config: &str| {
             let spec_path = create_test_spec(
@@ -6705,6 +7005,7 @@ paths:
             limits: DeclaredLimits::default(),
             secret_fields: vec![],
             config_schema: None,
+            has_manifest: true,
         };
         let compile_with = |dispatch: &str, middleware: Option<&str>, plugins: &[PluginBundle]| {
             let temp = TempDir::new().unwrap();
@@ -6786,6 +7087,7 @@ paths:
             limits: DeclaredLimits::default(),
             secret_fields: vec![],
             config_schema: None,
+            has_manifest: true,
         }];
 
         let result = compile(
@@ -6840,6 +7142,7 @@ paths:
             },
             secret_fields: vec![],
             config_schema: None,
+            has_manifest: true,
         }];
 
         let enforced = compile_with_capabilities(
@@ -8764,6 +9067,39 @@ mod waf_tests {
         assert_eq!(rebuilt.rule_count(), 1);
     }
 
+    /// A skipped chain starter takes its links with it, so none of them is
+    /// left to run as a rule of its own.
+    #[test]
+    fn skip_drops_a_chain_with_its_starter() {
+        let dir = tempdir("unsupported-chain");
+        let rules = ruleset(
+            &dir,
+            "SecRule ARGS \"@rx attack\" \"id:1,phase:2,deny\"\n\
+             SecRule ARGS \"@rx (\" \"id:942100,phase:2,deny,chain\"\n\
+             SecRule REQUEST_HEADERS:User-Agent \"@rx bot\" \"chain\"\n\
+             SecRule REQUEST_URI \"@rx admin\" \"t:none\"\n\
+             SecRule ARGS \"@rx other\" \"id:2,phase:2,deny\"\n",
+        );
+        let sealed = seal_waf_ruleset(&rules, &test_root(&rules), UnsupportedRules::Skip)
+            .expect("must seal");
+        assert_eq!(sealed.skipped_rules, vec![942100]);
+        let directives: Vec<parapet::Directive> =
+            serde_json::from_slice(&sealed.rules_json).unwrap();
+        let ids: Vec<Option<u32>> = directives
+            .iter()
+            .filter_map(|d| match d {
+                parapet::Directive::Rule(rule) | parapet::Directive::Action(rule) => {
+                    Some(rule.id())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, [Some(1), Some(2)]);
+        let (rebuilt, errors) = parapet::RuleSet::compile_all(&directives, &parapet::NoDataLoader);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(rebuilt.rule_count(), 2);
+    }
+
     #[test]
     fn phrase_lists_referenced_by_pmfromfile_are_sealed() {
         // Found by running the gateway: sealing only the rules leaves
@@ -9773,6 +10109,7 @@ paths:
             limits: DeclaredLimits::default(),
             secret_fields: vec![],
             config_schema: None,
+            has_manifest: true,
         }];
         compile(
             &[spec.as_path()],

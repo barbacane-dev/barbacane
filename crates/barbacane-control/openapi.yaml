@@ -316,9 +316,15 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '200':
-          description: Spec file content
+          description: >-
+            Spec file content, as uploaded: `application/json` when it is a
+            JSON document, `application/yaml` otherwise
           content:
             application/yaml:
+              schema:
+                type: string
+                format: binary
+            application/json:
               schema:
                 type: string
                 format: binary
@@ -1208,15 +1214,18 @@ paths:
         `artifact_hash` is at most 128 characters. A larger registration is
         refused; a larger message ends the connection.
 
-        A registration with a key other than the upgrade's, or for another
-        project than the key's, is answered
-        `{"type": "registration_failed", "reason": "registration refused"}`;
-        the cause is in the control plane's log. An `artifact_id` a data plane
+        A registration is answered `registration_failed` with a `reason`:
+        `invalid registration` for a first message that is not a registration
+        or whose fields are over the limits above; `registration refused` for
+        a key other than the upgrade's, or a project other than the key's;
+        `Internal error` or `Failed to register data plane` when the control
+        plane cannot record it, which a later attempt may not meet. The cause
+        is in the control plane's log. An `artifact_id` a data plane
         claims is recorded only when the artifact belongs to its project.
 
         **Messages (Control Plane → Data Plane):**
         - `{"type": "registered", "data_plane_id": "uuid", "heartbeat_interval_secs": 30}`
-        - `{"type": "registration_failed", "reason": "registration refused"}`
+        - `{"type": "registration_failed", "reason": "..."}`: the reasons above
         - `{"type": "artifact_available", "artifact_id": "uuid", "download_url": "/artifacts/{id}/download", "sha256": "...", "sequence": 1, "signature": "hex"}`:
           `sequence` is the deployment's number, which rises with each deploy
           of the project; `signature`, in hex, signs the project, `sequence`,
@@ -1228,7 +1237,8 @@ paths:
           is true when the artifact hash the heartbeat reported is not the
           project's deployment's.
         - `{"type": "error", "message": "..."}`: a message the control plane
-          could not read.
+          could not read, or a heartbeat it refused (an `artifact_hash` over
+          the limit). The session goes on.
         - `{"type": "disconnect", "reason": "...", "reconnect": true}`: the
           session ends, then the socket closes. `reason` is `API key revoked`,
           `API key revoked or expired`, `no message from the data plane`,
@@ -1792,6 +1802,10 @@ components:
         compiled_at:
           type: string
           format: date-time
+        project_id:
+          type: [string, 'null']
+          format: uuid
+          description: The project the artifact was compiled for
 
     CompileRequest:
       description: Options for compiling a spec
@@ -1853,15 +1867,18 @@ components:
           format: date-time
 
     CompilationError:
-      description: An error a compilation reported
+      description: An error or a warning a compilation reported
       type: object
       required: [code, message]
       properties:
         code:
           type: string
-          description: Error code (e.g., E1000)
+          description: Error or warning code (e.g., E1000)
         message:
           type: string
+        location:
+          type: string
+          description: Where in the specs a warning applies, when it names a place
 
     ComplianceWarning:
       description: A finding of the spec compliance check
@@ -1887,7 +1904,14 @@ components:
         type:
           type: string
           format: uri
-          description: Error type URI
+          description: >-
+            The problem type: `urn:barbacane:error:` followed by `bad-request`,
+            `unauthorized`, `not-found`, `method-not-allowed`, `conflict`,
+            `content-too-large`, `unsupported-media-type` or `internal-error`,
+            as the control-plane guide's error types say. A minor release may
+            add types.
+          examples:
+            - urn:barbacane:error:not-found
         title:
           type: string
           description: Short human-readable summary

@@ -9,7 +9,7 @@ without it.
 
 | Variable | Component | Default | Effect |
 |----------|-----------|---------|--------|
-| `BARBACANE_CONTROL_ADMIN_TOKEN` | Control plane | _unset_ | **Required.** Bearer token that must accompany every control-plane API request, except `GET /health`, `GET /ready`, `GET /openapi`, `GET /docs` and the data-plane WebSocket, which take none; `GET /artifacts/{id}/download` and `GET /projects/{id}/deployment` take it or a data-plane API key of the project. At least 32 bytes, such as `openssl rand -hex 32`; the server refuses to start if unset or shorter. |
+| `BARBACANE_CONTROL_ADMIN_TOKEN` | Control plane | _unset_ | **Required.** Bearer token that must accompany every control-plane API request, except `GET /health`, `GET /ready`, `GET /openapi` and `GET /docs`, which take none, and the data-plane WebSocket, which takes a data-plane API key; `GET /artifacts/{id}/download` and `GET /projects/{id}/deployment` take it or a data-plane API key of the project. At least 32 bytes, such as `openssl rand -hex 32`; the server refuses to start if unset or shorter. |
 | `DATABASE_URL` | Control plane | _unset_ | **Required by `barbacane-control serve` and `seed-plugins`**, unless `--database-url` is passed. The PostgreSQL connection URL, with libpq's TLS parameters (`sslmode`, `sslrootcert`, `sslcert`, `sslkey`): see [PostgreSQL over TLS](../guide/control-plane.md#postgresql-over-tls). Use `sslmode=verify-full` in production. |
 | `BARBACANE_CONTROL_ADMIN_TOKEN_PREVIOUS` | Control plane | _unset_ | The token being replaced, accepted alongside the current one while clients move to it. At least 32 bytes. Unset it once the rotation is done. |
 | `BARBACANE_CONTROL_ALLOWED_ORIGINS` | Control plane | _unset (no cross-origin)_ | Comma-separated CORS allowlist of browser origins permitted to call the API, e.g. `https://ui.example.com`. |
@@ -33,6 +33,7 @@ without it.
 | `BARBACANE_CONTROL_PLANE_CA` | Data plane | _unset (public CAs)_ | PEM file of the CAs the control plane's certificate is checked against, for the WebSocket and the artifact downloads (`barbacane serve --control-plane-ca`). When set, only these CAs are trusted for the control plane. |
 | `BARBACANE_ARTIFACT_DIR` | Data plane | _unset (the directory of `--artifact`)_; `/var/lib/barbacane` in the image | Where a connected data plane keeps the deployed artifact (`current.bca`) and its id (`current.id`), as `barbacane serve --artifact-dir` sets it. Must be writable by the user the data plane runs as. Connected mode without `--artifact` needs it. |
 | `BARBACANE_CONTROL_URL` | CLI | `http://localhost:9090` | Base URL of the control-plane API for `barbacane control` (`--url`). |
+| `BARBACANE_CONTROL_CA` | CLI | _unset (public CAs)_ | PEM file of the CAs the control plane's certificate is checked against, for `barbacane control` (`--ca`). When set, only these CAs are trusted. |
 
 ## Secure defaults
 
@@ -88,7 +89,7 @@ An operation admits:
 |---|---|
 | Baseline, on every operation | framing and negotiation (`host`, `content-type`, `content-length`, `content-encoding`, `transfer-encoding`, `accept`, `accept-encoding`, `accept-language`, `accept-charset`, `user-agent`, `range`, the `if-*` conditionals, `cache-control`, `pragma`, `expect`), CORS (`origin`, `access-control-request-method`, `access-control-request-headers`), browser metadata a browser sends unasked (`referer`, the `sec-fetch-*` set, the `sec-ch-ua*` client hints, `dnt`, `sec-gpc`, `priority`), tracing (`traceparent`, `tracestate`, `x-request-id`), the WebSocket handshake (`upgrade`, `connection`, `sec-websocket-*`), and the proxy chain (`x-forwarded-for`, `x-forwarded-proto`, `x-forwarded-host`, `x-real-ip`, `forwarded`; `x-forwarded-proto` and `x-forwarded-host` hold the scheme and host the gateway resolved, see [Client address](cli.md#client-address)) |
 | Declared parameters | every `in: header` parameter, and `cookie` when the operation declares an `in: cookie` parameter |
-| Security schemes | the credential header the operation's `security` requirement names: an `apiKey` scheme's own name, or `authorization` for `http`, `oauth2` and `openIdConnect`. An AsyncAPI operation takes its requirement from the servers its channel is reached through, which is where AsyncAPI declares one |
+| Security schemes | the credential header the operation's `security` requirement names: an `apiKey` scheme's own name, or `authorization` for `http`, `oauth2` and `openIdConnect`. An AsyncAPI operation takes its requirement from the servers its channel is reached through and from its own `security`, the two places AsyncAPI declares one |
 | Plugins in the chain | the headers a plugin's own configuration names, such as `apikey-auth`'s `header_name`, a `rate-limit` `header:` partition, or `cache`'s `vary` list |
 
 `authorization` is deliberately not in the baseline. It travels because the

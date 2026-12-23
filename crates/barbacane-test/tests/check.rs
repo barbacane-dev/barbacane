@@ -312,6 +312,76 @@ fn a_plugin_that_cannot_read_its_configuration_fails() {
     assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");
 }
 
+/// A `cel` expression is parsed in the plugin's `init`: the compiler accepts
+/// any string, and `check` refuses one that does not parse.
+#[test]
+fn a_cel_expression_that_does_not_parse_fails() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let manifest = dir.path().join("barbacane.yaml");
+    std::fs::write(
+        &manifest,
+        format!(
+            "plugins:\n  cel:\n    path: {}\n  mock:\n    path: {}\n",
+            plugin("plugins/cel/cel.wasm").display(),
+            plugin("plugins/mock/mock.wasm").display()
+        ),
+    )
+    .expect("write the manifest");
+    let artifact = |expression: &str| {
+        let spec = dir.path().join("api.yaml");
+        std::fs::write(
+            &spec,
+            format!(
+                r#"openapi: "3.0.3"
+info: {{ title: check, version: "1.0.0" }}
+paths:
+  /items:
+    get:
+      x-barbacane-middlewares:
+        - name: cel
+          config: {{ expression: {expression:?} }}
+      x-barbacane-dispatch: {{ name: mock }}
+      responses: {{ "200": {{ description: ok }} }}
+"#
+            ),
+        )
+        .expect("write the spec");
+        let out = dir.path().join("api.bca");
+        let output = Command::new(binary())
+            .args(["compile", "-s"])
+            .arg(&spec)
+            .arg("-m")
+            .arg(&manifest)
+            .arg("-o")
+            .arg(&out)
+            .env_remove("BARBACANE_SIGNING_KEY")
+            .output()
+            .expect("run the compiler");
+        assert!(
+            output.status.success(),
+            "the compiler accepts the expression: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        out
+    };
+
+    let output = check(&artifact("request.method =="), &["--allow-unsigned"], &[]);
+    let (stdout, stderr) = text(&output);
+    assert_eq!(output.status.code(), Some(1), "{stdout}{stderr}");
+    assert!(
+        stderr.contains("plugin 'cel' does not initialise with its configuration on GET /items"),
+        "{stderr}"
+    );
+
+    let output = check(
+        &artifact("request.method == 'GET'"),
+        &["--allow-unsigned"],
+        &[],
+    );
+    let (stdout, stderr) = text(&output);
+    assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");
+}
+
 #[test]
 fn a_missing_or_unreadable_artifact_fails() {
     let dir = tempfile::tempdir().expect("temp dir");

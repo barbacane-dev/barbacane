@@ -32,7 +32,7 @@ x-barbacane-middlewares:
 
 ## http-log
 
-Sends structured JSON log entries to an HTTP endpoint for centralized logging. Captures request metadata, response status, timing, and optional headers/body sizes. Compatible with Datadog, Splunk, ELK, or any HTTP log ingestion endpoint.
+Sends structured JSON log entries to an HTTP endpoint for centralized logging. Captures request metadata, response status, timing, and optional headers/body sizes. It sends no credentials, so it suits a collector that takes JSON over HTTP without a key, such as Fluent Bit, Vector or Logstash, rather than a hosted ingestion API that needs one in a header.
 
 ```yaml
 x-barbacane-middlewares:
@@ -94,6 +94,6 @@ Each log entry is a JSON object:
 ### Behavior
 
 - Runs in the **response phase** (after dispatch) to capture both request and response data
-- Log delivery is **best-effort** — failures never affect the upstream response. An entry the endpoint does not accept (no connection, a timeout, a status outside 2xx) is logged as a warning
+- Log delivery is **best-effort** — failures never affect the upstream response. The response waits for the call, up to `timeout_ms` (2 seconds by default), so a slow endpoint adds that latency to every response. An entry the endpoint does not accept (no connection, a timeout, a status outside 2xx) is logged as a warning
 - The `correlation_id` field is automatically populated if the `correlation-id` middleware runs earlier in the chain
 - Custom fields are flattened into the top-level JSON object

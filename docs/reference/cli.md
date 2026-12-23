@@ -282,11 +282,11 @@ plugins and builds an artifact.
 | E1032 | Security | An operation runs an authentication middleware that reads none of the schemes its `security` requirement names |
 | E1033 | Security | An operation requires a credential and runs no authentication middleware (warning) |
 | E1034 | Security | A caching middleware runs before an authentication middleware, an authorization middleware (`acl`, `cel`, `opa-authz`), `ip-restriction` or `bot-detection` in an operation's chain, so a cached response would answer a request that was never checked |
-| E1035 | Security | An operation's `security` list offers alternatives, and an authentication middleware of its chain reads no credential of one of them (by type, and by header or query parameter when its configuration names one), or the list offers an alternative carrying no request credential (`{}`, `mutualTLS` alone, an AsyncAPI broker mechanism): the chain runs every middleware, so a request carrying only that alternative would be refused. An AsyncAPI operation's alternatives are the schemes of the servers its channel reaches |
+| E1035 | Security | An operation's `security` list offers alternatives, and an authentication middleware of its chain reads no credential of one of them (by type, and by header or query parameter when its configuration names one), or the list offers an alternative carrying no request credential (`{}`, `mutualTLS` alone, an AsyncAPI broker mechanism): the chain runs every middleware, so a request carrying only that alternative would be refused. An AsyncAPI operation's alternatives are the schemes of the servers its channel reaches, each paired with one of the operation's own `security` schemes when it declares any |
 | E1040 | Manifest | Plugin used in spec but not declared in `barbacane.yaml` |
 | E1043 | Plugin | A plugin imports a function the gateway does not provide: anything outside the `barbacane` host functions and the supported WASI functions (see the [plugin guide](../contributing/plugins.md#wasi)) |
 | E1044 | Plugin | Limits for a plugin, in its `plugin.toml`, in `barbacane.yaml` or on the control plane, name an unknown key, or a value below 1 or above the gateway's ceiling (see the [plugin guide](../contributing/plugins.md#resource-limits)) |
-| E1045 | Plugin | A plugin is not built for this gateway's plugin ABI: it carries no ABI version, names another one, or lacks an export the gateway calls (see the [plugin guide](../contributing/plugins.md#abi-version)), or it has more than one linear memory or table; rebuild it with `barbacane-plugin-sdk` 1.x |
+| E1045 | Plugin | A plugin is not built for this gateway's plugin ABI: it carries no ABI version, names another one, or lacks an export the gateway calls (see the [plugin guide](../contributing/plugins.md#abi-version)), or it has more than one linear memory or table, or a table that starts with more than 10,000 elements; rebuild it with `barbacane-plugin-sdk` 1.x |
 | E1046 | Plugin | A plugin reference pins a version (`name@1.2.0`) other than the version of the plugin bundled under that name |
 | E1047 | Plugin | A plugin is used in a role its type does not have: a middleware in `x-barbacane-dispatch`, or a dispatcher in `x-barbacane-middlewares` |
 | E1048 | Plugin | A plugin's `plugin.toml` sets a `type` other than `middleware` or `dispatcher` |
@@ -307,6 +307,7 @@ plugins and builds an artifact.
 | E1074 | Security | An operation's `security` requirement names scopes for a scheme an authentication middleware in its chain reads, and no middleware lists them in `required_scopes`, so a token without them is admitted (warning) |
 | E1075 | Manifest | A plugin publishes a config schema the validator cannot build, so its configuration is not checked (warning) |
 | E1076 | Security | A plugin config field whose value reaches the client (one its schema marks `x-barbacane-client-visible`: a response body or header, a redirect target, a deny message) holds an `env://` or `file://` reference |
+| E1077 | Security | A `rate-limit` partitioned by `context:auth.*` runs before every authentication middleware of its chain, so the key is unset and every request counts in one bucket (warning) |
 | E1080 | WAF | `x-barbacane-waf` cannot be enforced: no `ruleset`, a rule set that is missing, unreadable or outside the rule set folder (`--waf-ruleset-root`), a rule it cannot run, or a key or value it does not read |
 | W1080 | WAF | A rule of the WAF rule set is skipped, as `unsupported_rules` allows (warning) |
 
@@ -495,7 +496,10 @@ barbacane control deploy --project <ID> [--artifact <ID>] [--wait]
 |--------|-------------|---------|-------------|
 | `--url` | `BARBACANE_CONTROL_URL` | `http://localhost:9090` | Base URL of the control-plane API |
 | `--token` | `BARBACANE_CONTROL_ADMIN_TOKEN` | - | Admin token, sent as a bearer token |
+| `--ca` | `BARBACANE_CONTROL_CA` | - (public CAs) | PEM file of the CAs the control plane's certificate is checked against; when set, only these are trusted |
 | `--output`, `-o` | - | `table` | `table` or `json` |
+
+A connection that does not open within 10 seconds, or a response that sends nothing for 30 seconds, fails the command. A token sent over plain `http://` to a host other than this machine prints a warning.
 
 A request body is JSON, read with `--file` from a file or, with `--file -`, from standard input. An upload takes one flag per form field; a file field takes a path. A download (`artifacts download`, `plugins download`, `specs download-content`) writes to standard output, or to `--out FILE`.
 
@@ -506,7 +510,7 @@ An error response is printed with its status and the problem's detail, as in `er
 | Command | Description |
 |---------|-------------|
 | `push --project <ID> <SPEC>...` | Upload the specs to the project, compile them into one artifact (the first spec, with the others bundled), and wait for the compilation; exits 1 when it fails. `--no-compile` uploads only; `--timeout` (default 120 seconds) bounds the wait |
-| `deploy --project <ID>` | Deploy an artifact (`--artifact`, or the project's latest) to the project's data planes. With `--wait`, wait until every connected data plane runs it, up to `--timeout` |
+| `deploy --project <ID>` | Deploy an artifact (`--artifact`, or the project's latest) to the project's data planes. With `--wait`, wait until every connected data plane runs it, up to `--timeout`; a data plane that reports refusing it fails the command at once, with its name and why |
 
 ```bash
 export BARBACANE_CONTROL_URL=https://control.example.com
@@ -682,7 +686,7 @@ The examples below assume the key is set.
 | `--tls-policy` | No | `prefer-post-quantum` | Key exchange and cipher suites the listener accepts: `prefer-post-quantum`, `post-quantum` or `cnsa2`. Requires `--tls-cert`. See [TLS policy](#tls-policy) |
 | `--tls-client-ca` | No | - | CA certificates (PEM) that client certificates must chain to; every client then presents one (mutual TLS). Requires `--tls-cert`. See [Client certificates](#client-certificates) |
 | `--tls-reload-interval` | No | `60` | Seconds between checks of the certificate, key and client CA files; changed files are loaded without a restart. `0` turns the check off; `SIGHUP` reloads at any time. Requires `--tls-cert`. See [Reloading certificates](#reloading-certificates) |
-| `--keepalive-timeout` | No | `60` | How long a connection may go without a request, in seconds: a connection that sends nothing, an HTTP/1.1 connection between requests and an HTTP/2 connection with no request in flight are closed after it (an HTTP/2 one with `GOAWAY`, after the responses it is sending). Also the deadline for a request's headers (HTTP/1.1) and for its body (both protocols), answered 408 when missed. On HTTP/2 the gateway pings the client every 20 seconds and closes the connection when a ping goes unanswered for this long |
+| `--keepalive-timeout` | No | `60` | How long a connection may go without a request, in seconds: a connection that sends nothing, an HTTP/1.1 connection between requests and an HTTP/2 connection with no request in flight are closed after it (an HTTP/2 one with `GOAWAY`, after the responses it is sending). Also the deadline for a request's headers (HTTP/1.1), after which the connection is closed, and for its body (both protocols), answered 408 when missed. On HTTP/2 the gateway pings the client every 20 seconds and closes the connection when a ping goes unanswered for this long |
 | `--shutdown-timeout` | No | `30` | Graceful shutdown timeout in seconds |
 | `--max-connections` | No | `10000` | Maximum number of concurrently served connections, from 1; a connection past it is closed at once. Also set by `BARBACANE_MAX_CONNECTIONS`, the flag taking precedence. See [Connection cap](#connection-cap) |
 | `--max-requests-in-flight` | No | `1024` | Maximum number of requests handled at once, across every connection and HTTP/2 stream, from 1; a request past it is answered `503` at once. Also set by `BARBACANE_MAX_REQUESTS_IN_FLIGHT`, the flag taking precedence. See [Requests in flight](#requests-in-flight) |
@@ -702,7 +706,7 @@ The examples below assume the key is set.
 | `--artifact-dir` | No | - | Directory the artifacts the control plane deploys are kept in (connected mode). Defaults to the directory of `--artifact`; also read from `BARBACANE_ARTIFACT_DIR` (`/var/lib/barbacane` in the image) |
 | `--project-id` | No | - | Project UUID for control plane registration. Required if `--control-plane` is set |
 | `--api-key` | No | - | The data plane API key the control plane issued for the project. Also read from `BARBACANE_CONTROL_API_KEY` |
-| `--data-plane-name` | No | - | Name of this instance in the control plane, at most 128 characters |
+| `--data-plane-name` | No | - | Name of this instance in the control plane, at most 128 characters; a longer one is a usage error |
 | `--allow-plaintext-control-plane` | No | `false` | Allow a `ws://` control plane link to a host other than loopback; the link carries the API key |
 | `--control-plane-ca` | No | - | PEM file of the CAs the control plane's certificate is checked against, for the WebSocket and the artifact downloads, in place of the public CAs. Also read from `BARBACANE_CONTROL_PLANE_CA` |
 
@@ -906,6 +910,7 @@ curl -v --http2 https://localhost:8080/__barbacane/health
 The `--dev` flag enables:
 - Verbose error messages with field names, locations, and detailed reasons
 - Extended RFC 9457 problem details with `errors` array
+- Loading an unsigned artifact when `BARBACANE_TRUSTED_PUBKEY` pins no key
 - Useful for debugging but **do not use in production** - it may expose internal information
 
 ### Request Limits
@@ -944,6 +949,8 @@ The gateway handles shutdown signals (SIGTERM, SIGINT) gracefully:
 3. **Drain** in-flight requests, WebSocket relays, and the middleware `on_response` that runs after a streamed response, for up to `--shutdown-timeout` seconds (default: 30)
 4. **Force close** anything still running after the timeout
 5. **Exit** with code 0 on successful shutdown
+
+`SIGHUP` does not stop the gateway: it reloads the TLS files, and a gateway without TLS logs it and goes on serving, so a service manager's reload (systemd `ExecReload`) is safe either way.
 
 ```bash
 # Send SIGTERM to gracefully shutdown
@@ -1249,7 +1256,7 @@ description = "HTTP upstream proxy"    # optional
 wasm = "http-upstream.wasm"           # optional, defaults to {name}.wasm
 
 [capabilities]
-host_functions = ["host_http_call", "host_log"]
+host_functions = ["http_call", "log"]
 ```
 
 ### Examples
@@ -1369,7 +1376,8 @@ barbacane-control serve --database-url postgres://localhost/barbacane
 
 The server exposes a REST API for managing specs, plugins, artifacts, and projects. Every endpoint takes the admin token (`BARBACANE_CONTROL_ADMIN_TOKEN`) as a bearer token, except:
 
-- `GET /health`, `GET /ready`, `GET /openapi`, `GET /docs` and `GET /ws/data-plane`, which take none (the WebSocket authenticates the data plane's API key inside the connection)
+- `GET /health`, `GET /ready`, `GET /openapi` and `GET /docs`, which take none
+- `GET /ws/data-plane`, whose upgrade takes a data-plane API key with the `data-plane:connect` scope as a bearer token, and is answered `401` without one
 - `GET /artifacts/{id}/download` and `GET /projects/{id}/deployment`, which take the admin token or a data-plane API key of the project
 
 Errors are RFC 9457 problems (`application/problem+json`), including a body that is not JSON (`415`), too large (`413`) or that does not fit the operation (`400`).

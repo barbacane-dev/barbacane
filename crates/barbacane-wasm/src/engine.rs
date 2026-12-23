@@ -135,6 +135,17 @@ impl CompiledModule {
         &self.primary.module
     }
 
+    /// Whether the module links against the host functions: every import
+    /// resolves to one with the signature the module declares. Otherwise no
+    /// instance of it can be created.
+    pub fn linked(&self) -> Result<(), WasmError> {
+        self.primary
+            .pre
+            .as_ref()
+            .map(|_| ())
+            .map_err(|e| WasmError::Instantiation(e.clone()))
+    }
+
     /// Whether this module's instances come from the engine's pool.
     pub fn pooled(&self) -> bool {
         self.overflow.is_some()
@@ -483,6 +494,54 @@ mod tests {
         let engine = WasmEngine::new().unwrap();
         let result = engine.compile(MINIMAL_WASM, "test".into(), "1.0.0".into(), false);
         assert!(result.is_ok());
+    }
+
+    /// A module importing a host function with another signature compiles,
+    /// and `linked` says why it cannot be instantiated.
+    #[test]
+    fn linked_names_an_import_with_another_signature() {
+        let engine = WasmEngine::new().unwrap();
+        let with_log = |params: &str| {
+            let wasm = wat::parse_str(format!(
+                r#"(module (import "barbacane" "host_log" (func (param {params})))
+                   (memory (export "memory") 1))"#
+            ))
+            .unwrap();
+            engine
+                .compile(&wasm, "logger".into(), "1.0.0".into(), false)
+                .expect("compiles")
+                .linked()
+        };
+        assert!(with_log("i32 i32 i32").is_ok());
+        let error = with_log("i32").expect_err("another signature").to_string();
+        assert!(error.contains("host_log"), "{error}");
+    }
+
+    /// The runtime lets a table hold the elements the compiler's ABI check
+    /// admits, and no more.
+    #[test]
+    fn a_table_over_the_compiler_s_limit_cannot_be_instantiated() {
+        let engine = WasmEngine::new().unwrap();
+        let with_table = |elements: u32| {
+            let wasm = wat::parse_str(format!(
+                r#"(module (memory (export "memory") 1) (table {elements} funcref)
+                   (func (export "alloc") (param i32) (result i32) (i32.const 1024)))"#
+            ))
+            .unwrap();
+            let module = engine
+                .compile(&wasm, "table".into(), "1.0.0".into(), false)
+                .expect("compiles");
+            crate::PluginInstance::new(&module, crate::PluginLimits::default()).map(|_| ())
+        };
+        let ok = with_table(10_000);
+        assert!(ok.is_ok(), "{ok:?}");
+        let refused = with_table(10_001);
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|e| e.to_string().contains("table")),
+            "{refused:?}"
+        );
     }
 
     #[test]

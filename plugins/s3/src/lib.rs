@@ -30,7 +30,8 @@ pub struct S3Dispatcher {
     /// AWS secret access key.
     secret_access_key: String,
 
-    /// Session token for temporary credentials (STS / AssumeRole / IRSA).
+    /// Session token of temporary credentials, resolved once at load: it is
+    /// not refreshed.
     #[serde(default)]
     session_token: Option<String>,
 
@@ -380,10 +381,11 @@ impl S3Dispatcher {
             Err(resp) => return resp,
         };
 
-        // ── 4. SPA fallback: retry with fallback_key on 404 GET ────────────
-        if http_response.status == 404 && req.method == "GET" {
+        // ── 4. SPA fallback: retry with fallback_key on a 404 GET or HEAD ──
+        if http_response.status == 404 && matches!(req.method.as_str(), "GET" | "HEAD") {
             if let Some(fallback) = &self.fallback_key {
-                return match self.call_s3(&bucket, fallback, "GET", None, None, &req.headers) {
+                return match self.call_s3(&bucket, fallback, &req.method, None, None, &req.headers)
+                {
                     Ok((resp, body)) => Self::build_response(resp, body),
                     Err(resp) => resp,
                 };

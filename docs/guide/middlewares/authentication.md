@@ -4,11 +4,12 @@ All authentication middlewares set the standard [consumer identity headers](inde
 
 An authentication middleware that admits a request first removes every `x-auth-*` header and the identity in the request context, so in a chain (a global `apikey-auth` and an operation's `jwt-auth`, for one) the identity downstream is the last one admitted, never a mix of two.
 
-- [`jwt-auth`](#jwt-auth): JWT bearer tokens verified against an inline public key (RSA or EC)
+- [`jwt-auth`](#jwt-auth): JWT bearer tokens verified against an inline public key (RSA, EC or ML-DSA)
 - [`apikey-auth`](#apikey-auth): API keys from header or query parameter
 - [`oauth2-auth`](#oauth2-auth): Bearer tokens via RFC 7662 token introspection
 - [`oidc-auth`](#oidc-auth): OpenID Connect discovery + JWKS
 - [`basic-auth`](#basic-auth) — HTTP Basic per RFC 7617
+- [`ldap-auth`](#ldap-auth): HTTP Basic credentials verified against an LDAP or Active Directory server
 
 The scopes an operation's `security` requirement names are not checked by themselves: list them in the `required_scopes` of the middleware that verifies the token (`oauth2-auth`, `oidc-auth`). An operation whose requirement names scopes that no middleware in its chain checks compiles with a warning (`E1074`), since a token without them is admitted.
 
@@ -31,7 +32,7 @@ security:
     apiKeyAuth: []
 ```
 
-An AsyncAPI operation's alternatives are the schemes of the servers its channel reaches, and a server declaring no security, or only a broker mechanism such as SASL (how the broker authenticates, not how clients authenticate to the gateway), is an alternative without a credential: list the channel's `servers` to keep only those the chain authenticates.
+An AsyncAPI operation's alternatives are the schemes of the servers its channel reaches, and a server declaring no security, or only a broker mechanism such as SASL (how the broker authenticates, not how clients authenticate to the gateway), is an alternative without a credential: list the channel's `servers` to keep only those the chain authenticates. An operation that declares `security` of its own (AsyncAPI 3.0) needs one of its schemes as well: each alternative pairs one of the operation's schemes with one of the server's, or stands alone where a server requires nothing.
 
 ---
 

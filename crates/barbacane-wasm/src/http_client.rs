@@ -119,6 +119,11 @@ fn call_runtime_workers() -> usize {
     std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 4))
 }
 
+/// The longest a streamed response may last in all. Each wait for its
+/// headers and for its body data is bounded by the call's timeout; this bounds
+/// a stream that keeps sending.
+pub const STREAM_MAX_DURATION: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// HTTP client with connection pooling and endpoint pools.
 #[derive(Clone)]
 pub struct HttpClient {
@@ -334,8 +339,12 @@ impl HttpClient {
             Some(tls) if tls.is_configured() => self.get_or_create_tls_client(tls)?,
             _ => self.client.clone(),
         };
+        // `timeout` bounds the wait for the response's headers; the caller
+        // bounds each wait for body data with it, so a long stream that keeps
+        // sending is not cut. The client's own timeout would cover the body,
+        // so the request carries STREAM_MAX_DURATION instead.
         let mut req_builder = with_plugin_headers(
-            client.request(method, url).timeout(timeout),
+            client.request(method, url).timeout(STREAM_MAX_DURATION),
             &request.headers,
         );
 
@@ -343,7 +352,10 @@ impl HttpClient {
             req_builder = req_builder.body(body);
         }
 
-        match req_builder.send().await {
+        let sent = tokio::time::timeout(timeout, req_builder.send())
+            .await
+            .map_err(|_| HttpClientError::Timeout)?;
+        match sent {
             Ok(response) => Ok(response),
             Err(e) => {
                 if e.is_timeout() {
@@ -355,6 +367,11 @@ impl HttpClient {
                 }
             }
         }
+    }
+
+    /// The timeout of a call that asks for none.
+    pub fn default_timeout(&self) -> Duration {
+        self.default_timeout
     }
 
     /// Make an HTTP request with optional TLS configuration for mTLS.

@@ -10,6 +10,38 @@ use super::models::Artifact;
 /// reads.
 const COLUMNS: &str = "id, project_id, manifest, sha256, size_bytes, compiler_version, compiled_at";
 
+/// An artifact a compilation produced, with the spec revisions it was built
+/// from.
+pub struct CompiledArtifact {
+    pub project_id: Option<Uuid>,
+    pub manifest: serde_json::Value,
+    pub data: Vec<u8>,
+    pub sha256: String,
+    pub compiler_version: String,
+    /// Each spec compiled into it, with the revision compiled.
+    pub specs: Vec<(Uuid, i32)>,
+}
+
+/// Insert `artifact` and return its row.
+async fn insert<'e, E: sqlx::PgExecutor<'e>>(
+    executor: E,
+    artifact: &CompiledArtifact,
+) -> Result<Artifact, sqlx::Error> {
+    sqlx::query_as::<_, Artifact>(&format!(
+        "INSERT INTO artifacts (project_id, manifest, data, sha256, size_bytes, compiler_version)
+        VALUES ($1, $2, $3, $4, $5, $6)
+        RETURNING {COLUMNS}"
+    ))
+    .bind(artifact.project_id)
+    .bind(&artifact.manifest)
+    .bind(&artifact.data)
+    .bind(&artifact.sha256)
+    .bind(artifact.data.len() as i64)
+    .bind(&artifact.compiler_version)
+    .fetch_one(executor)
+    .await
+}
+
 /// Repository for artifact operations.
 #[derive(Clone)]
 pub struct ArtifactsRepository {
@@ -22,7 +54,8 @@ impl ArtifactsRepository {
         Self { pool }
     }
 
-    /// Store a new artifact.
+    /// Store an artifact with no compilation, as tests set one up.
+    #[cfg(test)]
     pub async fn create(
         &self,
         project_id: Option<Uuid>,
@@ -31,20 +64,58 @@ impl ArtifactsRepository {
         sha256: &str,
         compiler_version: &str,
     ) -> Result<Artifact, sqlx::Error> {
-        let size_bytes = data.len() as i64;
-        sqlx::query_as::<_, Artifact>(&format!(
-            "INSERT INTO artifacts (project_id, manifest, data, sha256, size_bytes, compiler_version)
-            VALUES ($1, $2, $3, $4, $5, $6)
-            RETURNING {COLUMNS}"
-        ))
-        .bind(project_id)
-        .bind(&manifest)
-        .bind(&data)
-        .bind(sha256)
-        .bind(size_bytes)
-        .bind(compiler_version)
-        .fetch_one(&self.pool)
+        insert(
+            &self.pool,
+            &CompiledArtifact {
+                project_id,
+                manifest,
+                data,
+                sha256: sha256.to_string(),
+                compiler_version: compiler_version.to_string(),
+                specs: Vec::new(),
+            },
+        )
         .await
+    }
+
+    /// Store the artifact a compilation produced, link it to the spec
+    /// revisions it was built from, and mark the compilation succeeded with
+    /// its warnings, in one transaction: an artifact is stored only with its
+    /// compilation succeeded.
+    pub async fn record_compilation(
+        &self,
+        compilation_id: Uuid,
+        artifact: &CompiledArtifact,
+        warnings: serde_json::Value,
+    ) -> Result<Artifact, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let stored = insert(&mut *tx, artifact).await?;
+        for (spec_id, revision) in &artifact.specs {
+            sqlx::query(
+                "INSERT INTO artifact_specs (artifact_id, spec_id, spec_revision)
+                VALUES ($1, $2, $3)
+                ON CONFLICT (artifact_id, spec_id) DO NOTHING",
+            )
+            .bind(stored.id)
+            .bind(spec_id)
+            .bind(revision)
+            .execute(&mut *tx)
+            .await?;
+        }
+        sqlx::query(
+            "UPDATE compilations
+            SET status = 'succeeded', artifact_id = $2, warnings = $3, completed_at = $4
+            WHERE id = $1",
+        )
+        .bind(compilation_id)
+        .bind(stored.id)
+        .bind(&warnings)
+        .bind(chrono::Utc::now())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        crate::metrics::metrics().compilation(true);
+        Ok(stored)
     }
 
     /// List all artifacts.
@@ -125,27 +196,5 @@ impl ArtifactsRepository {
             .execute(&self.pool)
             .await?;
         Ok(result.rows_affected() > 0)
-    }
-
-    /// Link an artifact to a spec revision.
-    pub async fn link_to_spec(
-        &self,
-        artifact_id: Uuid,
-        spec_id: Uuid,
-        spec_revision: i32,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query(
-            r#"
-            INSERT INTO artifact_specs (artifact_id, spec_id, spec_revision)
-            VALUES ($1, $2, $3)
-            ON CONFLICT (artifact_id, spec_id) DO NOTHING
-            "#,
-        )
-        .bind(artifact_id)
-        .bind(spec_id)
-        .bind(spec_revision)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
     }
 }

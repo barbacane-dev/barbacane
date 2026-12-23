@@ -93,6 +93,41 @@ fn wait_for_port(port: u16, limit: Duration) -> bool {
     false
 }
 
+/// SIGHUP on a gateway without TLS, which has nothing to reload, is logged
+/// and ignored: a service manager's reload leaves it serving.
+#[test]
+fn sighup_without_tls_keeps_the_gateway_serving() {
+    let binary = gateway_binary();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let artifact = build_artifact(dir.path()).expect("build the fixture artifact");
+    let mut cmd = Command::new(&binary);
+    cmd.arg("serve")
+        .arg("--artifact")
+        .arg(&artifact)
+        .args(["--listen", LISTEN_ANY_PORT])
+        .arg("--allow-unsigned")
+        .env_remove("BARBACANE_TRUSTED_PUBKEY");
+    let mut process = LoggedChild::spawn(&mut cmd).expect("spawn the gateway");
+    let port = process
+        .announced_port("listening on", STARTUP_TIMEOUT)
+        .expect("the gateway announces its port");
+    assert!(wait_for_port(port, Duration::from_secs(30)));
+
+    unsafe {
+        libc::kill(process.id().expect("running") as i32, libc::SIGHUP);
+    }
+    assert!(
+        process
+            .log()
+            .wait_for("nothing to reload without TLS", Duration::from_secs(10)),
+        "{}",
+        process.log().text()
+    );
+    assert!(!process.has_exited(), "{}", process.log().text());
+    assert!(wait_for_port(port, Duration::from_secs(5)));
+    process.kill_and_reap();
+}
+
 /// SIGTERM on a healthy gateway must drain and exit 0. A non-zero exit is how
 /// a supervisor decides the process crashed, so a clean stop that exits 101
 /// produces restart backoff, crash-loop counters and alerts on every deploy.

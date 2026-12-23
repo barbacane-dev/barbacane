@@ -113,6 +113,15 @@ enum Command {
     },
 }
 
+/// The log filter `RUST_LOG` gives, global level included; `info` when it is
+/// unset, empty or does not parse.
+fn log_filter(rust_log: Option<&str>) -> tracing_subscriber::EnvFilter {
+    rust_log
+        .filter(|directives| !directives.trim().is_empty())
+        .and_then(|directives| tracing_subscriber::EnvFilter::try_new(directives).ok())
+        .unwrap_or_else(|| tracing_subscriber::EnvFilter::new("info"))
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
 
@@ -132,12 +141,8 @@ fn main() -> ExitCode {
                         return ExitCode::from(2);
                     }
                 };
-            // Initialize tracing
             tracing_subscriber::fmt()
-                .with_env_filter(
-                    tracing_subscriber::EnvFilter::from_default_env()
-                        .add_directive("info".parse().expect("valid log directive")),
-                )
+                .with_env_filter(log_filter(std::env::var("RUST_LOG").ok().as_deref()))
                 .init();
 
             // Run async server
@@ -474,6 +479,20 @@ mod help_tests {
 
 #[cfg(test)]
 mod tests {
+    /// `RUST_LOG` sets the global level; unset, empty or unparsable, it is
+    /// `info`.
+    #[test]
+    fn rust_log_sets_the_global_level() {
+        use tracing_subscriber::filter::LevelFilter;
+        let level = |rust_log| super::log_filter(rust_log).max_level_hint();
+        assert_eq!(level(Some("warn")), Some(LevelFilter::WARN));
+        assert_eq!(level(Some("error,sqlx=error")), Some(LevelFilter::ERROR));
+        assert_eq!(level(Some("debug")), Some(LevelFilter::DEBUG));
+        for unset in [None, Some(""), Some("info,=[")] {
+            assert_eq!(level(unset), Some(LevelFilter::INFO), "{unset:?}");
+        }
+    }
+
     use super::*;
 
     /// The `migrate` value `serve` parses from these arguments.

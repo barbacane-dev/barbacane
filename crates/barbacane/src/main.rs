@@ -31,11 +31,20 @@ use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 
 /// Boxed response body type that works for both buffered and streaming responses.
-type AnyBody = BoxBody<Bytes, Infallible>;
+/// Why a response body ended before its end: a streamed upstream that
+/// failed mid-body. The connection is then aborted rather than the body
+/// ended as if it were complete.
+type BodyError = Box<dyn std::error::Error + Send + Sync>;
+type AnyBody = BoxBody<Bytes, BodyError>;
 
 /// Convert a buffered `Response<Full<Bytes>>` to the unified `Response<AnyBody>`.
 fn box_full(r: Response<Full<Bytes>>) -> Response<AnyBody> {
-    r.map(BoxBody::new)
+    r.map(|body| body.map_err(|never| match never {}).boxed())
+}
+
+/// A buffered body, as the unified `AnyBody`.
+fn full_body(bytes: Bytes) -> AnyBody {
+    Full::new(bytes).map_err(|never| match never {}).boxed()
 }
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
@@ -725,7 +734,8 @@ enum Commands {
         #[arg(long, default_value = "0.0.0.0:8080", value_parser = parse_listen_address)]
         listen: String,
 
-        /// Enable development mode (verbose errors, detailed logs).
+        /// Enable development mode (verbose errors, detailed logs); without a
+        /// pinned key, unsigned artifacts load.
         #[arg(long)]
         dev: bool,
 
@@ -875,7 +885,7 @@ enum Commands {
         plugin_instance_pool: u32,
 
         // Connected mode options (optional)
-        /// Control plane WebSocket URL (e.g., ws://control:9090/ws/data-plane).
+        /// Control plane WebSocket URL (e.g., wss://control:9090/ws/data-plane).
         /// When provided, the data plane connects to the control plane for centralized management.
         #[arg(long)]
         control_plane: Option<String>,
@@ -890,8 +900,9 @@ enum Commands {
         #[arg(long, env = "BARBACANE_CONTROL_API_KEY", hide_env_values = true)]
         api_key: Option<String>,
 
-        /// Data plane name for identification in control plane.
-        #[arg(long)]
+        /// Data plane name for identification in control plane, at most 128
+        /// characters.
+        #[arg(long, value_parser = data_plane_name)]
         data_plane_name: Option<String>,
 
         /// PEM file of the CAs the control plane's certificate is checked
@@ -1306,6 +1317,12 @@ impl Gateway {
                     name, e
                 )
             })?;
+
+            // Every import resolves to a host function with the signature the
+            // plugin declares, or no instance of it can be created.
+            module
+                .linked()
+                .map_err(|e| format!("plugin '{}' cannot be loaded: {}", name, e))?;
 
             compiled_modules.push((name, loaded.version, module));
         }
@@ -1812,6 +1829,11 @@ impl Gateway {
 
         // Check URI length limit early
         if let Err(e) = self.limits.validate_uri(&uri_string) {
+            self.metrics.record_validation_failure(
+                &method_str,
+                UNMATCHED_ROUTE_LABEL,
+                &validation_error_reason(&e),
+            );
             let response = self.validation_error_response(&[e]);
             self.record_request_metrics(
                 &method_str,
@@ -1906,6 +1928,11 @@ impl Gateway {
 
         // Check header limits
         if let Some(e) = header_limit_error {
+            self.metrics.record_validation_failure(
+                &method_str,
+                UNMATCHED_ROUTE_LABEL,
+                &validation_error_reason(&e),
+            );
             let response = self.header_fields_too_large_response(&e);
             self.record_request_metrics(
                 &method_str,
@@ -1927,6 +1954,11 @@ impl Gateway {
         if let Some(content_length) = headers.get("content-length") {
             if let Ok(len) = content_length.parse::<usize>() {
                 if self.limits.validate_body_size(len).is_err() {
+                    self.metrics.record_validation_failure(
+                        &method_str,
+                        UNMATCHED_ROUTE_LABEL,
+                        "body_too_large",
+                    );
                     let response = self.payload_too_large_response(self.limits.max_body_size);
                     self.record_request_metrics(
                         &method_str,
@@ -3151,9 +3183,14 @@ impl Gateway {
                         match rx.recv().await {
                             Some(StreamEvent::Chunk(bytes)) => {
                                 return Some((
-                                    Ok::<Frame<Bytes>, Infallible>(Frame::data(bytes)),
+                                    Ok::<Frame<Bytes>, BodyError>(Frame::data(bytes)),
                                     rx,
                                 ));
+                            }
+                            // The upstream failed mid-body: abort the response
+                            // rather than end it as if it were complete.
+                            Some(StreamEvent::Error(reason)) => {
+                                return Some((Err(BodyError::from(reason)), rx));
                             }
                             // Skip unexpected extra Headers events.
                             Some(StreamEvent::Headers { .. }) => continue,
@@ -3171,9 +3208,7 @@ impl Gateway {
                         tracing::error!(error = %e, "failed to build streaming response; returning 502");
                         Response::builder()
                             .status(StatusCode::BAD_GATEWAY)
-                            .body(BoxBody::new(Full::new(Bytes::from_static(
-                                b"invalid upstream response",
-                            ))))
+                            .body(full_body(Bytes::from_static(b"invalid upstream response")))
                             .expect("static 502 response is always valid")
                     }
                 };
@@ -3432,7 +3467,7 @@ impl Gateway {
                         builder = builder.header("sec-websocket-protocol", protocol.as_str());
                     }
                     let response = builder
-                        .body(BoxBody::new(Full::new(Bytes::new())))
+                        .body(full_body(Bytes::new()))
                         .expect("valid 101 response");
 
                     return Ok(response);
@@ -3821,7 +3856,7 @@ impl Gateway {
             let decision = tokio::task::block_in_place(|| {
                 inspection.inspect_response(status, &headers, Some(&bytes))
             });
-            let rebuilt = Response::from_parts(parts, BoxBody::new(Full::new(bytes)));
+            let rebuilt = Response::from_parts(parts, full_body(bytes));
             (decision, rebuilt)
         } else {
             self.metrics.record_waf_response_body_skipped(method, path);
@@ -4127,7 +4162,9 @@ impl Gateway {
                         return true;
                     }
                     msg = client_rx.next() => match msg {
+                        // The client's code and reason reach the upstream.
                         Some(Ok(m)) if m.is_close() => {
+                            let _ = upstream_tx.send(m).await;
                             let _ = upstream_tx.close().await;
                             return false;
                         }
@@ -4153,7 +4190,9 @@ impl Gateway {
                         return true;
                     }
                     msg = upstream_rx.next() => match msg {
+                        // The upstream's code and reason reach the client.
                         Some(Ok(m)) if m.is_close() => {
+                            let _ = client_tx.send(m).await;
                             let _ = client_tx.close().await;
                             return false;
                         }
@@ -5575,6 +5614,7 @@ async fn run_dev(
             return ExitCode::from(1);
         }
     };
+    ignore_sighup();
 
     let listener = match TcpListener::bind(addr).await {
         Ok(l) => l,
@@ -5981,6 +6021,20 @@ fn parse_project_id(value: &str) -> Result<String, String> {
         .map_err(|_| "expected a UUID".to_string())
 }
 
+/// The longest data-plane name the control plane stores.
+const MAX_DATA_PLANE_NAME_CHARS: usize = 128;
+
+/// A `--data-plane-name`: one the control plane stores, at most
+/// [`MAX_DATA_PLANE_NAME_CHARS`] characters.
+fn data_plane_name(name: &str) -> Result<String, String> {
+    if name.chars().count() > MAX_DATA_PLANE_NAME_CHARS {
+        return Err(format!(
+            "at most {MAX_DATA_PLANE_NAME_CHARS} characters, which the control plane stores"
+        ));
+    }
+    Ok(name.to_string())
+}
+
 /// `--listen`: an IP address and a port.
 fn parse_listen_address(value: &str) -> Result<String, String> {
     value
@@ -6036,7 +6090,21 @@ const WEBSOCKET_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// a WebSocket relay it becomes.
 #[derive(Clone)]
 struct ConnectionPermit {
-    _permit: Arc<tokio::sync::OwnedSemaphorePermit>,
+    _slot: Arc<ConnectionSlot>,
+}
+
+/// A connection's place under `--max-connections` and in
+/// `barbacane_active_connections`, held until the connection and any
+/// WebSocket relay it became have both ended.
+struct ConnectionSlot {
+    _permit: tokio::sync::OwnedSemaphorePermit,
+    metrics: Arc<MetricsRegistry>,
+}
+
+impl Drop for ConnectionSlot {
+    fn drop(&mut self) {
+        self.metrics.connection_closed();
+    }
 }
 
 /// A WebSocket handshake hyper completes after the `101`, with the slot of the
@@ -6098,7 +6166,7 @@ const DEFAULT_KEEPALIVE: Duration = Duration::from_secs(60);
 /// Configuration for connected mode (optional control plane connection).
 #[derive(Clone)]
 struct ConnectedModeConfig {
-    /// WebSocket URL for the control plane (e.g., ws://control:8080/ws/data-plane).
+    /// WebSocket URL for the control plane (e.g., wss://control:9090/ws/data-plane).
     control_plane_url: String,
     /// Project ID to register with.
     project_id: uuid::Uuid,
@@ -6432,13 +6500,16 @@ async fn run_serve(
         None => None,
     };
 
-    // Before the listener is announced: a SIGHUP sent once it is reloads.
+    // Before the listener is announced: a SIGHUP sent once it is reloads, and
+    // without TLS there is nothing to reload, so it is logged and ignored.
     if let (Some(settings), Some(shared)) = (tls_config, &tls_server_config) {
         tokio::spawn(tls::reload(
             settings,
             Arc::clone(shared),
             Duration::from_secs(tls_reload_interval),
         ));
+    } else {
+        ignore_sighup();
     }
 
     let protocol = if tls_server_config.is_some() {
@@ -6706,7 +6777,10 @@ async fn run_serve(
                     // Held for the connection's lifetime, and by a WebSocket
                     // relay the connection becomes; released when both end.
                     let permit = ConnectionPermit {
-                        _permit: Arc::new(permit),
+                        _slot: Arc::new(ConnectionSlot {
+                            _permit: permit,
+                            metrics: conn_metrics.clone(),
+                        }),
                     };
                     let activity = idle::Activity::new();
                     let service_activity = Arc::clone(&activity);
@@ -6842,8 +6916,8 @@ async fn run_serve(
                         }
                     }
 
-                    // Connection closed
-                    conn_metrics.connection_closed();
+                    // Connection closed; the gauge follows the slot, which a
+                    // WebSocket relay may still hold.
                     conn_counter.fetch_sub(1, Ordering::SeqCst);
                 });
             }
@@ -7015,6 +7089,26 @@ fn run_check(artifact: &str, allow_unsigned: bool) -> ExitCode {
 /// holding the gateway frees it where the request ends.
 fn retire(gateway: Arc<Gateway>) {
     tokio::task::spawn_blocking(move || drop(gateway));
+}
+
+/// Replace SIGHUP's default action, which ends the process, with a log line,
+/// for a gateway with nothing to reload on it (no TLS). A service manager's
+/// reload (systemd `ExecReload`) then leaves it serving.
+fn ignore_sighup() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        match signal(SignalKind::hangup()) {
+            Ok(mut hangups) => {
+                tokio::spawn(async move {
+                    while hangups.recv().await.is_some() {
+                        tracing::info!("SIGHUP received: nothing to reload without TLS");
+                    }
+                });
+            }
+            Err(e) => tracing::warn!(error = %e, "SIGHUP keeps its default action"),
+        }
+    }
 }
 
 /// SIGTERM and SIGINT (Ctrl-C where there are no signals). Each is
@@ -7916,6 +8010,36 @@ mod relay_tests {
             .await
             .expect("the relay ends")
             .unwrap();
+    }
+
+    /// A Close frame's code and reason cross the relay, in either direction.
+    #[tokio::test]
+    async fn a_close_keeps_its_code_and_reason() {
+        use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+        let frame = |code: u16, reason: &str| CloseFrame {
+            code: CloseCode::from(code),
+            reason: reason.to_string().into(),
+        };
+
+        let (mut client, mut upstream, _task) = relay(CancellationToken::new()).await;
+        client
+            .close(Some(frame(4001, "client done")))
+            .await
+            .unwrap();
+        match next(&mut upstream).await {
+            Message::Close(Some(got)) => assert_eq!(got, frame(4001, "client done")),
+            other => panic!("{other:?}"),
+        }
+
+        let (mut client, mut upstream, _task) = relay(CancellationToken::new()).await;
+        upstream
+            .close(Some(frame(1011, "upstream failed")))
+            .await
+            .unwrap();
+        match next(&mut client).await {
+            Message::Close(Some(got)) => assert_eq!(got, frame(1011, "upstream failed")),
+            other => panic!("{other:?}"),
+        }
     }
 
     /// The next frame other than a pong: the upstream answers a relayed ping.
@@ -8987,6 +9111,25 @@ mod cli_flag_tests {
         }
         assert!(parse("--log-format", "xml").is_err());
         assert!(parse("--log-level", "verbose").is_err());
+    }
+
+    /// A `--data-plane-name` longer than the control plane stores is a usage
+    /// error, not a registration refused and retried forever.
+    #[test]
+    fn a_data_plane_name_fits_what_the_control_plane_stores() {
+        let parse = |name: &str| {
+            super::Cli::try_parse_from([
+                "barbacane",
+                "serve",
+                "--artifact",
+                "a.bca",
+                "--data-plane-name",
+                name,
+            ])
+        };
+        assert!(parse(&"é".repeat(128)).is_ok());
+        let err = parse(&"a".repeat(129)).expect_err("too long");
+        assert!(err.to_string().contains("128"), "{err}");
     }
 
     /// A TLS flag without `--tls-cert` is a usage error: it would set up a

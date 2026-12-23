@@ -488,7 +488,18 @@ async fn handle_message(
     data_planes_repo: &DataPlanesRepository,
     sender: &mut futures_util::stream::SplitSink<WebSocket, Message>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let msg: DataPlaneMessage = serde_json::from_str(text)?;
+    // A message the control plane cannot act on is answered with an `Error`,
+    // so the data plane learns of it; the session goes on.
+    let msg: DataPlaneMessage = match serde_json::from_str(text) {
+        Ok(msg) => msg,
+        Err(e) => {
+            let error = ControlPlaneMessage::Error {
+                message: format!("the message is not a data-plane message: {e}"),
+            };
+            sender.send(to_ws_message(&error)).await?;
+            return Ok(());
+        }
+    };
 
     match msg {
         DataPlaneMessage::Heartbeat {
@@ -497,7 +508,13 @@ async fn handle_message(
             uptime_secs,
             requests_total,
         } => {
-            check_artifact_hash(artifact_hash.as_deref())?;
+            if let Err(reason) = check_artifact_hash(artifact_hash.as_deref()) {
+                let error = ControlPlaneMessage::Error {
+                    message: format!("heartbeat refused: {reason}"),
+                };
+                sender.send(to_ws_message(&error)).await?;
+                return Ok(());
+            }
             tracing::debug!(
                 data_plane_id = %data_plane_id,
                 ?artifact_id,

@@ -242,7 +242,7 @@ The response carries the key, prefixed `bbk_`, under `key`.
 
 The data plane presents its key as `Authorization: Bearer <key>` on the WebSocket upgrade, and the control plane checks it before upgrading: an unknown or expired key, or one without the `data-plane:connect` scope, is answered `401`, and the connection holds no session. The data plane then has 10 seconds to send its registration, which names the same key. The control plane holds at most 1,024 data-plane sessions at once (`--max-sessions`, `BARBACANE_CONTROL_MAX_SESSIONS`), and at most 64 for one project (`--max-sessions-per-project`, `BARBACANE_CONTROL_MAX_SESSIONS_PER_PROJECT`), so the keys of a few projects cannot take every session; a connection past either cap is closed before it registers. A project that runs more data planes than its share needs a larger one, and the total sized to match. A data plane that sends nothing, not even its heartbeat, for three heartbeat intervals (90 seconds) is taken as gone and its session ended.
 
-Revoking a key (`DELETE /projects/{id}/api-keys/{key_id}`) ends the data plane sessions registered with it: each receives a `disconnect` message and the socket closes. Every session also rechecks its key at the heartbeat interval (30 seconds), so an expired key, or one revoked through another control-plane instance, ends the session too.
+Revoking a key (`DELETE /projects/{id}/api-keys/{key_id}`) ends the data plane sessions registered with it: each receives a `disconnect` message and the socket closes. Every session also rechecks its key at the heartbeat interval (30 seconds), so an expired key, or one revoked through another control-plane instance, ends the session too. A key's name is unique among the project's keys that are not revoked, so a new key may take a revoked one's name.
 
 The `disconnect` message says why (`API key revoked`, `API key revoked or expired`, `no message from the data plane`, `data plane removed`, `project deleted`, `control plane shutting down`) and whether the data plane registers again (`reconnect`). It does, with backoff, except after `data plane removed` and `project deleted`. The data plane also ends a session that brings it nothing for three heartbeat intervals (the control plane answers every heartbeat), and gives up a connection attempt after 10 seconds, then connects again with backoff.
 
@@ -272,7 +272,7 @@ Deploy compiled artifacts to connected data planes for zero-downtime updates.
 barbacane control deploy --project <PROJECT_ID> --artifact <ARTIFACT_ID> --wait
 ```
 
-Without `--artifact`, the project's latest artifact is deployed. `--wait` returns once every connected data plane runs it, or fails after `--timeout` seconds (120 by default).
+Without `--artifact`, the project's latest artifact is deployed. `--wait` returns once every connected data plane runs it. It fails as soon as a data plane reports refusing the deployment, naming it and why, and otherwise after `--timeout` seconds (120 by default).
 
 A deploy makes the artifact the project's deployment (`GET /projects/{id}/deployment` returns it, to the admin token or a data-plane key of the project). The control plane sends it to the connected data planes, which download it with their API key (`GET /artifacts/{id}/download` takes the admin token or the data-plane key of the artifact's project), verify its checksum, and perform a hot-reload. A data plane that registers later without it, a new replica or one that was offline, is sent it on registration.
 

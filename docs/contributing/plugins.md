@@ -390,7 +390,9 @@ log::error("something went wrong");
 // or an explicit level: log::log(log::Level::Debug, "verbose detail");
 ```
 
-### HTTP Calls (Dispatcher only)
+### HTTP Calls
+
+Middlewares and dispatchers both make HTTP calls with the `http_call` capability.
 
 ```toml
 [capabilities]
@@ -431,6 +433,13 @@ holds, with the same URLs and weights in the same order; any other list is
 refused without a request (`HttpError::Unreachable`), and the refusal is logged.
 The host keeps a rotation and per-endpoint circuit breakers only for the pools
 the loaded configurations list.
+
+`host_http_stream`, which a dispatcher imports directly, sends the upstream's
+response to the client as it arrives. The request's `timeout_ms` bounds the
+wait for the response's headers and each wait for body data, not the stream:
+one that keeps sending lasts up to 24 hours. An upstream that fails, or sends
+nothing for `timeout_ms`, before its body ends aborts the client's response
+rather than ending it as if it were complete.
 
 The host sets `Host` from the URL and owns the message framing, so it drops
 these headers when a plugin sets them, on every call, pooled or streamed:
@@ -504,12 +513,35 @@ monotonic clock in milliseconds (only differences are meaningful) and
 `clock::unix_time()` the seconds since the Unix epoch. `clock::unix_time_ms()`
 reads the milliseconds since the Unix epoch through the WASI `clock_time_get`,
 with no capability. Secrets have no SDK
-wrapper: declare `get_secret` and import `host_get_secret` directly (see
-`oidc-auth` for the `extern "C"` binding pattern).
+wrapper: declare `get_secret` and import `host_get_secret` directly.
 
 ```toml
 [capabilities]
 host_functions = ["clock_now", "get_secret"]
+```
+
+```rust
+/// The value of a secret reference such as `env://API_TOKEN`, or `None` when
+/// the gateway holds no value for it.
+#[cfg(target_arch = "wasm32")]
+fn secret(reference: &str) -> Option<String> {
+    #[link(wasm_import_module = "barbacane")]
+    extern "C" {
+        fn host_get_secret(ref_ptr: i32, ref_len: i32) -> i32;
+        fn host_secret_read_result(buf_ptr: i32, buf_len: i32) -> i32;
+    }
+    unsafe {
+        let len = host_get_secret(reference.as_ptr() as i32, reference.len() as i32);
+        if len < 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; len as usize];
+        if host_secret_read_result(buf.as_mut_ptr() as i32, len) != len {
+            return None;
+        }
+        String::from_utf8(buf).ok()
+    }
+}
 ```
 
 Secrets are resolved at gateway startup from `env://` / `file://` references, so
@@ -568,7 +600,7 @@ are not. To see what a build imports, run
 
 ### ABI version
 
-The plugin ABI is the set of exports the gateway calls (`memory`, `alloc`, `init`, and `on_request` and `on_response` or `dispatch`), the host functions above with their signatures, and the WASI functions. It has a version, `2`. The SDK macros embed it in a `barbacane_abi` custom section (a little-endian `u32`, `barbacane_plugin_sdk::ABI_VERSION`); the compiler refuses a plugin without the section or built for another version (`E1045`), and the data plane refuses it again when it loads an artifact. A plugin built with an SDK before 1.0 carries no section: rebuild it.
+The plugin ABI is the set of exports the gateway calls (`memory`, `alloc`, `init`, and `on_request` and `on_response` or `dispatch`), the host functions above with their signatures, and the WASI functions. It has a version, `2`. The SDK macros embed it in a `barbacane_abi` custom section (a little-endian `u32`, `barbacane_plugin_sdk::ABI_VERSION`); the compiler refuses a plugin without the section or built for another version (`E1045`), and the data plane refuses it again when it loads an artifact. A plugin built with an SDK before 1.0 carries no section: rebuild it. The data plane also refuses, at load, a plugin that imports a host function with another signature than the host's.
 
 A minor release may add host functions, capabilities and exports it calls when present; it keeps the version at `2`. The version changes only when a plugin built for the previous one would no longer run, which is a major release of Barbacane.
 
@@ -594,7 +626,7 @@ plugins:
 
   # Remote URL (production, CI/CD)
   jwt-auth:
-    url: https://github.com/barbacane-dev/barbacane/releases/download/v0.5.2/jwt-auth.wasm
+    url: https://github.com/barbacane-dev/barbacane/releases/download/v1.0.0/jwt-auth.wasm
     sha256: abc123...              # pins the .wasm file
     plugin_toml_sha256: def456...  # pins its plugin.toml
 ```

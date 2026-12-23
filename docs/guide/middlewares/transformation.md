@@ -73,7 +73,7 @@ x-barbacane-middlewares:
 |----------|------|---------|-------------|
 | `add` | object | `{}` | Add or overwrite query parameters. Supports variable interpolation |
 | `remove` | array | `[]` | Remove query parameters by name |
-| `rename` | object | `{}` | Rename query parameters (old-name to new-name) |
+| `rename` | object | `{}` | Rename query parameters (old-name to new-name); every copy of a repeated parameter is renamed, where it stands |
 
 #### path
 

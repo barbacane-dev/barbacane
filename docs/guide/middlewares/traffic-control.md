@@ -38,8 +38,10 @@ x-barbacane-middlewares:
 
 - `client_ip` — The client address the gateway attributes the request to: the TCP peer, or behind the gateway's `--trusted-proxies` the address they report ([client address](../../reference/cli.md#client-address)). `X-Forwarded-For` counts only when the gateway trusts the proxy that sent it, so a client cannot rotate it to get fresh buckets
 - `header:<name>` — Header value (e.g., `header:X-API-Key`). The client chooses the value, so a client can spread its requests over as many buckets as it likes; use it for limits the client is meant to scope itself, not for limits per identity
-- `context:<key>` — Context value set by an upstream middleware (e.g., `context:auth.sub`, which every authentication plugin writes and no client can supply): the source for a limit per identity
+- `context:<key>` — Context value set by an earlier middleware (e.g., `context:auth.sub`, which every authentication plugin writes and no client can supply): the source for a limit per identity. The entry must run after the authentication middleware: global middlewares run before an operation's, so a global entry reading `context:auth.sub` needs the authentication middleware before it in the global list. The compiler warns (`E1077`) when no authentication middleware runs before such an entry
 - Any static string — same limit for all requests sharing that string
+
+A request without the header or context value the key names counts under `unknown`, one bucket every such request shares.
 
 ### Response headers
 
@@ -74,6 +76,10 @@ x-barbacane-middlewares:
       quota: 100
       window: 60
       partition_key: client_ip
+  - name: oidc-auth            # sets context:auth.sub, which the next entry reads
+    config:
+      issuer_url: https://idp.example.com/realms/main
+      audience: my-api
   - name: rate-limit
     config:
       policy_name: per-user-daily
@@ -131,7 +137,7 @@ Origins can be:
 
 ### Requests from an origin not in the list
 
-A request whose `Origin` is not allowed passes through and its response carries no CORS headers, not even ones the upstream set, as the Fetch model has it: the browser refuses the response to the page, and a same-origin request (a browser sends `Origin` on every `POST`) or a non-browser client is unaffected. A preflight from such an origin is refused with `403 Forbidden`, as are preflights asking for a method or a header not in the list.
+A request whose `Origin` is not allowed, or that sends none, passes through and its response carries no CORS headers, not even ones the upstream set, and `Vary: Origin`, so a cache in front does not serve it to an allowed origin, as the Fetch model has it: the browser refuses the response to the page, and a same-origin request (a browser sends `Origin` on every `POST`) or a non-browser client is unaffected. A preflight from such an origin is refused with `403 Forbidden`, as are preflights asking for a method or a header not in the list.
 
 A preflight is judged by the CORS configuration of the operation for the method it asks about (`Access-Control-Request-Method`): when `GET` and `POST` on one path configure `cors` differently, a preflight for `POST` gets `POST`'s answer.
 
@@ -255,7 +261,7 @@ The `user_agent` field is omitted when the request had no `User-Agent` header.
 
 ## request-size-limit
 
-Rejects requests that exceed a configurable body size limit. Checks both `Content-Length` header and actual body size.
+Rejects requests that exceed a configurable body size limit. Checks both `Content-Length` header and actual body size. The gateway's `--max-body-size` (1 MiB by default) applies first, so `max_bytes` can only lower it.
 
 ```yaml
 x-barbacane-middlewares:

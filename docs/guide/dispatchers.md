@@ -282,7 +282,6 @@ The dispatcher returns RFC 9457 error responses:
 |--------|-----------|
 | 400 Bad Request | A path parameter with a `.` or `..` segment, or a header no HTTP message can carry: a name that is not a token, or a value with a control character other than tab, such as a line break a middleware copied from a decoded parameter. Neither is sent |
 | 502 Bad Gateway | Connection failed or upstream returned invalid response |
-| 503 Service Unavailable | Circuit breaker is open |
 | 504 Gateway Timeout | Request exceeded configured timeout |
 
 #### Security
@@ -620,13 +619,13 @@ x-barbacane-dispatch:
 | `access_key_id` | string | Yes | - | AWS access key ID. Supports `env://` references (e.g. `env://AWS_ACCESS_KEY_ID`) |
 | `secret_access_key` | string | Yes | - | AWS secret access key. Supports `env://` references |
 | `region` | string | Yes | - | AWS region (e.g. `us-east-1`, `eu-west-1`) |
-| `session_token` | string | No | - | Session token for temporary credentials (STS / AssumeRole / IRSA). Supports `env://` references |
+| `session_token` | string | No | - | Session token of temporary credentials. Supports `env://` references, resolved once when the gateway loads the artifact: the token is not refreshed, so temporary credentials past their expiry are refused with `403` until the next load |
 | `endpoint` | string | No | - | Custom S3-compatible endpoint URL (e.g. `https://minio.internal:9000`), optionally with a path prefix that goes before the bucket (`https://gateway.internal/storage`). When set, path-style URLs are always used |
 | `force_path_style` | boolean | No | `false` | Use path-style URLs (`s3.{region}.amazonaws.com/{bucket}/{key}`) instead of virtual-hosted style. Automatically `true` when `endpoint` is set |
 | `bucket` | string | No | - | Hard-coded bucket name. When set, `bucket_param` is ignored. Use for single-bucket routes like `/assets/{key+}` |
 | `bucket_param` | string | No | `"bucket"` | Name of the path parameter that holds the bucket |
 | `key_param` | string | No | `"key"` | Name of the path parameter that holds the object key |
-| `fallback_key` | string | No | - | Fallback object key for SPA routing. When set, a 404 on a GET request triggers a second S3 fetch with this key (e.g. `index.html`). Query parameters are stripped from the S3 request to avoid SigV4 signature errors |
+| `fallback_key` | string | No | - | Fallback object key for SPA routing. When set, a 404 on a GET or HEAD request triggers a second S3 request, with the same method, for this key (e.g. `index.html`). Query parameters are stripped from the S3 request to avoid SigV4 signature errors |
 | `query_params` | array | No | `[]` | Query parameters forwarded to S3, by name as the client writes them (e.g. `[versionId]`). They are signed with the gateway's credentials; other query parameters are dropped. Ignored when `fallback_key` is set |
 | `timeout` | number | No | `30` | Request timeout in seconds, at most 60 |
 
@@ -670,7 +669,7 @@ Use `{key+}` (greedy wildcard) to capture multi-segment S3 keys containing slash
 
 #### SPA Fallback
 
-Set `fallback_key` to serve a default object (typically `index.html`) when S3 returns a 404 on a GET request. This enables client-side routing for single-page applications:
+Set `fallback_key` to serve a default object (typically `index.html`) when S3 returns a 404 on a GET or HEAD request. This enables client-side routing for single-page applications:
 
 ```yaml
 x-barbacane-dispatch:
@@ -786,7 +785,7 @@ paths:
 #### Security
 
 - **Credentials**: Use `env://` references so secrets are never baked into spec files or compiled artifacts
-- **Session tokens**: Support for STS, AssumeRole, and IRSA (IAM Roles for Service Accounts) via `session_token`
+- **Session tokens**: `session_token` takes the token of temporary credentials, read once when the gateway loads the artifact. It is not refreshed: reload the gateway with new credentials before they expire
 - **Query parameters**: only those listed in `query_params` reach S3, signed with the gateway's credentials. By default none does, so a client cannot add `response-content-type` or `response-content-disposition` overrides, a `versionId`, or a subresource such as `acl` to a request the gateway signs
 - **Signing**: All requests are signed with AWS Signature Version 4. The signed headers are `host`, `x-amz-content-sha256`, `x-amz-date`, and `x-amz-security-token` (when a session token is present)
 - **Binary objects**: bodies travel as bytes, so images, archives and other binary objects are served as stored
@@ -852,7 +851,7 @@ Path parameters from the OpenAPI spec are substituted in the `path` template:
 Query parameters from the client request are automatically forwarded to the upstream URL:
 
 ```
-Client: GET /ws/echo?token=abc → Upstream: wss://echo.internal:8443/?token=abc
+Client: GET /ws/echo?token=abc → Upstream: wss://echo.internal:8443/ws/echo?token=abc
 ```
 
 #### Examples
@@ -920,7 +919,7 @@ Client: GET /ws/echo?token=abc → Upstream: wss://echo.internal:8443/?token=abc
 
 ### fire-and-forget
 
-Forwards the incoming request to a configured upstream URL without waiting for the result, and returns an immediate static response. Useful for webhook ingestion, async job submission, and audit trails.
+Forwards the incoming request to a configured upstream URL, discards the result, and returns a static response once the call has ended or timed out. Useful for webhook ingestion, async job submission, and audit trails.
 
 The outbound HTTP call is best-effort: if the upstream is unreachable or returns an error, the client still receives the configured response.
 
@@ -928,7 +927,7 @@ The outbound HTTP call is best-effort: if the upstream is unreachable or returns
 x-barbacane-dispatch:
   name: fire-and-forget
   config:
-    url: "http://backend:3000/ingest"
+    url: "https://backend.internal/ingest"
     response:
       status: 202
       body: '{"accepted": true}'
@@ -983,7 +982,7 @@ Because the upstream call happens synchronously in the WASM runtime, the client 
     x-barbacane-dispatch:
       name: fire-and-forget
       config:
-        url: "http://audit-service:9090/log"
+        url: "https://audit-service.internal/log"
         response:
           status: 200
           body: '{"logged": true}'

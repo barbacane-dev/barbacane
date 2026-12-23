@@ -163,7 +163,7 @@ paths:
 
 ### Dispatcher: `fire-and-forget`
 
-Forwards request to upstream (best-effort) and returns an immediate static response.
+Forwards the request to an upstream (best-effort), discards the result, and returns a static response once the call has ended or timed out.
 
 ```yaml
 x-barbacane-dispatch:
@@ -176,6 +176,19 @@ x-barbacane-dispatch:
       content_type: string #  Content-Type header (default: "application/json")
       body: string        #   Response body (default: "")
       headers: object     #   Additional response headers (default: {})
+```
+
+### Dispatcher: `lambda`
+
+Invokes an AWS Lambda function through its Function URL.
+
+```yaml
+x-barbacane-dispatch:
+  name: lambda
+  config:
+    url: string                  # Required. Lambda Function URL (https://<id>.lambda-url.<region>.on.aws/)
+    timeout: number              # Optional. Request timeout in seconds, at most 60 (default: 30)
+    pass_through_headers: boolean # Optional. Pass the request's headers to the function (default: true)
 ```
 
 ### Dispatcher: `ws-upstream`

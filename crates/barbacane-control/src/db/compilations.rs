@@ -126,30 +126,6 @@ impl CompilationsRepository {
         .await
     }
 
-    /// Mark a compilation as succeeded with the resulting artifact.
-    pub async fn mark_succeeded(
-        &self,
-        id: Uuid,
-        artifact_id: Uuid,
-        warnings: serde_json::Value,
-    ) -> Result<Option<Compilation>, sqlx::Error> {
-        sqlx::query_as::<_, Compilation>(
-            r#"
-            UPDATE compilations
-            SET status = 'succeeded', artifact_id = $2, warnings = $3, completed_at = $4
-            WHERE id = $1
-            RETURNING *
-            "#,
-        )
-        .bind(id)
-        .bind(artifact_id)
-        .bind(&warnings)
-        .bind(Utc::now())
-        .fetch_optional(&self.pool)
-        .await
-        .inspect(|_| crate::metrics::metrics().compilation(true))
-    }
-
     /// Mark a compilation as failed with errors.
     pub async fn mark_failed(
         &self,
