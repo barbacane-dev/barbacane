@@ -5,17 +5,25 @@ name: Sign & SBOM
 # signing keys (#87, option A).
 #
 # Called only by release.yml, from a `v*` tag, with the digests of the images
-# it pushed and before it tags them. The certificate names this file at that
+# it pushed (one input per image) and before it tags them. The certificate names this file at that
 # tag, which is the identity docs/reference/configuration.md tells users to
 # verify. To sign again, re-run the release's Sign & SBOM job.
 
 on:
   workflow_call:
     inputs:
-      images:
+      barbacane:
         description: >-
-          The digests to sign, as release.yml's Create Multi-arch Indexes
-          outputs them: {"<image>": {"index", "amd64", "arm64"}, ...}
+          The image's digests, as release.yml's Create Multi-arch Indexes
+          outputs them: {"index", "amd64", "arm64"}
+        required: true
+        type: string
+      barbacane-control:
+        description: As `barbacane`, for barbacane-control
+        required: true
+        type: string
+      barbacane-standalone:
+        description: As `barbacane`, for barbacane-standalone
         required: true
         type: string
     secrets:
@@ -70,14 +78,14 @@ jobs:
           IMAGE: ${{ matrix.image }}
           OWNER: ${{ github.repository_owner }}
           COSIGN_YES: "true"
-          IMAGES: ${{ inputs.images }}
+          DIGESTS: ${{ inputs[matrix.image] }}
         run: |
           set -euo pipefail
           digest() {
             local value
-            value=$(jq -r --arg image "$IMAGE" --arg kind "$1" '.[$image][$kind] // empty' <<<"$IMAGES")
+            value=$(jq -r --arg kind "$1" '.[$kind] // empty' <<<"$DIGESTS")
             if ! [[ "$value" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-              echo "::error::no $1 digest for $IMAGE in the images input" >&2
+              echo "::error::no $1 digest in the $IMAGE input" >&2
               exit 1
             fi
             echo "$value"

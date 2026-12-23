@@ -292,8 +292,9 @@ jobs:
           retention-days: 7
 
   # The multi-arch index of each image, pushed by digest to both registries.
-  # Its output `images` maps each image to the digests of its index and of the
-  # image of each platform: {"barbacane": {"index", "amd64", "arm64"}, ...}.
+  # One output per image, the digests of its index and of the image of each
+  # platform: {"index", "amd64", "arm64"}. Only digests: GitHub drops a job
+  # output that holds a secret's value, and an image name can be one.
   create-manifests:
     name: Create Multi-arch Indexes
     needs: [validate-version, build-containers, approve]
@@ -304,7 +305,9 @@ jobs:
       contents: read
       packages: write
     outputs:
-      images: ${{ steps.index.outputs.images }}
+      barbacane: ${{ steps.index.outputs.barbacane }}
+      barbacane-control: ${{ steps.index.outputs.barbacane-control }}
+      barbacane-standalone: ${{ steps.index.outputs.barbacane-standalone }}
     steps:
       - name: Download the digests
         uses: actions/download-artifact@v8
@@ -334,7 +337,6 @@ jobs:
           OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
-          images='{}'
           for image in barbacane barbacane-control barbacane-standalone; do
             amd64=$(cat "digests/digests-amd64/$image")
             arm64=$(cat "digests/digests-arm64/$image")
@@ -359,11 +361,11 @@ jobs:
                 exit 1
               fi
             done
-            images=$(jq -c --arg image "$image" --arg index "$index" --arg amd64 "$amd64" --arg arm64 "$arm64" \
-              '.[$image] = {index: $index, amd64: $amd64, arm64: $arm64}' <<<"$images")
+            digests=$(jq -nc --arg index "$index" --arg amd64 "$amd64" --arg arm64 "$arm64" \
+              '{index: $index, amd64: $amd64, arm64: $arm64}')
+            echo "$image: $digests"
+            echo "$image=$digests" >> "$GITHUB_OUTPUT"
           done
-          echo "$images" | jq .
-          echo "images=$images" >> "$GITHUB_OUTPUT"
 
   # Keyless (Sigstore) signing + CycloneDX SBOM attestation of the release images.
   sign-and-sbom:
@@ -375,7 +377,9 @@ jobs:
       id-token: write
     uses: ./.github/workflows/sign-and-sbom.yml
     with:
-      images: ${{ needs.create-manifests.outputs.images }}
+      barbacane: ${{ needs.create-manifests.outputs.barbacane }}
+      barbacane-control: ${{ needs.create-manifests.outputs.barbacane-control }}
+      barbacane-standalone: ${{ needs.create-manifests.outputs.barbacane-standalone }}
     # Only the registry credentials it declares, while they are repository
     # secrets; once they live in the `release` environment, the called job
     # reads them there. GITHUB_TOKEN is provided to called workflows
@@ -418,7 +422,7 @@ jobs:
         id: platform
         env:
           REPO: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
-          INDEX: ${{ fromJSON(needs.create-manifests.outputs.images)[matrix.image].index }}
+          INDEX: ${{ fromJSON(needs.create-manifests.outputs[matrix.image]).index }}
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
@@ -482,13 +486,22 @@ jobs:
         env:
           VERSION: ${{ steps.tag.outputs.version }}
           OWNER: ${{ github.repository_owner }}
-          IMAGES: ${{ needs.create-manifests.outputs.images }}
+          DIGESTS_BARBACANE: ${{ needs.create-manifests.outputs.barbacane }}
+          DIGESTS_CONTROL: ${{ needs.create-manifests.outputs.barbacane-control }}
+          DIGESTS_STANDALONE: ${{ needs.create-manifests.outputs.barbacane-standalone }}
         run: |
           set -euo pipefail
+          digests() {
+            case "$1" in
+              barbacane) echo "$DIGESTS_BARBACANE" ;;
+              barbacane-control) echo "$DIGESTS_CONTROL" ;;
+              barbacane-standalone) echo "$DIGESTS_STANDALONE" ;;
+            esac
+          }
           for registry in "ghcr.io/$OWNER" docker.io/barbacane; do
             for image in barbacane barbacane-control barbacane-standalone; do
               for kind in index amd64 arm64; do
-                digest=$(jq -r --arg image "$image" --arg kind "$kind" '.[$image][$kind] // empty' <<<"$IMAGES")
+                digest=$(digests "$image" | jq -r --arg kind "$kind" '.[$kind] // empty')
                 if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
                   echo "::error::no $kind digest for $image"
                   exit 1
@@ -842,11 +855,20 @@ jobs:
         env:
           VERSION: ${{ steps.tag.outputs.version }}
           OWNER: ${{ github.repository_owner }}
-          IMAGES: ${{ needs.create-manifests.outputs.images }}
+          DIGESTS_BARBACANE: ${{ needs.create-manifests.outputs.barbacane }}
+          DIGESTS_CONTROL: ${{ needs.create-manifests.outputs.barbacane-control }}
+          DIGESTS_STANDALONE: ${{ needs.create-manifests.outputs.barbacane-standalone }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          digests() {
+            case "$1" in
+              barbacane) echo "$DIGESTS_BARBACANE" ;;
+              barbacane-control) echo "$DIGESTS_CONTROL" ;;
+              barbacane-standalone) echo "$DIGESTS_STANDALONE" ;;
+            esac
+          }
           # An alias moves only to the newest stable release it covers, so a
           # patch of an older line (1.0.2 after 1.1.0) leaves `latest` and
           # `1` where they are.
@@ -868,7 +890,7 @@ jobs:
           fi
           for registry in "ghcr.io/$OWNER" docker.io/barbacane; do
             for image in barbacane barbacane-control barbacane-standalone; do
-              digest=$(jq -r --arg image "$image" '.[$image].index // empty' <<<"$IMAGES")
+              digest=$(digests "$image" | jq -r '.index // empty')
               if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
                 echo "::error::no index digest for $image"
                 exit 1
