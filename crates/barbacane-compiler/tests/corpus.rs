@@ -893,6 +893,7 @@ paths:
 fn published_specs_read_as_libyaml_reads_them() {
     use barbacane_compiler::yaml::differential::{classify, compare};
 
+    let mut unknown = Vec::new();
     for path in corpus() {
         let text = std::fs::read_to_string(&path).expect("read spec");
         let ours = barbacane_compiler::yaml::from_str::<Value>(&text);
@@ -901,8 +902,15 @@ fn published_specs_read_as_libyaml_reads_them() {
             None => {}
             Some(difference) => match classify(&text, &difference) {
                 Some(class) => eprintln!("{}: known: {}", path.display(), class.name),
-                None => eprintln!("{}: UNKNOWN DIFFERENCE: {difference:?}", path.display()),
+                None => unknown.push(format!("{}: {difference:?}", path.display())),
             },
         }
     }
+    // A difference no known class explains is a finding: add or widen a
+    // class, or fix the reader.
+    assert!(
+        unknown.is_empty(),
+        "specs read differently than libyaml reads them:\n{}",
+        unknown.join("\n")
+    );
 }
