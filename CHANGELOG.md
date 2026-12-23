@@ -61,6 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **vacuum ruleset**: `barbacane-dispatch-has-config` is removed: it refused a dispatch without `config`, which the compiler accepts, and `barbacane-dispatch-config-valid` already reports a missing `config` a plugin needs. `barbacane-no-plaintext-upstream` reports what the compiler refuses with `E1031`: the URL fields of every dispatcher and middleware entry, global ones included, in any letter case, `nats://` URLs, and `kafka` brokers without `tls: true`; it checked only `http-upstream` and `ws-upstream` URLs.
 - **plugin runtime**: a field a later 1.x SDK adds to `Request` or `Response` keeps its value through a middleware built with an earlier SDK, which leaves it out of the JSON it returns; the gateway took a middleware's output whole. The compatibility tests also run the 1.0 plugin fixtures as 1.0.0 built them, not only rebuilt with the current SDK.
 - **ci**: a change to `docs/guide` or `docs/reference` runs the tests that compare them with the code; a page `SUMMARY.md` names that does not exist fails the book build; the pull-request coverage job fails under 80% unit line coverage; a failing benchmark run fails its step; a newer push to a pull request cancels its running CI; and `barbacane-test` rebuilds a fixture plugin when its sources change, not only when it is missing.
+- **ci**: the book's links between its pages, and their anchors, are checked (lychee, offline) after the book is built.
 
 ## [1.0.0] - 2026-12-22
 

@@ -193,6 +193,18 @@ if $have_vacuum && ($full || touches '^crates/barbacane-control/openapi'); then
     --ruleset crates/barbacane-control/openapi-ruleset.yaml crates/barbacane-control/openapi.yaml
 fi
 
+if $full || touches '^docs/|^book\.toml$'; then
+  if command -v mdbook >/dev/null && command -v lychee >/dev/null; then
+    book_links() {
+      mdbook build >/dev/null
+      lychee --offline --include-fragments --no-progress book/
+    }
+    step "book and its links" book_links
+  else
+    echo "mdbook or lychee not installed: the book's links are checked in CI only"
+  fi
+fi
+
 # The gateway suite runs the prebuilt data-plane binary and the plugins' WASM.
 gateway_tests=()
 if $full; then

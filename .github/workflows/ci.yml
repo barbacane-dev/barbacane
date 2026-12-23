@@ -1068,6 +1068,21 @@ jobs:
       - name: Build the book
         run: mdbook build
 
+      # The links between the book's pages and their anchors. External links
+      # are not fetched.
+      - name: Check the book's links
+        env:
+          LYCHEE_VERSION: 0.24.2
+          LYCHEE_SHA256: 73657a111819a30c47c08352896796f23d64e4eb2b3ed39b6d32149241566fc5
+        run: |
+          set -euo pipefail
+          archive="lychee-x86_64-unknown-linux-musl"
+          curl -fsSL -o lychee.tar.gz \
+            "https://github.com/lycheeverse/lychee/releases/download/lychee-v${LYCHEE_VERSION}/${archive}.tar.gz"
+          echo "${LYCHEE_SHA256}  lychee.tar.gz" | sha256sum --check --strict
+          tar -xzf lychee.tar.gz "${archive}/lychee"
+          "./${archive}/lychee" --offline --include-fragments --no-progress book/
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
