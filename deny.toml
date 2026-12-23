@@ -4,6 +4,8 @@
 # CI runs the full `cargo deny check` (advisories + licenses + bans + sources).
 
 [advisories]
+# A yanked crate is refused: its publisher withdrew it.
+yanked = "deny"
 ignore = [
     # paste unmaintained; a proc-macro used at compile time only, pulled by
     # cel-interpreter in the cel plugin. No runtime code, no safe replacement.
@@ -39,8 +41,6 @@ ignore = [
 # Apache-2.0 OR LGPL-2.1-or-later) are satisfied by the permissive alternative
 # below, so GPL/LGPL do not need to be allowed.
 allow = [
-    # Barbacane's own crates; the plugin SDK crates are MIT OR Apache-2.0.
-    "AGPL-3.0-only",
     "0BSD",
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
@@ -59,6 +59,15 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.9
+# Barbacane's own published crates are AGPL-3.0-only; the plugin SDK crates are
+# MIT OR Apache-2.0. A third-party crate under AGPL-3.0-only is refused.
+exceptions = [
+    { allow = ["AGPL-3.0-only"], crate = "barbacane" },
+    { allow = ["AGPL-3.0-only"], crate = "barbacane-compiler" },
+    { allow = ["AGPL-3.0-only"], crate = "barbacane-control" },
+    { allow = ["AGPL-3.0-only"], crate = "barbacane-telemetry" },
+    { allow = ["AGPL-3.0-only"], crate = "barbacane-wasm" },
+]
 # Workspace members that are not published (publish = false) are not
 # license-checked; the published ones are, against the list above.
 private = { ignore = true }
