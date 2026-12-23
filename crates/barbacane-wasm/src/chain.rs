@@ -179,7 +179,11 @@ pub fn execute_on_request_with_metrics(
                                 false,
                             );
                         }
-                        current_request = new_request;
+                        current_request = crate::body_access::keep_later_fields(
+                            &current_request,
+                            new_request,
+                            crate::body_access::REQUEST_FIELDS_AFTER_1_0,
+                        );
                         // Get context modifications from the middleware
                         current_context = instance.get_context();
                     }
@@ -299,7 +303,11 @@ pub fn execute_on_response_with_metrics(
                 }
                 let output = instance.take_output();
                 if !output.is_empty() {
-                    current_response = output;
+                    current_response = crate::body_access::keep_later_fields(
+                        &current_response,
+                        output,
+                        crate::body_access::RESPONSE_FIELDS_AFTER_1_0,
+                    );
                 }
             }
             Err(e) => {

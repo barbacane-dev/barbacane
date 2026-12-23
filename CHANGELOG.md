@@ -59,6 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **compiler**: `E1043` refuses a `barbacane` import that is not one of the gateway's host functions, such as a misspelled name; it compiled, and the data plane refused the artifact when it loaded it.
 - **compiler**, **data plane**: a property one `allOf` member marks `readOnly` is not required of a request when the `required` list is in a definition another member reaches by `$ref`; only `required` lists written in the composition were pruned. The definition keeps its requirement for its other uses.
 - **vacuum ruleset**: `barbacane-dispatch-has-config` is removed: it refused a dispatch without `config`, which the compiler accepts, and `barbacane-dispatch-config-valid` already reports a missing `config` a plugin needs. `barbacane-no-plaintext-upstream` reports what the compiler refuses with `E1031`: the URL fields of every dispatcher and middleware entry, global ones included, in any letter case, `nats://` URLs, and `kafka` brokers without `tls: true`; it checked only `http-upstream` and `ws-upstream` URLs.
+- **plugin runtime**: a field a later 1.x SDK adds to `Request` or `Response` keeps its value through a middleware built with an earlier SDK, which leaves it out of the JSON it returns; the gateway took a middleware's output whole. The compatibility tests also run the 1.0 plugin fixtures as 1.0.0 built them, not only rebuilt with the current SDK.
 
 ## [1.0.0] - 2026-12-22
 

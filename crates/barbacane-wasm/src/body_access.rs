@@ -10,6 +10,44 @@
 
 use crate::instance::PluginInstance;
 
+/// The request fields the SDK serializes beyond those of 1.0 (`method`,
+/// `path`, `query`, `headers`, `client_ip`, `path_params`,
+/// `wildcard_params`). A middleware built with an earlier SDK leaves them out
+/// of its output, so they keep their value from its input. A field added to
+/// `Request` must be listed here.
+pub(crate) const REQUEST_FIELDS_AFTER_1_0: &[&str] = &[];
+
+/// The response fields the SDK serializes beyond those of 1.0 (`status`,
+/// `headers`), kept the same way. A field added to `Response` must be listed
+/// here.
+pub(crate) const RESPONSE_FIELDS_AFTER_1_0: &[&str] = &[];
+
+/// `output` with each of `later` that `previous` holds and `output` leaves
+/// out taken from `previous`. A plugin built with an SDK that lacks a field
+/// drops it when it rewrites the JSON; one that has it writes it.
+pub(crate) fn keep_later_fields(previous: &[u8], output: Vec<u8>, later: &[&str]) -> Vec<u8> {
+    if later.is_empty() {
+        return output;
+    }
+    let (Ok(serde_json::Value::Object(previous)), Ok(serde_json::Value::Object(mut written))) = (
+        serde_json::from_slice::<serde_json::Value>(previous),
+        serde_json::from_slice::<serde_json::Value>(&output),
+    ) else {
+        return output;
+    };
+    let mut kept = false;
+    for field in later {
+        if let (Some(value), false) = (previous.get(*field), written.contains_key(*field)) {
+            written.insert((*field).to_string(), value.clone());
+            kept = true;
+        }
+    }
+    if !kept {
+        return output;
+    }
+    serde_json::to_vec(&serde_json::Value::Object(written)).unwrap_or(output)
+}
+
 /// Holds the split state: body-less JSON metadata and the raw body bytes.
 ///
 /// Created once before the middleware chain runs. The body is only injected
@@ -61,7 +99,8 @@ impl BodyAccessControl {
         body_access: bool,
     ) {
         if !output.is_empty() {
-            self.metadata_json = output;
+            self.metadata_json =
+                keep_later_fields(&self.metadata_json, output, REQUEST_FIELDS_AFTER_1_0);
         }
         if body_access {
             // Plugin called host_body_set or host_body_clear → update held body.
@@ -85,6 +124,70 @@ impl BodyAccessControl {
 
 #[cfg(test)]
 mod tests {
+    use super::{keep_later_fields, REQUEST_FIELDS_AFTER_1_0, RESPONSE_FIELDS_AFTER_1_0};
+
+    /// A field the SDK gained after 1.0 keeps its value through a middleware
+    /// whose output leaves it out, as one built with an earlier SDK does; an
+    /// output that writes it wins.
+    #[test]
+    fn a_later_field_survives_an_output_that_leaves_it_out() {
+        let previous = br#"{"method":"GET","trace":"abc"}"#;
+        let kept = keep_later_fields(previous, br#"{"method":"POST"}"#.to_vec(), &["trace"]);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&kept).unwrap(),
+            json!({"method": "POST", "trace": "abc"})
+        );
+        let written = br#"{"method":"POST","trace":"new"}"#.to_vec();
+        assert_eq!(
+            keep_later_fields(previous, written.clone(), &["trace"]),
+            written
+        );
+        // A field the 1.0 SDK writes is the output's, present or not.
+        let output = br#"{"method":"POST"}"#.to_vec();
+        assert_eq!(keep_later_fields(previous, output.clone(), &[]), output);
+    }
+
+    /// The lists name exactly the fields the SDK serializes beyond 1.0's, so
+    /// a field added to `Request` or `Response` must be listed to be kept.
+    #[test]
+    fn the_later_field_lists_match_what_the_sdk_serializes() {
+        use barbacane_plugin_sdk::prelude::{Request, Response};
+        let keys = |value: serde_json::Value| -> std::collections::BTreeSet<String> {
+            value.as_object().unwrap().keys().cloned().collect()
+        };
+        // Every field set, so none is skipped as empty.
+        let request: Request = serde_json::from_value(json!({
+            "method": "GET", "path": "/", "query": "q", "headers": {}, "client_ip": "",
+            "path_params": {}, "wildcard_params": ["rest"]
+        }))
+        .unwrap();
+        let request_1_0 = [
+            "method",
+            "path",
+            "query",
+            "headers",
+            "client_ip",
+            "path_params",
+            "wildcard_params",
+        ];
+        assert_eq!(
+            keys(serde_json::to_value(&request).unwrap()),
+            request_1_0
+                .iter()
+                .chain(REQUEST_FIELDS_AFTER_1_0)
+                .map(|f| f.to_string())
+                .collect()
+        );
+        let response = Response::new(200);
+        assert_eq!(
+            keys(serde_json::to_value(&response).unwrap()),
+            ["status", "headers"]
+                .iter()
+                .chain(RESPONSE_FIELDS_AFTER_1_0)
+                .map(|f| f.to_string())
+                .collect()
+        );
+    }
     use super::*;
     use serde_json::json;
 

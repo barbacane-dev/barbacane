@@ -602,7 +602,7 @@ are not. To see what a build imports, run
 
 The plugin ABI is the set of exports the gateway calls (`memory`, `alloc`, `init`, and `on_request` and `on_response` or `dispatch`), the host functions above with their signatures, and the WASI functions. It has a version, `2`. The SDK macros embed it in a `barbacane_abi` custom section (a little-endian `u32`, `barbacane_plugin_sdk::ABI_VERSION`); the compiler refuses a plugin without the section or built for another version (`E1045`), and the data plane refuses it again when it loads an artifact. A plugin built with an SDK before 1.0 carries no section: rebuild it. The data plane also refuses, at load, a plugin that imports a host function with another signature than the host's.
 
-A minor release may add host functions, capabilities and exports it calls when present; it keeps the version at `2`. The version changes only when a plugin built for the previous one would no longer run, which is a major release of Barbacane.
+A minor release may add host functions, capabilities and exports it calls when present, and fields to `Request` and `Response`; it keeps the version at `2`. A middleware built with an earlier 1.x SDK leaves a field it does not know out of the JSON it returns, and the gateway keeps that field's value from what the middleware received. The version changes only when a plugin built for the previous one would no longer run, which is a major release of Barbacane.
 
 ### Deprecated host functions
 
