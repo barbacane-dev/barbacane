@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.1-rc.1] - 2026-12-23
+
+The first release candidate of 1.0.1, with the fixes the review of 1.0.0 found in the compiler, the data and control planes, the plugin runtime, the CLI and the official plugins, and a release workflow that tags images only once they are scanned and signed. A spec that compiles with 1.0.0 compiles as it is, unless its configuration compiled and then refused or failed requests: `E1023`, `E1035`, `E1043` and `E1045` refuse those now. `E1072` warns in more cases, and `E1077` is a new warning. An artifact compiled by 1.0.0 loads as it is, unless it holds a plugin that failed every request it handled.
+
 ### Added
 
 - **plugin schemas**: the formats `credential-location` (a field saying `header` or `query`) and `query-param-name` mark where an authentication plugin reads its credential, so the compiler compares that place with the security scheme's. `apikey-auth` declares them on `key_location` and `query_param`.
@@ -1608,7 +1612,8 @@ Headline: AI gateway extensions land — caller-owned model, glob-based dynamic 
 - Comprehensive documentation
 - GitHub Actions CI
 
-[Unreleased]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/barbacane-dev/barbacane/compare/v1.0.1-rc.1...HEAD
+[1.0.1-rc.1]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0...v1.0.1-rc.1
 [1.0.0]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.13...v1.0.0
 [1.0.0-rc.13]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.12...v1.0.0-rc.13
 [1.0.0-rc.12]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.11...v1.0.0-rc.12
