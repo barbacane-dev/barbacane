@@ -372,6 +372,16 @@ impl TestGateway {
         Self::create_gateway_with_args(&[spec_path], false, &[], true, env, true).await
     }
 
+    /// Create a TestGateway with extra CLI arguments and extra environment
+    /// variables on the data-plane child process.
+    pub async fn from_spec_with_args_and_env(
+        spec_path: &str,
+        extra_args: &[&str],
+        env: &[(&str, &str)],
+    ) -> Result<Self, TestError> {
+        Self::create_gateway_with_args(&[spec_path], false, extra_args, true, env, true).await
+    }
+
     /// Create a TestGateway with the plugin SSRF guard ACTIVE (internal egress
     /// blocked). Use this for SSRF tests; the default constructors allow internal
     /// egress so tests can reach loopback mock upstreams.
