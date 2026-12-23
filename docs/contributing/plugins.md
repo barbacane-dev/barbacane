@@ -870,7 +870,9 @@ You're using a host function not declared in `plugin.toml`. Add it to `capabilit
 The plugin imports a function the gateway does not provide, usually a WASI
 function such as `fd_close` or `args_get` pulled in by the standard library on
 `wasm32-wasip1`. Build for `wasm32-unknown-unknown`, or remove the code that
-needs it; see [WASI](#wasi) for the supported set.
+needs it; see [WASI](#wasi) for the supported set. A `barbacane` import that is
+not one of the host functions above, such as a misspelled name, fails the same
+way.
 
 ## Distributing Plugins
 

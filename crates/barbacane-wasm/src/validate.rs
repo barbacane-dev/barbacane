@@ -59,6 +59,32 @@ pub const WASI_IMPORTS: [&str; 7] = [
     "proc_exit",
 ];
 
+/// The host functions every plugin may import without a capability: the
+/// output and the request/response body side channel, which the manifest's
+/// `body_access` flag governs.
+pub const CORE_IMPORTS: [&str; 5] = [
+    "host_set_output",
+    "host_body_len",
+    "host_body_read",
+    "host_body_set",
+    "host_body_clear",
+];
+
+/// Every host function the gateway provides in the `barbacane` module: the
+/// core imports and those of every capability. The compiler's
+/// `barbacane_compiler::wasi::HOST_FUNCTIONS` holds the same set.
+pub fn host_functions() -> std::collections::BTreeSet<&'static str> {
+    CORE_IMPORTS
+        .into_iter()
+        .chain(
+            crate::manifest::KNOWN_CAPABILITIES
+                .iter()
+                .flat_map(|capability| crate::manifest::capability_to_imports(capability))
+                .copied(),
+        )
+        .collect()
+}
+
 /// Refuse a module that imports anything the host does not provide: a function
 /// from a module other than `barbacane` and [`WASI_MODULE`], or a WASI function
 /// outside [`WASI_IMPORTS`].
@@ -89,16 +115,7 @@ pub fn validate_imports(
     // Build the set of allowed imports
     let mut allowed: HashSet<&str> = HashSet::new();
 
-    // Core ABI functions are always allowed — they are part of the plugin
-    // contract (output + the request/response body side-channel governed by the
-    // manifest `body_access` flag), not capability-gated host functions.
-    for core in [
-        "host_set_output",
-        "host_body_len",
-        "host_body_read",
-        "host_body_set",
-        "host_body_clear",
-    ] {
+    for core in CORE_IMPORTS {
         allowed.insert(core);
     }
 
