@@ -742,9 +742,29 @@ jobs:
         env:
           VERSION: ${{ steps.tag.outputs.version }}
           OWNER: ${{ github.repository_owner }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          aliases=(latest "${VERSION%.*}" "${VERSION%%.*}")
+          # An alias moves only to the newest stable release it covers, so a
+          # patch of an older line (1.0.2 after 1.1.0) leaves `latest` and
+          # `1` where they are.
+          stable=$(gh release list --limit 1000 --exclude-drafts --exclude-pre-releases \
+            --json tagName --jq '.[].tagName' | sed -n 's/^v\([0-9]*\.[0-9]*\.[0-9]*\)$/\1/p')
+          # The newest stable version starting with the literal prefix $1.
+          newest() {
+            while read -r version; do
+              if [[ "$version" == "$1"* ]]; then echo "$version"; fi
+            done <<<"$stable" | sort -V | tail -1
+          }
+          aliases=()
+          [ "$(newest '')" = "$VERSION" ] && aliases+=(latest)
+          [ "$(newest "${VERSION%%.*}.")" = "$VERSION" ] && aliases+=("${VERSION%%.*}")
+          [ "$(newest "${VERSION%.*}.")" = "$VERSION" ] && aliases+=("${VERSION%.*}")
+          if [ ${#aliases[@]} -eq 0 ]; then
+            echo "$VERSION is not the newest stable release of any alias; none moves"
+            exit 0
+          fi
           for registry in "ghcr.io/$OWNER" docker.io/barbacane; do
             for image in barbacane barbacane-control barbacane-standalone; do
               source="$registry/$image:$VERSION"

@@ -25,6 +25,8 @@ jobs:
     name: Move Latest
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Moving `latest` waits for a release approver, as a release does.
+    environment: release-approval
     permissions:
       contents: read
       packages: write

@@ -67,6 +67,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **plugin SDK**: the `barbacane-plugin-macros` crate example derives `serde::Deserialize`, which a plugin needs for the macros to read its configuration; the crate examples of the SDK and the macros are compiled as doctests, where they were ignored.
 - **release**: Preflight requires the tagged commit's CI run to have run and passed Clippy, Build, the unit, control-plane, plugin, integration and security tests; it accepted a run that skipped them. `checksums.txt` lists each binary once (each `barbacane-control` binary was listed twice), a plugin that builds no `.wasm` fails the release, and the build artifacts are kept for 7 days, so a release approved a day after its tag still finds them.
 - **supply chain**: `cargo deny` allows AGPL-3.0-only for Barbacane's own crates only, so a third-party crate under it is refused, and it refuses a yanked crate. `pin-project-lite` moves from the yanked 0.2.17 to 0.2.19.
+- **release**: Move Aliases moves `latest`, `X` and `X.Y` only to the newest stable release each covers, so a patch of an older line leaves `latest` where it is; Move Latest waits for a release approver.
 
 ## [1.0.0] - 2026-12-22
 
