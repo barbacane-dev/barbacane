@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **release**: `plugin-checksums.txt` lists each official plugin's `.plugin.toml` beside its `.wasm`, so a manifest can take both of its pins, `sha256` and `plugin_toml_sha256`, from the release. It listed the `.wasm` files only.
+
 ## [1.0.1-rc.2] - 2026-12-23
 
 The first published release candidate of 1.0.1, with the fixes the review of 1.0.0 found in the compiler, the data and control planes, the plugin runtime, the CLI and the official plugins, and a release workflow that tags images only once they are scanned and signed. A spec that compiles with 1.0.0 compiles as it is, unless its configuration compiled and then refused or failed requests: `E1023`, `E1035`, `E1043` and `E1045` refuse those now. `E1072` warns in more cases, and `E1077` is a new warning. An artifact compiled by 1.0.0 loads as it is, unless it holds a plugin that failed every request it handled. The `v1.0.1-rc.1` tag has no release: its release run stopped before tagging an image or publishing anything.
