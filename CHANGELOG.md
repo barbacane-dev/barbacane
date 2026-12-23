@@ -57,6 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **cache**: a cacheable response up to 8 MiB is stored and served whole, and a larger one passes through unstored, as the caching guide says; a response over a few MiB answered `500`.
 - **compiler**: a relative WAF `ruleset` is read from the folder of the spec that declares `x-barbacane-waf`; in a build of several specs it was read from the first spec's folder, whichever spec declared it.
 - **compiler**: `E1043` refuses a `barbacane` import that is not one of the gateway's host functions, such as a misspelled name; it compiled, and the data plane refused the artifact when it loaded it.
+- **compiler**, **data plane**: a property one `allOf` member marks `readOnly` is not required of a request when the `required` list is in a definition another member reaches by `$ref`; only `required` lists written in the composition were pruned. The definition keeps its requirement for its other uses.
 
 ## [1.0.0] - 2026-12-22
 
