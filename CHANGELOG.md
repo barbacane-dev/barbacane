@@ -51,6 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **docs**: a `cel` expression is parsed when the plugin starts; the guide says so, and that `barbacane check` reports one that does not parse.
 - **compiler**: an AsyncAPI operation's own `security` applies as well as its server's (AsyncAPI 3.0): its requirement pairs each of the server's alternatives with each of the operation's schemes. It was ignored, so an operation declaring a credential only there compiled as requiring nothing; `E1032`, `E1033` and `E1035` now apply to it.
 - **compiler**: `E1035` refuses an operation whose `security` alternatives send their credentials in a place two authentication middlewares of the chain read, such as an identity provider's token and an application's token in `Authorization` with `oidc-auth` and `oauth2-auth`: both ran on the one token, each refused the other's, and only a token both accepted passed. One middleware reading the place for every alternative, and one requirement chained through two middlewares, still compile; AsyncAPI server alternatives get the same check.
+- **oidc-auth**: once `jwks_refresh_seconds` has passed, a provider that cannot be reached leaves the discovery document and the JWKS held serving until they are twice `jwks_refresh_seconds` old, with a warning in the log; every request answered `503`. While one request fetches them again the others use the copy, and a failed fetch is remembered for 10 seconds, so the requests during an outage no longer each wait on the provider.
 
 ## [1.0.0] - 2026-12-22
 

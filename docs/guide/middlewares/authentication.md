@@ -214,7 +214,7 @@ x-barbacane-middlewares:
 | `required_scopes` | string | - | Space-separated required scopes |
 | `issuer_override` | string | - | Override expected `iss` claim (for split-network setups like Docker). Empty means unset, so an `env://` reference to an empty variable falls back to the discovery issuer. The discovery document must name `issuer_url` (OpenID Connect Discovery 4.3) or this issuer, a trailing `/` aside; a document naming another is not used, and tokens are refused as when discovery fails |
 | `clock_skew_seconds` | integer | `60` | Clock skew tolerance for `exp`/`nbf` validation |
-| `jwks_refresh_seconds` | integer | `300` | How long the discovery document and the JWKS are kept, shared by every request, before they are fetched again (seconds) |
+| `jwks_refresh_seconds` | integer | `300` | How long the discovery document and the JWKS are used, shared by every request, before they are fetched again (seconds); see [Provider outages](#provider-outages) |
 | `timeout` | float | `5.0` | HTTP timeout for discovery and JWKS calls (seconds), at most 60 |
 | `allow_query_token` | boolean | `false` | Allow token extraction from the `access_token` query parameter ([RFC 6750 §2.3](https://datatracker.ietf.org/doc/html/rfc6750#section-2.3)); the parameter is removed from the query sent upstream. Use with caution — tokens in URLs risk leaking via logs and referer headers. |
 | `groups_claim` | string | - | Claim the consumer groups come from, in place of `scope`: a name (`roles`) or a JSON Pointer to a nested claim (`/realm_access/roles`) |
@@ -224,12 +224,18 @@ x-barbacane-middlewares:
 
 1. Extracts the Bearer token from the `Authorization` header (or from the `access_token` query parameter if `allow_query_token` is enabled and no header is present)
 2. Parses the JWT header to determine the signing algorithm and key ID (`kid`)
-3. Fetches `{issuer_url}/.well-known/openid-configuration` (cached)
-4. Fetches the JWKS endpoint from the discovery document (cached with TTL)
+3. Fetches `{issuer_url}/.well-known/openid-configuration` (cached for `jwks_refresh_seconds`)
+4. Fetches the JWKS endpoint from the discovery document (cached for `jwks_refresh_seconds`); a token whose `kid` the JWKS lacks fetches it again, at most once every 10 seconds
 5. Finds the matching public key by `kid` (or `kty`/`use` fallback); a token whose header lists `crit` extensions is rejected (RFC 7515 section 4.1.11)
 6. Verifies the signature using `host_verify_signature` (RS256/RS384/RS512, ES256/ES384, ML-DSA-44/65/87). A JWKS key of type `AKP` (RFC 9964) verifies only the ML-DSA parameter set its `alg` names; one without `alg` verifies no token
 7. Validates claims: `iss`, `aud`, `exp` (required), `nbf`
 8. Checks required scopes (if configured)
+
+### Provider outages
+
+Once `jwks_refresh_seconds` has passed, the first request fetches the document again while the others keep using the copy held. When the fetch fails, the copy keeps serving until it is twice `jwks_refresh_seconds` old, the data plane logs a warning, and no request fetches again for 10 seconds. With no copy held, a failed fetch answers `503`, and so does every request in the next 10 seconds, without a fetch.
+
+A key the provider removes from its JWKS is therefore still accepted while the provider cannot be reached, for up to twice `jwks_refresh_seconds` after the copy was fetched (10 minutes at the default). When the provider can be reached, the removal is learned at the next fetch, at most `jwks_refresh_seconds` later. A lower `jwks_refresh_seconds` shortens both, and with them how long a copy serves through an outage.
 
 ### Context headers
 
@@ -244,7 +250,7 @@ Sets headers for downstream:
 
 - `401 Unauthorized` — Missing token, invalid token, expired token, token without `exp`, bad signature, unknown issuer
 - `403 Forbidden` — Token lacks required scopes
-- `503 Service Unavailable` (`urn:barbacane:error:oidc-unavailable`) — The provider's discovery document or keys cannot be fetched; the token was not judged
+- `503 Service Unavailable` (`urn:barbacane:error:oidc-unavailable`) — The provider's discovery document or keys cannot be fetched and no copy is held, or a token's `kid` is not in the copy held while the provider cannot be reached; the token was not judged
 
 The `401` and `403` answers include an RFC 6750 `WWW-Authenticate` header with error details.
 
