@@ -221,10 +221,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Extract version from tag
-        id: tag
-        run: echo "version=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
 
@@ -241,42 +237,65 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      # By digest only: no tag is pushed before the images are scanned and
+      # signed (Tag Images).
       - name: Build and push data plane
+        id: barbacane
         uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
         with:
           context: .
           file: ./Dockerfile
-          push: true
           platforms: ${{ matrix.platform }}
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/barbacane:${{ steps.tag.outputs.version }}-${{ matrix.suffix }}
-            docker.io/barbacane/barbacane:${{ steps.tag.outputs.version }}-${{ matrix.suffix }}
+          outputs: type=image,"name=ghcr.io/${{ github.repository_owner }}/barbacane,docker.io/barbacane/barbacane",push-by-digest=true,name-canonical=true,push=true
 
       - name: Build and push control plane
+        id: barbacane-control
         uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
         with:
           context: .
           file: ./Dockerfile.control
-          push: true
           platforms: ${{ matrix.platform }}
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/barbacane-control:${{ steps.tag.outputs.version }}-${{ matrix.suffix }}
-            docker.io/barbacane/barbacane-control:${{ steps.tag.outputs.version }}-${{ matrix.suffix }}
+          outputs: type=image,"name=ghcr.io/${{ github.repository_owner }}/barbacane-control,docker.io/barbacane/barbacane-control",push-by-digest=true,name-canonical=true,push=true
 
       - name: Build and push standalone
+        id: barbacane-standalone
         uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
         with:
           context: .
           file: ./Dockerfile.standalone
-          push: true
           platforms: ${{ matrix.platform }}
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/barbacane-standalone:${{ steps.tag.outputs.version }}-${{ matrix.suffix }}
-            docker.io/barbacane/barbacane-standalone:${{ steps.tag.outputs.version }}-${{ matrix.suffix }}
+          outputs: type=image,"name=ghcr.io/${{ github.repository_owner }}/barbacane-standalone,docker.io/barbacane/barbacane-standalone",push-by-digest=true,name-canonical=true,push=true
 
-  # Create multi-arch manifests combining platform-specific images
+      - name: Record the digests
+        env:
+          BARBACANE: ${{ steps.barbacane.outputs.digest }}
+          CONTROL: ${{ steps.barbacane-control.outputs.digest }}
+          STANDALONE: ${{ steps.barbacane-standalone.outputs.digest }}
+        run: |
+          set -euo pipefail
+          mkdir digests
+          echo "$BARBACANE" > digests/barbacane
+          echo "$CONTROL" > digests/barbacane-control
+          echo "$STANDALONE" > digests/barbacane-standalone
+          for file in digests/*; do
+            if ! grep -qE '^sha256:[0-9a-f]{64}$' "$file"; then
+              echo "::error::no digest for ${file#digests/}"
+              exit 1
+            fi
+          done
+
+      - name: Upload the digests
+        uses: actions/upload-artifact@v7
+        with:
+          name: digests-${{ matrix.suffix }}
+          path: digests/
+          retention-days: 7
+
+  # The multi-arch index of each image, pushed by digest to both registries.
+  # Its output `images` maps each image to the digests of its index and of the
+  # image of each platform: {"barbacane": {"index", "amd64", "arm64"}, ...}.
   create-manifests:
-    name: Create Multi-arch Manifests
+    name: Create Multi-arch Indexes
     needs: [validate-version, build-containers, approve]
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -284,10 +303,14 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      images: ${{ steps.index.outputs.images }}
     steps:
-      - name: Extract version from tag
-        id: tag
-        run: echo "version=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
+      - name: Download the digests
+        uses: actions/download-artifact@v8
+        with:
+          path: digests
+          pattern: digests-*
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@af1e73f918a031802d376d3c8bbc3fe56130a9b0 # v4.4.0
@@ -302,22 +325,45 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      # The version's tag only: `latest`, `X.Y` and `X` move in Move Aliases,
-      # once everything else has passed.
-      - name: Create multi-arch manifests
+      # `imagetools create` pushes to each `-t` reference, and a reference
+      # without a tag or a digest means `latest`. The index's digest comes from
+      # a dry run, so the push names `repo@digest` and tags nothing.
+      - name: Create the multi-arch indexes, by digest
+        id: index
         env:
-          VERSION: ${{ steps.tag.outputs.version }}
           OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
-          for registry in "ghcr.io/$OWNER" docker.io/barbacane; do
-            for image in barbacane barbacane-control barbacane-standalone; do
-              echo "$registry/$image:$VERSION"
-              docker buildx imagetools create -t "$registry/$image:$VERSION" \
-                "$registry/$image:$VERSION-amd64" \
-                "$registry/$image:$VERSION-arm64"
+          images='{}'
+          for image in barbacane barbacane-control barbacane-standalone; do
+            amd64=$(cat "digests/digests-amd64/$image")
+            arm64=$(cat "digests/digests-arm64/$image")
+            index=""
+            for registry in "ghcr.io/$OWNER" docker.io/barbacane; do
+              repo="$registry/$image"
+              digest="sha256:$(docker buildx imagetools create --dry-run "$repo@$amd64" "$repo@$arm64" \
+                | head -c -1 | sha256sum | cut -d' ' -f1)"
+              echo "$repo@$digest"
+              docker buildx imagetools create -t "$repo@$digest" "$repo@$amd64" "$repo@$arm64"
+              pushed=$(docker buildx imagetools inspect "$repo@$digest" --format '{{.Manifest.Digest}}')
+              if [ "$pushed" != "$digest" ]; then
+                echo "::error::$repo@$digest is not in the registry (found $pushed)"
+                exit 1
+              fi
+              # The same index in both registries, so one signature and one
+              # digest hold for either.
+              if [ -z "$index" ]; then
+                index=$digest
+              elif [ "$index" != "$digest" ]; then
+                echo "::error::$image: the index is $index on ghcr.io and $digest on Docker Hub"
+                exit 1
+              fi
             done
+            images=$(jq -c --arg image "$image" --arg index "$index" --arg amd64 "$amd64" --arg arm64 "$arm64" \
+              '.[$image] = {index: $index, amd64: $amd64, arm64: $arm64}' <<<"$images")
           done
+          echo "$images" | jq .
+          echo "images=$images" >> "$GITHUB_OUTPUT"
 
   # Keyless (Sigstore) signing + CycloneDX SBOM attestation of the release images.
   sign-and-sbom:
@@ -329,7 +375,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/sign-and-sbom.yml
     with:
-      version: ${{ github.ref_name }}
+      images: ${{ needs.create-manifests.outputs.images }}
     # Only the registry credentials it declares, while they are repository
     # secrets; once they live in the `release` environment, the called job
     # reads them there. GITHUB_TOKEN is provided to called workflows
@@ -361,10 +407,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Extract version from tag
-        id: tag
-        run: echo "version=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
-
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@af1e73f918a031802d376d3c8bbc3fe56130a9b0 # v4.4.0
         with:
@@ -375,17 +417,18 @@ jobs:
       - name: Find the linux/${{ matrix.arch }} image
         id: platform
         env:
-          REF: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}:${{ steps.tag.outputs.version }}
+          REPO: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
+          INDEX: ${{ fromJSON(needs.create-manifests.outputs.images)[matrix.image].index }}
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          digest=$(docker buildx imagetools inspect "$REF" --raw \
+          digest=$(docker buildx imagetools inspect "$REPO@$INDEX" --raw \
             | jq -r --arg arch "$ARCH" '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch)][0].digest // empty')
           if [ -z "$digest" ]; then
-            echo "::error::$REF has no linux/$ARCH image"
+            echo "::error::$REPO@$INDEX has no linux/$ARCH image"
             exit 1
           fi
-          echo "image=${REF%:*}@$digest" >> "$GITHUB_OUTPUT"
+          echo "image=$REPO@$digest" >> "$GITHUB_OUTPUT"
 
       - name: Scan ${{ matrix.image }} (${{ matrix.arch }})
         uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
@@ -404,12 +447,69 @@ jobs:
           sarif_file: grype-${{ matrix.image }}-${{ matrix.arch }}.sarif
           category: grype-${{ matrix.image }}-${{ matrix.arch }}
 
+  # A pushed tag is public, so the version's tags are the first thing the
+  # release publishes, once its images are scanned and signed and its
+  # binaries, plugins and licenses are built: `X` names the multi-arch index,
+  # `X-amd64` and `X-arm64` the index of each platform.
+  tag-images:
+    name: Tag Images
+    needs: [validate-version, approve, build-binaries, build-plugins, third-party-licenses, create-manifests, scan-containers, sign-and-sbom]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Extract version from tag
+        id: tag
+        run: echo "version=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@af1e73f918a031802d376d3c8bbc3fe56130a9b0 # v4.4.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@af1e73f918a031802d376d3c8bbc3fe56130a9b0 # v4.4.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Tag the version's images
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+          OWNER: ${{ github.repository_owner }}
+          IMAGES: ${{ needs.create-manifests.outputs.images }}
+        run: |
+          set -euo pipefail
+          for registry in "ghcr.io/$OWNER" docker.io/barbacane; do
+            for image in barbacane barbacane-control barbacane-standalone; do
+              for kind in index amd64 arm64; do
+                digest=$(jq -r --arg image "$image" --arg kind "$kind" '.[$image][$kind] // empty' <<<"$IMAGES")
+                if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                  echo "::error::no $kind digest for $image"
+                  exit 1
+                fi
+                if [ "$kind" = index ]; then tag=$VERSION; else tag=$VERSION-$kind; fi
+                echo "$registry/$image:$tag -> $digest"
+                docker buildx imagetools create -t "$registry/$image:$tag" "$registry/$image@$digest"
+                tagged=$(docker buildx imagetools inspect "$registry/$image:$tag" --format '{{.Manifest.Digest}}')
+                if [ "$tagged" != "$digest" ]; then
+                  echo "::error::$registry/$image:$tag is $tagged, not $digest"
+                  exit 1
+                fi
+              done
+            done
+          done
+
   # A version on crates.io cannot be published again, so the crates go out
-  # only once the binaries and plugins are built and the images are scanned
-  # and signed.
+  # only once the images are scanned, signed and tagged.
   publish-crates:
     name: Publish Crates
-    needs: [validate-version, validate-changelog, preflight, build-binaries, build-plugins, third-party-licenses, scan-containers, sign-and-sbom, approve]
+    needs: [validate-version, validate-changelog, preflight, tag-images, approve]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: release
@@ -597,7 +697,7 @@ jobs:
   # Create GitHub Release with all artifacts
   create-release:
     name: Create Release
-    needs: [build-binaries, build-plugins, third-party-licenses, create-manifests, scan-containers, publish-crates, sign-and-sbom]
+    needs: [build-binaries, build-plugins, third-party-licenses, tag-images, publish-crates, sign-and-sbom]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -712,7 +812,7 @@ jobs:
   # its signatures and attestations apply to the alias.
   move-aliases:
     name: Move Aliases
-    needs: [validate-version, approve, create-release]
+    needs: [validate-version, approve, create-manifests, create-release]
     if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -742,6 +842,7 @@ jobs:
         env:
           VERSION: ${{ steps.tag.outputs.version }}
           OWNER: ${{ github.repository_owner }}
+          IMAGES: ${{ needs.create-manifests.outputs.images }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
@@ -767,8 +868,11 @@ jobs:
           fi
           for registry in "ghcr.io/$OWNER" docker.io/barbacane; do
             for image in barbacane barbacane-control barbacane-standalone; do
-              source="$registry/$image:$VERSION"
-              digest=$(docker buildx imagetools inspect "$source" --format '{{.Manifest.Digest}}')
+              digest=$(jq -r --arg image "$image" '.[$image].index // empty' <<<"$IMAGES")
+              if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                echo "::error::no index digest for $image"
+                exit 1
+              fi
               tags=()
               for alias in "${aliases[@]}"; do
                 tags+=(-t "$registry/$image:$alias")

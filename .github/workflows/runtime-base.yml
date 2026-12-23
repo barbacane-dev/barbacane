@@ -4,8 +4,9 @@ name: Runtime base
 # docker/runtime.apko.lock.json pins.
 #
 # Every night:
-# - scans the base built from the committed lock, and the images of the latest
-#   release; a vulnerability rated high or critical that has a fix fails;
+# - scans the base built from the committed lock, and the images of the
+#   newest stable release and of the newest pre-release of a later version; a
+#   vulnerability rated high or critical that has a fix fails;
 # - locks the packages again and, when Wolfi has newer ones, pushes the new
 #   lock to the branch deps/runtime-base, for a pull request. A push from this
 #   workflow starts no CI: CI runs on the pull request a person opens.
@@ -153,35 +154,63 @@ jobs:
           fail-build: false
           output-format: table
 
-  # The scan release.yml runs, on the images of the latest release (pre-releases
-  # included), for the vulnerabilities published since.
+  # The releases security fixes go to (.github/SECURITY.md: the latest 1.x
+  # minor, whose newest patch is the newest stable release), and the newest
+  # pre-release of a later version.
+  releases:
+    name: Find the supported releases
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      versions: ${{ steps.find.outputs.versions }}
+    steps:
+      - name: Find the releases
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          versions=$(gh release list --repo "$REPOSITORY" --exclude-drafts --limit 1000 \
+            --json tagName --jq '.[].tagName' | sed -n 's/^v//p')
+          stable=$(sed -n '/^[0-9]*\.[0-9]*\.[0-9]*$/p' <<<"$versions" | sort -V | tail -1)
+          # `sort -V` puts 1.0.1 before 1.0.1-rc.1, so a pre-release is
+          # compared with the stable release by the version it precedes.
+          later=$(sed -n '/^[0-9]*\.[0-9]*\.[0-9]*-/p' <<<"$versions" | while read -r version; do
+            base=${version%%-*}
+            if [ "$base" != "$stable" ] && [ "$(printf '%s\n' "$stable" "$base" | sort -V | tail -1)" = "$base" ]; then
+              echo "$version"
+            fi
+          done | sort -V | tail -1)
+          json=$(printf '%s\n' "$stable" "$later" | sed '/^$/d' | jq -R . | jq -sc .)
+          if [ "$json" = "[]" ]; then
+            echo "::error::no release found"
+            exit 1
+          fi
+          echo "Releases to scan: $json" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "versions=$json" >> "$GITHUB_OUTPUT"
+
+  # The scan release.yml runs, for the vulnerabilities published since.
   # The image of each platform, by digest, so the scanner does not pick its own
   # platform from the index.
   scan-release:
-    name: Scan the release (${{ matrix.image }}, ${{ matrix.arch }})
+    name: Scan the release (${{ matrix.version }}, ${{ matrix.image }}, ${{ matrix.arch }})
+    needs: [releases]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
+        version: ${{ fromJSON(needs.releases.outputs.versions) }}
         image: [barbacane, barbacane-control, barbacane-standalone]
         arch: [amd64, arm64]
     steps:
-      - name: Find the latest release
-        id: release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-        run: |
-          tag=$(gh release list --repo "$REPOSITORY" --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName')
-          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
-          echo "Latest release: $tag"
-
       - name: Find the linux/${{ matrix.arch }} image
         id: platform
         env:
-          REF: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}:${{ steps.release.outputs.version }}
+          REF: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}:${{ matrix.version }}
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
@@ -207,7 +236,7 @@ jobs:
   # does not report.
   report-failure:
     name: Report failure
-    needs: [lock, push-lock, scan-base, scan-release]
+    needs: [lock, push-lock, scan-base, releases, scan-release]
     if: ${{ !cancelled() && (failure() || contains(needs.*.result, 'cancelled')) && github.event_name == 'schedule' }}
     permissions:
       contents: read
