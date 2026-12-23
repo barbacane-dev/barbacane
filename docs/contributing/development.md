@@ -44,6 +44,8 @@ make control-plane
 | `make clippy` | Run clippy lints |
 | `make fmt` | Format all code |
 | `make check` | Run fmt-check + clippy |
+| `make gate` | Run the local gate on the change (`scripts/local-gate.sh`) |
+| `make gate-full` | Run the whole local gate with its services, before pushing |
 | `make build` | Build debug |
 | `make release` | Build release |
 | `make plugins` | Build all WASM plugins |
@@ -260,7 +262,14 @@ barbacane/
    cargo clippy --workspace -- -D warnings
    ```
 
-5. **Commit**
+5. **Run the local gate**
+   ```bash
+   scripts/local-gate.sh                  # the checks and tests the change reaches
+   scripts/local-gate.sh --full --services   # everything, before pushing
+   ```
+   It runs, with CI's toolchain, what CI runs that a change can break: fmt, clippy in both CI modes, rustdoc, the unit and control-plane tests (it needs PostgreSQL; `--services` starts PostgreSQL, LDAP and Kafka in containers), the plugins and gateway tests the change touches, and the rulesets. Images, FIPS, coverage, MSRV, semver, the fuzz build and benchmarks run only in CI.
+
+6. **Commit**
    ```bash
    git commit -m "feat: add my feature"
    ```

@@ -78,7 +78,7 @@ clean:
 # Test & Lint
 # -----------------------------------------------------------------------------
 
-.PHONY: test test-verbose test-one check clippy fmt fmt-check security-test security-test-build fuzz-build \
+.PHONY: test test-verbose test-one check gate gate-full clippy fmt fmt-check security-test security-test-build fuzz-build \
 	coverage coverage-integration coverage-html coverage-lcov
 
 test:
@@ -134,6 +134,13 @@ fuzz-build:
 	cd fuzz && cargo build --bins
 
 check: fmt-check clippy
+
+# The CI checks a change can break, with CI's toolchain (scripts/local-gate.sh).
+gate:
+	scripts/local-gate.sh
+
+gate-full:
+	scripts/local-gate.sh --full --services
 
 clippy:
 	cargo clippy --workspace
