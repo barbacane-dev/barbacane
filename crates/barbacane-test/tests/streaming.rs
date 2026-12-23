@@ -613,3 +613,78 @@ paths:
         "/ping waited {waited:?} behind the streamed response's on_response"
     );
 }
+
+/// A streamed response reaches the response chain without its body, which
+/// went to the client, so the cache stores nothing: a second request reaches
+/// the upstream again and gets the whole body.
+#[tokio::test]
+async fn a_streamed_response_is_not_cached_without_its_body() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let upstream = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/stream"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw("data: hello\n\n", "text/event-stream"),
+        )
+        .mount(&upstream)
+        .await;
+
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let cache = mock_wasm().parent().unwrap().join("../cache/cache.wasm");
+    std::fs::write(
+        dir.path().join("barbacane.yaml"),
+        format!(
+            "plugins:\n  streaming-echo:\n    path: {}\n  cache:\n    path: {}\n",
+            streaming_echo_wasm().display(),
+            cache.display(),
+        ),
+    )
+    .expect("manifest");
+    let spec = dir.path().join("cached.yaml");
+    std::fs::write(
+        &spec,
+        format!(
+            r#"openapi: "3.0.3"
+info: {{ title: Cached stream, version: "1.0.0" }}
+paths:
+  /events:
+    get:
+      x-barbacane-middlewares:
+        - name: cache
+          config: {{ ttl: 60 }}
+      x-barbacane-dispatch:
+        name: streaming-echo
+        config:
+          url: "{}/stream"
+      responses:
+        "200": {{ description: SSE stream }}
+"#,
+            upstream.uri()
+        ),
+    )
+    .expect("spec");
+    let gateway = TestGateway::from_spec(spec.to_str().unwrap())
+        .await
+        .expect("failed to start gateway");
+
+    for attempt in 1..=2 {
+        let resp = gateway.get("/events").await.unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        let cache_status = resp
+            .headers()
+            .get("x-cache")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let body = resp.text().await.unwrap();
+        assert!(
+            body.contains("data: hello"),
+            "request {attempt} ({cache_status:?}) got: {body:?}"
+        );
+        // The response chain runs after the streamed body is sent.
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    let reached = upstream.received_requests().await.unwrap_or_default().len();
+    assert_eq!(reached, 2, "each request reaches the upstream");
+}

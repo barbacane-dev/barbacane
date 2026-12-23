@@ -9,3 +9,8 @@ wasm = "cache.wasm"
 [capabilities]
 host_functions = ["log", "cache"]
 body_access = true
+
+# An entry of up to 8 MiB is held in memory as the body, a copy and its
+# base64 JSON while it is stored.
+[limits]
+memory_mib = 64

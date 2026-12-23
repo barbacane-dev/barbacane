@@ -1167,7 +1167,7 @@ impl Gateway {
         let http_client = Arc::new(http_client);
 
         // Each plugin runs with the limits its manifest declares, the defaults
-        // for the rest, and room for one body if it receives bodies.
+        // for the rest, and room for the bodies it receives.
         let mut per_plugin_limits = HashMap::new();
         for plugin in &manifest.plugins {
             let declared = &plugin.capabilities.limits;
@@ -1176,13 +1176,32 @@ impl Gateway {
                 .map_err(|e| format!("plugin '{}' declares invalid limits: {}", plugin.name, e))?;
             let receives_body =
                 plugin.plugin_type != "middleware" || plugin.capabilities.body_access;
-            per_plugin_limits.insert(
-                plugin.name.clone(),
-                limits_for_plugin(declared, receives_body, limits.max_body_size),
-            );
+            let reads_http_responses = plugin
+                .capabilities
+                .host_functions
+                .iter()
+                .any(|capability| matches!(capability.as_str(), "http_call" | "http_pool"));
+            let bodies = BodySizes {
+                request: if receives_body {
+                    limits.max_body_size
+                } else {
+                    0
+                },
+                response: if receives_body || reads_http_responses {
+                    max_response_bytes
+                } else {
+                    0
+                },
+            };
+            per_plugin_limits.insert(plugin.name.clone(), limits_for_plugin(declared, bodies));
         }
-        let plugin_limits =
-            limits_for_plugin(&DeclaredLimits::default(), true, limits.max_body_size);
+        let plugin_limits = limits_for_plugin(
+            &DeclaredLimits::default(),
+            BodySizes {
+                request: limits.max_body_size,
+                response: max_response_bytes,
+            },
+        );
         let pool = PoolSize {
             instances: plugin_instance_pool,
             max_memory_bytes: per_plugin_limits
@@ -3237,6 +3256,9 @@ impl Gateway {
                                 };
                                 // Body is already None (side-channel), just pass metadata.
                                 let mut instances = middleware_instances;
+                                for instance in &mut instances {
+                                    instance.mark_response_streamed();
+                                }
                                 let resp_json =
                                     serde_json::to_vec(&plugin_resp).unwrap_or_default();
                                 let cb =
@@ -7720,22 +7742,29 @@ fn check_artifact_version(found: u32) -> Result<(), String> {
     barbacane_compiler::check_format_version(found).map_err(|e| e.to_string())
 }
 
+/// The largest bodies a plugin holds in its memory: a request body (a
+/// dispatcher, or a middleware with `body_access`, receives one up to
+/// `--max-body-size`) and a response body (one it receives, or one an HTTP
+/// call reads, up to `BARBACANE_MAX_UPSTREAM_RESPONSE_BYTES`). Zero for a body
+/// it never holds.
+#[derive(Debug, Clone, Copy)]
+struct BodySizes {
+    request: usize,
+    response: usize,
+}
+
 /// The limits one plugin runs with: those it declares, the defaults for the
-/// rest. A plugin that receives bodies (a dispatcher, or a middleware with
-/// `body_access`) gets at least `max_body_size` plus 4 MiB of memory, so one
-/// body fits beside its working memory.
-fn limits_for_plugin(
-    declared: &DeclaredLimits,
-    receives_body: bool,
-    max_body_size: usize,
-) -> PluginLimits {
+/// rest. A plugin that holds bodies gets at least room for its largest request
+/// and response body together plus 4 MiB of working memory.
+fn limits_for_plugin(declared: &DeclaredLimits, bodies: BodySizes) -> PluginLimits {
     const MIB: usize = 1024 * 1024;
     let defaults = PluginLimits::default();
     let declared_memory = declared
         .memory_mib
         .map_or(defaults.max_memory_bytes, |mib| mib as usize * MIB);
-    let max_memory_bytes = if receives_body {
-        declared_memory.max(max_body_size.saturating_add(4 * MIB))
+    let held = bodies.request.saturating_add(bodies.response);
+    let max_memory_bytes = if held > 0 {
+        declared_memory.max(held.saturating_add(4 * MIB))
     } else {
         declared_memory
     };
@@ -7816,13 +7845,19 @@ mod reload_tests {
 
 #[cfg(test)]
 mod plugin_limits_tests {
-    use super::{limits_for_plugin, DeclaredLimits, PluginLimits};
+    use super::{limits_for_plugin, BodySizes, DeclaredLimits, PluginLimits};
 
     const MIB: usize = 1024 * 1024;
 
+    /// A plugin holding a request body of `request` bytes and a response body
+    /// of `response` bytes at most.
+    fn bodies(request: usize, response: usize) -> BodySizes {
+        BodySizes { request, response }
+    }
+
     #[test]
     fn a_plugin_declaring_nothing_gets_the_defaults() {
-        let limits = limits_for_plugin(&DeclaredLimits::default(), false, MIB);
+        let limits = limits_for_plugin(&DeclaredLimits::default(), bodies(0, 0));
         let defaults = PluginLimits::default();
         assert_eq!(limits.max_memory_bytes, defaults.max_memory_bytes);
         assert_eq!(limits.max_fuel, defaults.max_fuel);
@@ -7836,37 +7871,34 @@ mod plugin_limits_tests {
             fuel: Some(5_000),
             timeout_ms: Some(20),
         };
-        let limits = limits_for_plugin(&declared, false, MIB);
+        let limits = limits_for_plugin(&declared, bodies(0, 0));
         assert_eq!(limits.max_memory_bytes, 4 * MIB);
         assert_eq!(limits.max_fuel, 5_000);
         assert_eq!(limits.max_execution_ms, 20);
     }
 
+    /// A plugin holding bodies gets room for its largest request and response
+    /// body together, plus 4 MiB; one holding none keeps what it declares.
     #[test]
-    fn a_large_body_limit_raises_memory_only_for_plugins_receiving_bodies() {
+    fn the_bodies_a_plugin_holds_raise_its_memory() {
         let declared = DeclaredLimits {
             memory_mib: Some(4),
             ..Default::default()
         };
-        assert_eq!(
-            limits_for_plugin(&declared, false, 100 * MIB).max_memory_bytes,
-            4 * MIB
-        );
-        assert_eq!(
-            limits_for_plugin(&declared, true, 100 * MIB).max_memory_bytes,
-            104 * MIB
-        );
-        assert_eq!(
-            limits_for_plugin(&DeclaredLimits::default(), false, 100 * MIB).max_memory_bytes,
-            PluginLimits::default().max_memory_bytes
-        );
-        // A declared limit above the body floor stands.
+        let memory = |b: BodySizes| limits_for_plugin(&declared, b).max_memory_bytes;
+        assert_eq!(memory(bodies(0, 0)), 4 * MIB);
+        assert_eq!(memory(bodies(100 * MIB, 0)), 104 * MIB);
+        // The defaults: a 1 MiB request and a 16 MiB response.
+        assert_eq!(memory(bodies(MIB, 16 * MIB)), 21 * MIB);
+        // A middleware that calls HTTP holds a response, not a request body.
+        assert_eq!(memory(bodies(0, 16 * MIB)), 20 * MIB);
+        // A declared limit above the floor stands.
         let roomy = DeclaredLimits {
             memory_mib: Some(256),
             ..Default::default()
         };
         assert_eq!(
-            limits_for_plugin(&roomy, true, MIB).max_memory_bytes,
+            limits_for_plugin(&roomy, bodies(MIB, 16 * MIB)).max_memory_bytes,
             256 * MIB
         );
     }
