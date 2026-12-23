@@ -728,6 +728,78 @@ mod tests {
 mod compliance_tests {
     use super::*;
 
+    /// W1003 names a plugin the spec uses that the spec's project does not
+    /// enable, as compilation refuses it (E1040): not one the project enables,
+    /// nor one the spec lists with `enabled: false`. A spec in the default
+    /// project, which enables nothing, is not checked.
+    #[tokio::test]
+    async fn w1003_names_a_used_plugin_the_project_does_not_enable() {
+        let Some(pool) = crate::api::test_pool().await else {
+            eprintln!("skip: no database");
+            return;
+        };
+        let tag = Uuid::new_v4().simple().to_string();
+        let [enabled, missing, disabled] =
+            ["enabled", "missing", "disabled"].map(|n| format!("{n}-{tag}"));
+        for name in [&enabled, &missing, &disabled] {
+            PluginsRepository::new(pool.clone())
+                .create(crate::db::NewPlugin {
+                    name: name.clone(),
+                    version: "1.0.0".into(),
+                    plugin_type: "middleware".into(),
+                    description: None,
+                    capabilities: serde_json::json!([]),
+                    config_schema: serde_json::json!({}),
+                    wasm_binary: b"\0asm\x01\0\0\0".to_vec(),
+                    sha256: "0".repeat(64),
+                })
+                .await
+                .expect("register");
+        }
+        let project = crate::db::ProjectsRepository::new(pool.clone())
+            .create(crate::db::NewProject {
+                name: format!("w1003-{tag}"),
+                description: None,
+            })
+            .await
+            .expect("project");
+        ProjectPluginConfigsRepository::new(pool.clone())
+            .create(
+                project.id,
+                crate::db::NewProjectPluginConfig {
+                    plugin_name: enabled.clone(),
+                    plugin_version: "1.0.0".into(),
+                    enabled: true,
+                    limits: None,
+                },
+            )
+            .await
+            .expect("enable");
+        let spec = barbacane_compiler::parse_spec(&format!(
+            "openapi: 3.1.0\ninfo: {{ title: t, version: '1' }}\n\
+             x-barbacane-middlewares:\n  - name: {enabled}\n  - name: {missing}\n\
+             paths:\n  /a:\n    get:\n      x-barbacane-middlewares:\n\
+             \x20       - name: {enabled}\n        - name: {disabled}\n          enabled: false\n\
+             \x20     responses: {{ '200': {{ description: ok }} }}\n"
+        ))
+        .expect("spec");
+
+        let warned: Vec<String> = check_spec_compliance(&spec, &pool, Some(project.id))
+            .await
+            .into_iter()
+            .filter(|w| w.code == "W1003")
+            .map(|w| w.message)
+            .collect();
+        assert_eq!(warned.len(), 1, "{warned:?}");
+        assert!(warned[0].contains(&missing), "{warned:?}");
+
+        let unchecked = check_spec_compliance(&spec, &pool, None).await;
+        assert!(
+            !unchecked.iter().any(|w| w.code == "W1003"),
+            "{unchecked:?}"
+        );
+    }
+
     /// The warnings check the version the compilation uses: the spec's pin,
     /// else the one the project enables, else the highest registered (by its
     /// numbers: 1.10.0 above 1.9.0).
