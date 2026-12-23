@@ -132,3 +132,74 @@ fn every_official_plugin_imports_only_what_the_gateway_provides() {
         "only {checked} plugins are built; run `make plugins`"
     );
 }
+
+/// Two official plugins reading the bearer token, with `security` offering
+/// either an identity provider's token or an application's: both would run on
+/// the one token a request carries, so the operation fails with E1035.
+#[tokio::test]
+async fn alternatives_two_official_plugins_read_in_one_header_are_refused() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    std::fs::write(
+        dir.path().join("barbacane.yaml"),
+        format!(
+            "plugins:\n  oidc-auth:\n    path: {}\n  oauth2-auth:\n    path: {}\n  mock:\n    path: {}\n",
+            root.join("plugins/oidc-auth/oidc-auth.wasm").display(),
+            root.join("plugins/oauth2-auth/oauth2-auth.wasm").display(),
+            root.join("plugins/mock/mock.wasm").display(),
+        ),
+    )
+    .expect("manifest");
+    let spec = dir.path().join("api.yaml");
+    std::fs::write(
+        &spec,
+        r#"openapi: "3.1.0"
+info: { title: Orders, version: "1" }
+components:
+  securitySchemes:
+    idpToken:
+      type: openIdConnect
+      openIdConnectUrl: https://idp.example/.well-known/openid-configuration
+    appToken: { type: http, scheme: bearer }
+paths:
+  /me:
+    get:
+      security:
+        - idpToken: []
+        - appToken: []
+      x-barbacane-middlewares:
+        - name: oidc-auth
+          config: { issuer_url: "https://idp.example", audience: orders-api }
+        - name: oauth2-auth
+          config:
+            introspection_endpoint: https://app.example/oauth/introspect
+            client_id: gateway
+            client_secret: env://INTROSPECTION_SECRET
+            audience: orders-api
+      x-barbacane-dispatch:
+        name: mock
+        config: { status: 200, body: ok }
+      responses:
+        "200": { description: OK }
+"#,
+    )
+    .expect("spec");
+
+    let started = TestGateway::from_spec(spec.to_str().expect("utf-8")).await;
+    let Err(barbacane_test::TestError::Compile(
+        barbacane_compiler::CompileError::RefusedSecurityAlternative(message),
+    )) = started
+    else {
+        panic!("the operation must fail with E1035");
+    };
+    assert!(
+        message.contains("'oidc-auth' and 'oauth2-auth' both read")
+            && message.contains("the header 'authorization'"),
+        "{message}"
+    );
+}

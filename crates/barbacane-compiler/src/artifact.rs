@@ -1590,6 +1590,7 @@ fn compile_inner(
             // scheme carries the credential (E1057), must name one the plugin
             // reads (E1032), and the plugin must not be configured to read a
             // different header (E1072).
+            let mut readers = Vec::new();
             for middleware in &middlewares {
                 let key = crate::manifest::normalize_plugin_name(&middleware.name);
                 let Some(implements) = authentication_plugins.get(key.as_str()) else {
@@ -1612,6 +1613,11 @@ fn compile_inner(
                     &source,
                     &location,
                 )?;
+                readers.push(CredentialReader {
+                    middleware: &middleware.name,
+                    implements,
+                    source: source.clone(),
+                });
                 if matches!(source, CredentialSource::Unknown) {
                     continue;
                 }
@@ -1640,6 +1646,7 @@ fn compile_inner(
                     });
                 }
             }
+            require_one_reader_per_place(op, spec, &readers, &location)?;
 
             // The other direction: the operation names a credential the client
             // sends, and nothing in the chain verifies it (E1033). The gateway
@@ -3140,6 +3147,7 @@ impl CredentialPlace {
 
 /// Where an authentication middleware reads its credential, as its
 /// configuration says.
+#[derive(Clone)]
 enum CredentialSource {
     /// The headers its configuration names.
     Headers(BTreeSet<String>),
@@ -3285,6 +3293,102 @@ fn require_every_alternative_read(
          the request, but '{plugin}' runs for every request and {refusal}. List one \
          requirement naming every scheme the chain verifies, or remove the alternative",
         requirements.len(),
+    )))
+}
+
+/// An authentication middleware of a chain: the scheme types it implements and
+/// where its configuration says it reads the credential.
+struct CredentialReader<'a> {
+    middleware: &'a str,
+    implements: &'a [String],
+    source: CredentialSource,
+}
+
+impl CredentialReader<'_> {
+    /// Whether the middleware reads `scheme`'s credential: it implements the
+    /// scheme's type and reads where the scheme says it travels.
+    fn reads(&self, scheme: &crate::spec_parser::SecurityScheme) -> bool {
+        let token = scheme_token(scheme);
+        self.implements
+            .iter()
+            .any(|implemented| implemented.eq_ignore_ascii_case(&token))
+            && self.source.reads(scheme)
+    }
+}
+
+/// Where `scheme`'s credential travels on the request, for a message; `None`
+/// for a connection-level scheme.
+fn credential_travels_in(scheme: &crate::spec_parser::SecurityScheme) -> Option<String> {
+    use crate::spec_parser::SecurityScheme;
+    match scheme {
+        SecurityScheme::ApiKey { name, location } if location == "query" => {
+            Some(format!("the query parameter '{name}'"))
+        }
+        SecurityScheme::ApiKey { name, location } if location == "cookie" => {
+            Some(format!("the cookie '{name}'"))
+        }
+        _ => scheme_header_name(scheme).map(|header| format!("the header '{header}'")),
+    }
+}
+
+/// Require that, when an operation's `security` list offers alternatives, at
+/// most one authentication middleware of its chain reads each place an
+/// alternative's credential travels in (E1035).
+///
+/// The chain runs every middleware on the one credential a request carries.
+/// Two middlewares reading the same place each verify it, so a request
+/// carrying a credential only one of them accepts is refused, though the
+/// document admits it. One middleware reading the place for several
+/// alternatives is one verifier, and a single requirement may chain two
+/// middlewares on one place on purpose (local validation, then
+/// introspection): neither is refused.
+fn require_one_reader_per_place(
+    op: &crate::spec_parser::Operation,
+    spec: &ApiSpec,
+    readers: &[CredentialReader<'_>],
+    location: &str,
+) -> Result<(), CompileError> {
+    let Some(requirements) = op.security.as_ref().or(spec.security.as_ref()) else {
+        return Ok(());
+    };
+    if requirements.len() < 2 {
+        return Ok(());
+    }
+    let mut by_place: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    let schemes = requirements
+        .iter()
+        .flat_map(|requirement| requirement.keys())
+        .filter_map(|name| spec.security_schemes.get(name))
+        .filter(|scheme| scheme_carries_a_credential(scheme));
+    for scheme in schemes {
+        let Some(place) = credential_travels_in(scheme) else {
+            continue;
+        };
+        for (at, reader) in readers.iter().enumerate() {
+            if !reader.implements.is_empty() && reader.reads(scheme) {
+                by_place.entry(place.clone()).or_default().insert(at);
+            }
+        }
+    }
+    let Some((place, shared)) = by_place.iter().find(|(_, at)| at.len() > 1) else {
+        return Ok(());
+    };
+    let names: Vec<String> = shared
+        .iter()
+        .map(|&at| format!("'{}'", readers[at].middleware))
+        .collect();
+    Err(CompileError::RefusedSecurityAlternative(format!(
+        "{location}: the `security` list offers {} alternatives, any one of which authorizes \
+         the request, but {} {} the credential in {place} and the chain runs each of them on \
+         it, so a request carrying a credential only one of them accepts is refused. Verify \
+         these alternatives with one middleware, or give each credential a place of its own",
+        requirements.len(),
+        names.join(" and "),
+        if names.len() == 2 {
+            "both read"
+        } else {
+            "all read"
+        },
     )))
 }
 
@@ -6016,6 +6120,142 @@ paths:
         assert!(e1072(query, "{ key_location: query }").is_empty());
         let warned = e1072(query, "{ key_location: query, query_param: token }");
         assert_eq!(warned.len(), 1, "{warned:?}");
+    }
+
+    /// Alternatives whose credentials travel in one place, read there by two
+    /// middlewares of the chain, fail to compile (E1035): both run on the one
+    /// credential a request carries, so only a token both accept passes. One
+    /// middleware reading the place for every alternative, and one requirement
+    /// chained through two middlewares on purpose, compile.
+    #[test]
+    fn compile_refuses_alternatives_two_middlewares_read_in_one_place() {
+        let auth = |name: &str, implements: &[&str]| PluginBundle {
+            name: name.to_string(),
+            version: "1.0.0".to_string(),
+            plugin_type: "middleware".to_string(),
+            category: Some(AUTHENTICATION_CATEGORY.to_string()),
+            implements: implements.iter().map(|t| t.to_string()).collect(),
+            wasm_bytes: crate::abi::test_module("middleware"),
+            body_access: false,
+            host_functions: vec![],
+            limits: DeclaredLimits::default(),
+            secret_fields: vec![],
+            config_schema: None,
+            has_manifest: true,
+        };
+        let tokens = ["http:bearer", "oauth2", "openIdConnect"];
+        let mock = || PluginBundle {
+            name: "mock".to_string(),
+            plugin_type: "dispatcher".to_string(),
+            category: None,
+            implements: vec![],
+            wasm_bytes: crate::abi::test_module("dispatcher"),
+            ..auth("mock", &[])
+        };
+        let compile_spec = |spec: &str| {
+            let temp = TempDir::new().unwrap();
+            let spec_path = create_test_spec(temp.path(), "test.yaml", spec);
+            compile(
+                &[spec_path.as_path()],
+                &[
+                    auth("jwt-verifier", &tokens),
+                    auth("introspector", &tokens),
+                    mock(),
+                ],
+                &temp.path().join("artifact.bca"),
+                &CompileOptions::default(),
+            )
+            .map(|_| ())
+        };
+        let openapi = |security: &str, chain: &str| {
+            format!(
+                r#"openapi: "3.1.0"
+info: {{ title: Orders, version: "1" }}
+components:
+  securitySchemes:
+    idpToken: {{ type: openIdConnect, openIdConnectUrl: "https://idp.example/.well-known/openid-configuration" }}
+    appToken: {{ type: http, scheme: bearer }}
+paths:
+  /me:
+    get:
+      security: {security}
+      x-barbacane-middlewares: [{chain}]
+      x-barbacane-dispatch:
+        name: mock
+"#
+            )
+        };
+        let either = "[{ idpToken: [] }, { appToken: [] }]";
+        let both = "{ name: jwt-verifier, config: {} }, { name: introspector, config: {} }";
+
+        let err = compile_spec(&openapi(either, both))
+            .expect_err("two middlewares read the token both alternatives send");
+        let CompileError::RefusedSecurityAlternative(message) = &err else {
+            panic!("{err:?}");
+        };
+        assert!(
+            message.contains("'jwt-verifier' and 'introspector' both read")
+                && message.contains("the header 'authorization'"),
+            "{message}"
+        );
+
+        compile_spec(&openapi(either, "{ name: jwt-verifier, config: {} }"))
+            .expect("one middleware verifies both alternatives");
+        compile_spec(&openapi("[{ idpToken: [] }]", both))
+            .expect("one requirement chained through two middlewares");
+        let twice = "{ name: jwt-verifier, config: { issuer: a } }, \
+                     { name: jwt-verifier, config: { issuer: b } }";
+        assert!(
+            matches!(
+                compile_spec(&openapi(either, twice)),
+                Err(CompileError::RefusedSecurityAlternative(_))
+            ),
+            "two entries of one plugin are two verifiers"
+        );
+
+        // AsyncAPI: the alternatives are the schemes of the servers a channel
+        // reaches.
+        let asyncapi = |chain: &str| {
+            format!(
+                r##"asyncapi: "3.0.0"
+info: {{ title: Events, version: "1" }}
+servers:
+  idp:
+    host: events.example.com
+    protocol: ws
+    security:
+      - $ref: "#/components/securitySchemes/idpToken"
+  app:
+    host: app.example.com
+    protocol: ws
+    security:
+      - $ref: "#/components/securitySchemes/appToken"
+components:
+  securitySchemes:
+    idpToken: {{ type: openIdConnect, openIdConnectUrl: "https://idp.example/.well-known/openid-configuration" }}
+    appToken: {{ type: http, scheme: bearer }}
+channels:
+  events:
+    address: /events
+operations:
+  publish:
+    action: send
+    channel: {{ $ref: "#/channels/events" }}
+    x-barbacane-middlewares: [{chain}]
+    x-barbacane-dispatch:
+      name: mock
+"##
+            )
+        };
+        assert!(
+            matches!(
+                compile_spec(&asyncapi(both)),
+                Err(CompileError::RefusedSecurityAlternative(_))
+            ),
+            "AsyncAPI server alternatives"
+        );
+        compile_spec(&asyncapi("{ name: jwt-verifier, config: {} }"))
+            .expect("one middleware verifies both servers' tokens");
     }
 
     /// An operation offering a token or a key as alternatives, with a chain
