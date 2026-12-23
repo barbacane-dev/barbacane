@@ -4,6 +4,7 @@ target/
 
 # Build artifacts
 **/*.wasm
+!tests/fixture-plugins/compat-1.0-prebuilt/*.wasm
 
 # IDE & Editors
 .idea/

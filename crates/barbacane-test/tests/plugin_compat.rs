@@ -3,18 +3,33 @@
 //! `tests/fixture-plugins/compat-1.0` holds a middleware and a dispatcher
 //! written against the 1.0 SDK and macros and never edited since (CI refuses a
 //! change to them). The build script compiles them with the current SDK and
-//! macros; these tests load them in a gateway and check what each part of the
-//! API carries: the macros' exports and embedded sections, the request and
-//! response a plugin sees and returns, the context, logging, hashing and a
-//! middleware's short-circuit.
+//! macros, and `tests/fixture-plugins/compat-1.0-prebuilt` holds them as
+//! 1.0.0 built them. These tests load each build in a gateway and check what
+//! each part of the API carries: the macros' exports and embedded sections,
+//! the request and response a plugin sees and returns, the context, logging,
+//! hashing and a middleware's short-circuit.
 
 use std::path::PathBuf;
 
 use barbacane_test::TestGateway;
 use sha2::{Digest, Sha256};
 
-/// The built `.wasm` of the fixture `kind` (`middleware` or `dispatcher`).
-fn fixture_wasm(kind: &str) -> PathBuf {
+/// Which build of the fixtures a test loads.
+#[derive(Clone, Copy, Debug)]
+enum Build {
+    /// Rebuilt with the current SDK and macros.
+    Current,
+    /// As 1.0.0 built them.
+    Released,
+}
+
+/// The `.wasm` of the fixture `kind` (`middleware` or `dispatcher`) in `build`.
+fn fixture_wasm(kind: &str, build: Build) -> PathBuf {
+    if let Build::Released = build {
+        return PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixture-plugins/compat-1.0-prebuilt")
+            .join(format!("compat_{kind}.wasm"));
+    }
     let wasm = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixture-plugins/compat-1.0")
         .join(kind)
@@ -31,15 +46,15 @@ fn fixture_wasm(kind: &str) -> PathBuf {
 }
 
 /// A spec running the fixture middleware globally in front of the fixture
-/// dispatcher, written next to a manifest naming both.
-fn compat_spec() -> (tempfile::TempDir, PathBuf) {
+/// dispatcher, written next to a manifest naming both, in `build`.
+fn compat_spec(build: Build) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::TempDir::new().expect("temp dir");
     std::fs::write(
         dir.path().join("barbacane.yaml"),
         format!(
             "plugins:\n  compat-middleware:\n    path: {}\n  compat-dispatcher:\n    path: {}\n",
-            fixture_wasm("middleware").display(),
-            fixture_wasm("dispatcher").display(),
+            fixture_wasm("middleware", build).display(),
+            fixture_wasm("dispatcher", build).display(),
         ),
     )
     .expect("write manifest");
@@ -100,7 +115,16 @@ paths:
 
 #[tokio::test]
 async fn a_1_0_middleware_and_dispatcher_run_a_request() {
-    let (_dir, spec) = compat_spec();
+    runs_a_request(Build::Current).await;
+}
+
+#[tokio::test]
+async fn the_released_1_0_middleware_and_dispatcher_run_a_request() {
+    runs_a_request(Build::Released).await;
+}
+
+async fn runs_a_request(build: Build) {
+    let (_dir, spec) = compat_spec(build);
     let gateway = TestGateway::from_spec(spec.to_str().unwrap())
         .await
         .expect("the 1.0 fixtures compile and load");
@@ -136,7 +160,16 @@ async fn a_1_0_middleware_and_dispatcher_run_a_request() {
 
 #[tokio::test]
 async fn a_1_0_middleware_short_circuits_with_problem_details() {
-    let (_dir, spec) = compat_spec();
+    short_circuits(Build::Current).await;
+}
+
+#[tokio::test]
+async fn the_released_1_0_middleware_short_circuits_with_problem_details() {
+    short_circuits(Build::Released).await;
+}
+
+async fn short_circuits(build: Build) {
+    let (_dir, spec) = compat_spec(build);
     let gateway = TestGateway::from_spec(spec.to_str().unwrap())
         .await
         .expect("the 1.0 fixtures compile and load");

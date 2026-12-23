@@ -1101,6 +1101,16 @@ jobs:
             exit 1
           fi
 
+      # The same plugins as 1.0.0 built them: plugin_compat.rs runs these
+      # modules as well, so their bytes stay as they are for all of 1.x.
+      - name: The prebuilt 1.0 plugin modules are unchanged
+        working-directory: tests/fixture-plugins/compat-1.0-prebuilt
+        run: |
+          sha256sum --check --strict <<'SUMS'
+          e1066f1ec37d3322d32bd25f9868235d585f0a1964c6e54adee8da7f1360acbc  compat_dispatcher.wasm
+          a5755996e0d5378270426444b54336a04d3c2298c047f1162434e35d6304cabd  compat_middleware.wasm
+          SUMS
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
