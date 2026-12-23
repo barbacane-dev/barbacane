@@ -41,7 +41,7 @@ curl -LO https://github.com/barbacane-dev/barbacane/releases/download/v1.0.0/bar
 curl -LO https://github.com/barbacane-dev/barbacane/releases/download/v1.0.0/checksums.txt
 ```
 
-The same release carries the official plugins (`<name>.wasm`, with `plugin-checksums.txt`). `barbacane init --fetch-plugins` downloads the ones a new project uses from the release of its own version.
+The same release carries the official plugins (`<name>.wasm` and `<name>.plugin.toml`, with `plugin-checksums.txt` listing the SHA-256 of both). `barbacane init --fetch-plugins` downloads the ones a new project uses from the release of its own version.
 
 ## Container images
 
