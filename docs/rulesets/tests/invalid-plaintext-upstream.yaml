@@ -1,0 +1,66 @@
+openapi: "3.1.0"
+info:
+  title: Plaintext upstreams
+  version: "1.0.0"
+# Seven plaintext URLs or brokers (E1031), and three that are not.
+x-barbacane-middlewares:
+  - name: oidc-auth
+    config:
+      issuer_url: http://idp.internal/realms/main
+paths:
+  /http:
+    get:
+      x-barbacane-dispatch:
+        name: http-upstream
+        config: { url: "http://backend.internal" }
+      responses: { "200": { description: OK } }
+  /http-upper:
+    get:
+      x-barbacane-dispatch:
+        name: http-upstream
+        config: { url: "HTTP://BACKEND.INTERNAL" }
+      responses: { "200": { description: OK } }
+  /ws:
+    get:
+      x-barbacane-dispatch:
+        name: ws-upstream
+        config: { url: "ws://events.internal" }
+      responses: { "101": { description: Switching Protocols } }
+  /nats:
+    post:
+      x-barbacane-dispatch:
+        name: nats
+        config: { url: "nats://bus.internal:4222", subject: orders }
+      responses: { "202": { description: Accepted } }
+  /kafka:
+    post:
+      x-barbacane-dispatch:
+        name: kafka
+        config: { brokers: "kafka.internal:9092", topic: orders }
+      responses: { "202": { description: Accepted } }
+  /policy:
+    get:
+      x-barbacane-middlewares:
+        - name: opa-authz
+          config: { opa_url: "http://opa.internal/v1/data/authz/allow" }
+      x-barbacane-dispatch:
+        name: mock
+      responses: { "200": { description: OK } }
+  /secured:
+    get:
+      x-barbacane-dispatch:
+        name: http-upstream
+        config: { url: "https://backend.example.com" }
+      responses: { "200": { description: OK } }
+  /referenced:
+    get:
+      x-barbacane-dispatch:
+        name: http-upstream
+        config: { url: "env://UPSTREAM_URL" }
+      responses: { "200": { description: OK } }
+  /kafka-tls:
+    post:
+      x-barbacane-dispatch:
+        name: kafka
+        config: { brokers: "kafka.internal:9093", topic: orders, tls: true }
+      responses: { "202": { description: Accepted } }

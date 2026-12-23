@@ -58,6 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **compiler**: a relative WAF `ruleset` is read from the folder of the spec that declares `x-barbacane-waf`; in a build of several specs it was read from the first spec's folder, whichever spec declared it.
 - **compiler**: `E1043` refuses a `barbacane` import that is not one of the gateway's host functions, such as a misspelled name; it compiled, and the data plane refused the artifact when it loaded it.
 - **compiler**, **data plane**: a property one `allOf` member marks `readOnly` is not required of a request when the `required` list is in a definition another member reaches by `$ref`; only `required` lists written in the composition were pruned. The definition keeps its requirement for its other uses.
+- **vacuum ruleset**: `barbacane-dispatch-has-config` is removed: it refused a dispatch without `config`, which the compiler accepts, and `barbacane-dispatch-config-valid` already reports a missing `config` a plugin needs. `barbacane-no-plaintext-upstream` reports what the compiler refuses with `E1031`: the URL fields of every dispatcher and middleware entry, global ones included, in any letter case, `nats://` URLs, and `kafka` brokers without `tls: true`; it checked only `http-upstream` and `ws-upstream` URLs.
 
 ## [1.0.0] - 2026-12-22
 
