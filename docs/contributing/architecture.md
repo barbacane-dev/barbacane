@@ -181,7 +181,7 @@ WASM plugin runtime built on wasmtime.
 - Body access: `host_body_read`/`host_body_set`/`host_body_len`/`host_body_clear`
 
 **Resource limits** (per plugin, from `[limits]` in `plugin.toml`; defaults shown):
-- 16 MiB linear memory, at least `max_body_size` plus 4 MiB for a plugin that receives bodies
+- 16 MiB linear memory, at least room for the largest request and response body a plugin holds plus 4 MiB
 - 1 MiB stack
 - 100 M fuel and 100 ms of wall clock per call
 

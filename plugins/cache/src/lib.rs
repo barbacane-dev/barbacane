@@ -66,6 +66,9 @@ struct CacheResult {
     entry: Option<CacheEntry>,
 }
 
+/// The largest body the gateway's cache stores in one entry.
+const MAX_STORED_BODY: usize = 8 * 1024 * 1024;
+
 /// A cached response entry.
 #[derive(Debug, Deserialize, serde::Serialize)]
 struct CacheEntry {
@@ -147,6 +150,16 @@ impl Cache {
 
         // Check if status code is cacheable
         if !self.cacheable_status.contains(&resp.status) {
+            return resp;
+        }
+
+        // The gateway's cache stores no entry over 8 MiB, so a larger body is
+        // passed on before it is copied.
+        if resp
+            .body
+            .as_ref()
+            .is_some_and(|body| body.len() > MAX_STORED_BODY)
+        {
             return resp;
         }
 

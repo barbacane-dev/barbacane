@@ -293,3 +293,93 @@ async fn a_get_with_a_body_neither_fills_nor_reads_the_cache() {
         "a stored response answered a GET with a body"
     );
 }
+
+/// A large response passes through the cache: one under the 8 MiB the cache
+/// stores is stored and served whole, a larger one is served and not stored
+/// (no `x-cache`, as for any response the cache does not store).
+#[tokio::test]
+async fn a_large_response_passes_through_the_cache() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const MIB: usize = 1024 * 1024;
+    let upstream = MockServer::start().await;
+    for (route, size) in [("/stored", 7 * MIB), ("/too-large", 10 * MIB)] {
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(vec![b'x'; size], "text/plain"))
+            .mount(&upstream)
+            .await;
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    std::fs::write(
+        dir.path().join("barbacane.yaml"),
+        format!(
+            "plugins:\n  cache:\n    path: {}\n  http-upstream:\n    path: {}\n",
+            root.join("plugins/cache/cache.wasm").display(),
+            root.join("plugins/http-upstream/http-upstream.wasm")
+                .display(),
+        ),
+    )
+    .expect("manifest");
+    let route = |route: &str| {
+        format!(
+            r#"  {route}:
+    get:
+      x-barbacane-middlewares:
+        - name: cache
+          config: {{ ttl: 60 }}
+      x-barbacane-dispatch:
+        name: http-upstream
+        config: {{ url: "{}", path: "{route}" }}
+      responses:
+        "200": {{ description: OK }}
+"#,
+            upstream.uri()
+        )
+    };
+    let spec = dir.path().join("api.yaml");
+    std::fs::write(
+        &spec,
+        format!(
+            "openapi: \"3.1.0\"\ninfo: {{ title: Large, version: \"1\" }}\npaths:\n{}{}",
+            route("/stored"),
+            route("/too-large")
+        ),
+    )
+    .expect("spec");
+    let gateway = TestGateway::from_spec(spec.to_str().unwrap())
+        .await
+        .expect("failed to start gateway");
+
+    let stored = [Some("MISS"), Some("HIT")];
+    let passed = [None, None];
+    for (route, size, expectations) in [
+        ("/stored", 7 * MIB, stored),
+        ("/too-large", 10 * MIB, passed),
+    ] {
+        for expected in expectations {
+            let resp = gateway.get(route).await.unwrap();
+            let status = resp.status();
+            assert_eq!(
+                status,
+                200,
+                "{route} ({expected:?}): {}",
+                gateway.log().text()
+            );
+            let cache = resp
+                .headers()
+                .get("x-cache")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            assert_eq!(resp.bytes().await.unwrap().len(), size, "{route}");
+            assert_eq!(cache.as_deref(), expected, "{route}");
+        }
+    }
+}
