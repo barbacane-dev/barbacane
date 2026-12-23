@@ -119,4 +119,4 @@ jobs:
         with:
           name: binaries-${{ matrix.target }}
           path: dist/
-          retention-days: 1
+          retention-days: 7

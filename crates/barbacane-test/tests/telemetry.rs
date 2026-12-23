@@ -725,3 +725,161 @@ async fn the_api_label_is_the_operations_spec() {
         "{body}"
     );
 }
+
+/// A dispatcher that opens and ends a span named `barbacane-test.plugin-span`
+/// and answers 204.
+const SPAN_DISPATCHER: &str = r#"(module
+  (@custom "barbacane_abi" "\02\00\00\00")
+  (import "barbacane" "host_set_output" (func $set_output (param i32 i32)))
+  (import "barbacane" "host_span_start" (func $span_start (param i32 i32) (result i32)))
+  (import "barbacane" "host_span_end" (func $span_end))
+  (memory (export "memory") 1)
+  (data (i32.const 2048) "barbacane-test.plugin-span")
+  (data (i32.const 4096) "{\"status\":204,\"headers\":{}}")
+  (func (export "alloc") (param i32) (result i32) (i32.const 1024))
+  (func (export "init") (param i32 i32) (result i32) (i32.const 0))
+  (func (export "dispatch") (param i32 i32) (result i32)
+    (drop (call $span_start (i32.const 2048) (i32.const 26)))
+    (call $span_end)
+    (call $set_output (i32.const 4096) (i32.const 27))
+    (i32.const 0)))"#;
+
+/// A gateway exporting spans to `collector`, run with `args`: `/items` runs
+/// `correlation-id` before proxying to `upstream`, and `/spans` dispatches to
+/// [`SPAN_DISPATCHER`].
+async fn span_gateway(
+    collector: &str,
+    upstream: &str,
+    args: &[&str],
+) -> (tempfile::TempDir, TestGateway) {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let plugins = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    let span_dir = dir.path().join("span-dispatcher");
+    std::fs::create_dir(&span_dir).expect("plugin dir");
+    std::fs::write(
+        span_dir.join("span-dispatcher.wasm"),
+        wat::parse_str(SPAN_DISPATCHER).expect("valid WAT"),
+    )
+    .expect("wasm");
+    std::fs::write(
+        span_dir.join("plugin.toml"),
+        "[plugin]\nname = \"span-dispatcher\"\nversion = \"0.1.0\"\ntype = \"dispatcher\"\n\
+         wasm = \"span-dispatcher.wasm\"\n\n[capabilities]\nhost_functions = [\"telemetry\"]\n",
+    )
+    .expect("plugin.toml");
+    std::fs::write(
+        dir.path().join("barbacane.yaml"),
+        format!(
+            "plugins:\n  http-upstream:\n    path: {}\n  correlation-id:\n    path: {}\n  \
+             span-dispatcher:\n    path: {}\n",
+            plugins.join("http-upstream/http-upstream.wasm").display(),
+            plugins.join("correlation-id/correlation-id.wasm").display(),
+            span_dir.join("span-dispatcher.wasm").display(),
+        ),
+    )
+    .expect("write manifest");
+    let spec = dir.path().join("spans.yaml");
+    std::fs::write(
+        &spec,
+        format!(
+            r#"openapi: "3.1.0"
+info: {{ title: Spans, version: "1" }}
+paths:
+  /items:
+    get:
+      x-barbacane-middlewares:
+        - name: correlation-id
+      x-barbacane-dispatch:
+        name: http-upstream
+        config: {{ url: "{upstream}", path: /items }}
+      responses: {{ "200": {{ description: ok }} }}
+  /spans:
+    get:
+      x-barbacane-dispatch:
+        name: span-dispatcher
+      responses: {{ "204": {{ description: ok }} }}
+"#
+        ),
+    )
+    .expect("write spec");
+    let env = [
+        ("OTEL_EXPORTER_OTLP_ENDPOINT", collector),
+        ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"),
+        ("OTEL_BSP_SCHEDULE_DELAY", "100"),
+    ];
+    let gateway = TestGateway::from_spec_with_args_and_env(spec.to_str().unwrap(), args, &env)
+        .await
+        .expect("failed to start gateway");
+    (dir, gateway)
+}
+
+/// A collector accepting OTLP exports, and an upstream answering `/items`.
+async fn collector_and_upstream() -> (wiremock::MockServer, wiremock::MockServer) {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let collector = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/traces"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&collector)
+        .await;
+    let upstream = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/items"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+        .mount(&upstream)
+        .await;
+    (collector, upstream)
+}
+
+/// A middleware call, a dispatch, and a span a plugin opens are each
+/// exported as a span of the request.
+#[tokio::test]
+async fn middleware_dispatch_and_plugin_spans_are_exported() {
+    let (collector, upstream) = collector_and_upstream().await;
+    let (_dir, gateway) = span_gateway(&collector.uri(), &upstream.uri(), &[]).await;
+
+    assert_eq!(gateway.get("/items").await.unwrap().status(), 200);
+    assert_eq!(gateway.get("/spans").await.unwrap().status(), 204);
+    for name in [
+        &b"barbacane.middleware.correlation-id.request"[..],
+        b"barbacane.middleware.correlation-id.response",
+        b"barbacane.dispatch.http-upstream",
+        b"barbacane-test.plugin-span",
+    ] {
+        exported_with(&collector, name).await;
+    }
+}
+
+/// `--trace-sampling 0` records no span of a request that carries no trace:
+/// nothing reaches the collector.
+#[tokio::test]
+async fn trace_sampling_zero_exports_no_span() {
+    let (collector, upstream) = collector_and_upstream().await;
+    let (_dir, gateway) = span_gateway(
+        &collector.uri(),
+        &upstream.uri(),
+        &["--trace-sampling", "0"],
+    )
+    .await;
+
+    assert_eq!(gateway.get("/items").await.unwrap().status(), 200);
+    assert_eq!(gateway.get("/spans").await.unwrap().status(), 204);
+    // Batches leave every 100 ms; two seconds covers many of them.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let exported: Vec<u8> = collector
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .flat_map(|r| r.body)
+        .collect();
+    for name in [&b"barbacane.dispatch"[..], b"barbacane-test.plugin-span"] {
+        assert!(
+            !exported.windows(name.len()).any(|w| w == name),
+            "{} was exported",
+            String::from_utf8_lossy(name)
+        );
+    }
+}

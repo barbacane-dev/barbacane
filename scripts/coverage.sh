@@ -13,8 +13,10 @@
 #
 # The integration suite drives the gateway as a child process. `show-env` puts
 # the instrumented build under CARGO_TARGET_DIR and the test harness resolves
-# the binary from there, so the process that runs is the instrumented one and
-# the request pipeline is measured. Requires the WASM plugins (`make plugins`).
+# the binary from there, so the process that runs is the instrumented one.
+# With LLVM_PROFILE_FILE set, as `show-env` sets it, the harness stops each
+# gateway with SIGTERM, so it drains and exits and writes its profile: the
+# request pipeline is measured. Requires the WASM plugins (`make plugins`).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

@@ -271,8 +271,7 @@ impl LoggedChild {
         let Some(child) = self.child.as_mut() else {
             return;
         };
-        let _ = child.kill();
-        let _ = child.wait();
+        stop_child(child, coverage_run());
         self.log.join_readers();
     }
 
@@ -284,6 +283,39 @@ impl LoggedChild {
         let child = self.child.take().expect("the child is handed over once");
         (child, self.log.clone())
     }
+}
+
+/// How long a gracefully stopped child has to exit before it is killed.
+const STOP_GRACE: Duration = Duration::from_secs(10);
+
+/// Whether this is a coverage run: cargo-llvm-cov sets `LLVM_PROFILE_FILE`,
+/// and an instrumented process writes its profile only when it exits on its
+/// own.
+fn coverage_run() -> bool {
+    std::env::var_os("LLVM_PROFILE_FILE").is_some()
+}
+
+/// Stop `child` and collect it. `graceful` sends SIGTERM first, so a gateway
+/// drains and exits as under an operator, and kills it only if it is still
+/// running after [`STOP_GRACE`]; otherwise it is killed at once.
+fn stop_child(child: &mut Child, graceful: bool) {
+    #[cfg(unix)]
+    if graceful {
+        if let Ok(pid) = libc::pid_t::try_from(child.id()) {
+            // SAFETY: kill(2) with our own child's pid and a valid signal.
+            if unsafe { libc::kill(pid, libc::SIGTERM) } == 0 {
+                let deadline = std::time::Instant::now() + STOP_GRACE;
+                while std::time::Instant::now() < deadline {
+                    if let Ok(Some(_)) = child.try_wait() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 impl Drop for LoggedChild {
@@ -370,6 +402,16 @@ impl TestGateway {
         env: &[(&str, &str)],
     ) -> Result<Self, TestError> {
         Self::create_gateway_with_args(&[spec_path], false, &[], true, env, true).await
+    }
+
+    /// Create a TestGateway with extra CLI arguments and extra environment
+    /// variables on the data-plane child process.
+    pub async fn from_spec_with_args_and_env(
+        spec_path: &str,
+        extra_args: &[&str],
+        env: &[(&str, &str)],
+    ) -> Result<Self, TestError> {
+        Self::create_gateway_with_args(&[spec_path], false, extra_args, true, env, true).await
     }
 
     /// Create a TestGateway with the plugin SSRF guard ACTIVE (internal egress
@@ -765,8 +807,7 @@ impl Drop for TestGateway {
         // Kill and reap first: the readers end at EOF, which only arrives once
         // the child has closed its pipes. Printing before that races the lines
         // that explain the failure.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        stop_child(&mut self.child, coverage_run());
 
         // A failing assertion sees a status and no reason, so hand it what the
         // gateway said before this goes out of scope with it.
@@ -1081,6 +1122,36 @@ mod child_tests {
             .status()
             .map(|s| s.success())
             .unwrap_or(false)
+    }
+
+    /// A graceful stop sends SIGTERM and waits for the child to exit on its
+    /// own, which is when an instrumented gateway writes its profile; a plain
+    /// stop kills it.
+    #[test]
+    fn a_graceful_stop_lets_the_child_exit_on_its_own() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mark = dir.path().join("terminated");
+        let spawn = || {
+            Command::new("sh")
+                .arg("-c")
+                .arg(format!(
+                    "trap 'touch {}; exit 0' TERM; while true; do sleep 0.05; done",
+                    mark.display()
+                ))
+                .spawn()
+                .expect("spawn sh")
+        };
+
+        let mut child = spawn();
+        std::thread::sleep(Duration::from_millis(200));
+        stop_child(&mut child, true);
+        assert!(mark.exists(), "the child handled SIGTERM before it stopped");
+
+        std::fs::remove_file(&mark).unwrap();
+        let mut child = spawn();
+        std::thread::sleep(Duration::from_millis(200));
+        stop_child(&mut child, false);
+        assert!(!mark.exists(), "a plain stop kills without SIGTERM");
     }
 
     #[test]

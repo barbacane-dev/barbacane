@@ -4,16 +4,18 @@ name: Sign & SBOM
 # container images. Identity is the GitHub Actions OIDC token — no long-lived
 # signing keys (#87, option A).
 #
-# Called only by release.yml, from a `v*` tag, after the multi-arch manifests
-# exist. The certificate names this file at that tag, which is the identity
-# docs/reference/configuration.md tells users to verify. To sign again, re-run
-# the release's Sign & SBOM job.
+# Called only by release.yml, from a `v*` tag, with the digests of the images
+# it pushed and before it tags them. The certificate names this file at that
+# tag, which is the identity docs/reference/configuration.md tells users to
+# verify. To sign again, re-run the release's Sign & SBOM job.
 
 on:
   workflow_call:
     inputs:
-      version:
-        description: "Version to sign (with or without a leading v)"
+      images:
+        description: >-
+          The digests to sign, as release.yml's Create Multi-arch Indexes
+          outputs them: {"<image>": {"index", "amd64", "arm64"}, ...}
         required: true
         type: string
     secrets:
@@ -68,35 +70,48 @@ jobs:
           IMAGE: ${{ matrix.image }}
           OWNER: ${{ github.repository_owner }}
           COSIGN_YES: "true"
-          INPUT_VERSION: ${{ inputs.version }}
+          IMAGES: ${{ inputs.images }}
         run: |
           set -euo pipefail
-          VERSION="${INPUT_VERSION}"
-          VERSION="${VERSION#v}"   # tolerate a leading v
+          digest() {
+            local value
+            value=$(jq -r --arg image "$IMAGE" --arg kind "$1" '.[$image][$kind] // empty' <<<"$IMAGES")
+            if ! [[ "$value" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::no $1 digest for $IMAGE in the images input" >&2
+              exit 1
+            fi
+            echo "$value"
+          }
+          index=$(digest index)
 
           for ref in "ghcr.io/${OWNER}/${IMAGE}" "docker.io/barbacane/${IMAGE}"; do
-            # By DIGEST (never by a mutable tag): the multi-arch index and,
-            # with --recursive, the image of each platform in it, which is
-            # what a runtime pulls and an admission policy verifies.
-            index="$(docker buildx imagetools inspect "${ref}:${VERSION}" --format '{{.Manifest.Digest}}')"
+            # By DIGEST: the multi-arch index and, with --recursive, the image
+            # of each platform in it, which is what a runtime pulls and an
+            # admission policy verifies.
             echo "::group::${ref}@${index}"
             echo "cosign sign --recursive ${ref}@${index}"
             cosign sign --recursive "${ref}@${index}"
 
-            # One SBOM per architecture, attested to that platform's image and
-            # to the index, where `cosign verify-attestation` on the tag finds it.
-            raw="$(docker buildx imagetools inspect "${ref}:${VERSION}" --raw)"
+            # One SBOM per architecture, attested to that platform's image, to
+            # the platform's own index (the tag X-<arch>) and to the multi-arch
+            # index, where `cosign verify-attestation` on a tag finds it.
+            raw="$(docker buildx imagetools inspect "${ref}@${index}" --raw)"
             for arch in amd64 arm64; do
               platform="$(jq -r --arg arch "$arch" \
                 '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch)][0].digest // empty' <<<"$raw")"
               if [ -z "$platform" ]; then
-                echo "::error::${ref}:${VERSION} has no linux/${arch} image"
+                echo "::error::${ref}@${index} has no linux/${arch} image"
                 exit 1
               fi
+              arch_index=$(digest "$arch")
+              echo "cosign sign ${ref}@${arch_index} (linux/${arch})"
+              cosign sign "${ref}@${arch_index}"
+
               sbom="sbom-${IMAGE}-${arch}.cdx.json"
               echo "syft SBOM (CycloneDX) for ${ref}@${platform} (linux/${arch})"
               syft "${ref}@${platform}" -o cyclonedx-json > "$sbom"
               cosign attest --predicate "$sbom" --type cyclonedx "${ref}@${platform}"
+              cosign attest --predicate "$sbom" --type cyclonedx "${ref}@${arch_index}"
               cosign attest --predicate "$sbom" --type cyclonedx "${ref}@${index}"
             done
             echo "::endgroup::"
