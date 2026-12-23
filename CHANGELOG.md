@@ -65,6 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **ci**: the book's links between its pages, and their anchors, are checked (lychee, offline) after the book is built.
 - **ci**: the fixture plugins' unit tests run, in CI and in the local gate, when a fixture or the SDK changes; they were never run.
 - **plugin SDK**: the `barbacane-plugin-macros` crate example derives `serde::Deserialize`, which a plugin needs for the macros to read its configuration; the crate examples of the SDK and the macros are compiled as doctests, where they were ignored.
+- **ci**: Coverage (full) measures the gateways the integration tests start: under coverage the test harness stops each with SIGTERM, so it exits and writes its profile, where a SIGKILL left none. Its floor rises from 63% to 85% (87.75% measured without them).
 
 ## [1.0.0] - 2026-12-22
 
