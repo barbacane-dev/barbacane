@@ -583,7 +583,7 @@ pub fn compile(
         output,
         options,
         false,
-        spec_paths.first().and_then(|p| p.parent()),
+        &spec_dirs(spec_paths),
         spec_paths.first().and_then(|p| p.parent()),
     )
 }
@@ -606,7 +606,7 @@ pub fn compile_with_capabilities(
         output,
         options,
         true,
-        spec_paths.first().and_then(|p| p.parent()),
+        &spec_dirs(spec_paths),
         spec_paths.first().and_then(|p| p.parent()),
     )
 }
@@ -669,7 +669,7 @@ pub fn compile_with_manifest(
         output,
         options,
         true,
-        spec_paths.first().and_then(|p| p.parent()),
+        &spec_dirs(spec_paths),
         Some(manifest_base_path),
     )
 }
@@ -1091,6 +1091,11 @@ pub fn check_disabled_middlewares(spec: &ApiSpec) -> Vec<CompileError> {
     errors
 }
 
+/// The directory each spec path names its file in.
+fn spec_dirs<'a>(spec_paths: &[&'a Path]) -> Vec<Option<&'a Path>> {
+    spec_paths.iter().map(|path| path.parent()).collect()
+}
+
 /// Shared compilation core: validates specs, builds operations, and writes the .bca archive.
 fn compile_inner(
     specs: &[(ApiSpec, String, String)],
@@ -1098,10 +1103,11 @@ fn compile_inner(
     output: &Path,
     options: &CompileOptions,
     capabilities_authoritative: bool,
-    // Directory the specs were read from, used to resolve relative paths
-    // declared in extensions. `None` when compiling specs held in memory, in
-    // which case a relative path cannot be resolved and is refused.
-    spec_dir: Option<&Path>,
+    // The directory each spec was read from, in the order of `specs`, used
+    // to resolve relative paths it declares in extensions. `None` for a spec
+    // with no directory, whose relative paths cannot be resolved and are
+    // refused.
+    spec_dirs: &[Option<&Path>],
     // The project's folder, where a rule set must be when no other folder is
     // configured for rule sets.
     project_dir: Option<&Path>,
@@ -1896,6 +1902,11 @@ fn compile_inner(
                     .map(PathBuf::from)
             })
             .or_else(|| project_dir.map(Path::to_path_buf));
+        // A relative rule set path is the declaring spec's.
+        let spec_dir = specs
+            .iter()
+            .position(|(spec, _, _)| spec.extensions.contains_key("x-barbacane-waf"))
+            .and_then(|at| spec_dirs.get(at).copied().flatten());
         let (rules_dir, root) = ruleset_dir(spec_dir, &ruleset, root.as_deref())?;
         let sealed = seal_waf_ruleset(&rules_dir, &root, waf.unsupported_rules)?;
         warnings.extend(sealed.warnings.into_iter().map(|message| CompileWarning {
@@ -9778,6 +9789,40 @@ SecMarker DONE
         .expect_err("a rule file linking outside the folder")
         .to_string();
         assert!(err.contains("links outside the rule set folder"), "{err}");
+    }
+
+    /// A relative rule set path is read from the folder of the spec that
+    /// declares it, whichever spec comes first in the build.
+    #[test]
+    fn a_rule_set_is_read_from_the_declaring_spec_s_folder() {
+        let root = tempdir("declaring");
+        let plain = root.join("plain");
+        let secured = root.join("secured");
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::create_dir_all(secured.join("rules")).unwrap();
+        std::fs::write(secured.join("rules/test.conf"), RULES).unwrap();
+        std::fs::write(secured.join("api.yaml"), SPEC).unwrap();
+        std::fs::write(
+            plain.join("other.yaml"),
+            "openapi: 3.1.0\ninfo: { title: other, version: \"1\" }\npaths: {}\n",
+        )
+        .unwrap();
+
+        let result = compile(
+            &[&plain.join("other.yaml"), &secured.join("api.yaml")],
+            &[],
+            &root.join("api.bca"),
+            &CompileOptions {
+                waf_ruleset_root: Some(root.clone()),
+                ..Default::default()
+            },
+        )
+        .expect("the rules beside the declaring spec");
+        assert!(result.manifest.waf.enabled);
+        assert_eq!(
+            result.manifest.waf.rules_path.as_deref(),
+            Some(WAF_RULES_PATH)
+        );
     }
 
     #[test]

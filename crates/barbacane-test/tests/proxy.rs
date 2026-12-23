@@ -2644,3 +2644,39 @@ paths:
     assert_eq!(resp.status(), 200);
     assert_eq!(resp.text().await.unwrap(), "users");
 }
+
+/// An upstream response under `BARBACANE_MAX_UPSTREAM_RESPONSE_BYTES` (16 MiB
+/// by default) reaches the client whole; a larger one is answered 502.
+#[tokio::test]
+async fn test_http_upstream_response_up_to_the_cap_reaches_the_client() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const MIB: usize = 1024 * 1024;
+    let under = 16 * MIB - 64 * 1024;
+    let upstream = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/get"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(vec![b'x'; under], "text/plain"))
+        .mount(&upstream)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/headers"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(vec![b'x'; 16 * MIB + 1], "text/plain"),
+        )
+        .mount(&upstream)
+        .await;
+
+    let (_tmp, spec) = http_upstream_spec(&upstream.uri());
+    let gateway = TestGateway::from_spec(spec.to_str().unwrap())
+        .await
+        .expect("failed to start gateway");
+
+    let resp = gateway.get("/proxy/get").await.unwrap();
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.bytes().await.unwrap().len(), under);
+
+    let resp = gateway.get("/proxy/headers").await.unwrap();
+    assert_eq!(resp.status(), 502, "over the cap");
+}

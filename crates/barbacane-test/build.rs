@@ -59,7 +59,8 @@ fn main() {
         let release_dir = plugin_dir.join("target/wasm32-unknown-unknown/release");
         let wasm_path = release_dir.join(plugin.wasm);
 
-        // Re-run if any source file or the manifest changes.
+        // Re-run, and so rebuild the plugin, when a source file or the
+        // manifest changes.
         println!("cargo:rerun-if-changed={}/src", plugin_dir.display());
         println!("cargo:rerun-if-changed={}/Cargo.toml", plugin_dir.display());
         println!(
@@ -67,9 +68,7 @@ fn main() {
             plugin_dir.display()
         );
 
-        if !wasm_path.exists() {
-            build_fixture_plugin(&plugin_dir, &wasm_path, plugin.wasm);
-        }
+        build_fixture_plugin(&plugin_dir, &wasm_path, plugin.wasm);
 
         // The compiler reads a plugin's capabilities from a `plugin.toml` in the
         // same directory as its .wasm. These fixtures keep plugin.toml at the

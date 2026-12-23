@@ -602,7 +602,7 @@ are not. To see what a build imports, run
 
 The plugin ABI is the set of exports the gateway calls (`memory`, `alloc`, `init`, and `on_request` and `on_response` or `dispatch`), the host functions above with their signatures, and the WASI functions. It has a version, `2`. The SDK macros embed it in a `barbacane_abi` custom section (a little-endian `u32`, `barbacane_plugin_sdk::ABI_VERSION`); the compiler refuses a plugin without the section or built for another version (`E1045`), and the data plane refuses it again when it loads an artifact. A plugin built with an SDK before 1.0 carries no section: rebuild it. The data plane also refuses, at load, a plugin that imports a host function with another signature than the host's.
 
-A minor release may add host functions, capabilities and exports it calls when present; it keeps the version at `2`. The version changes only when a plugin built for the previous one would no longer run, which is a major release of Barbacane.
+A minor release may add host functions, capabilities and exports it calls when present, and fields to `Request` and `Response`; it keeps the version at `2`. A middleware built with an earlier 1.x SDK leaves a field it does not know out of the JSON it returns, and the gateway keeps that field's value from what the middleware received. The version changes only when a plugin built for the previous one would no longer run, which is a major release of Barbacane.
 
 ### Deprecated host functions
 
@@ -817,14 +817,22 @@ thread indefinitely.
 `host_sha256` restarts the wall clock too, while the call has hashed at most
 twice the plugin's memory limit; past that, hashing time counts. A call whose
 payload is large gets 100 fuel per byte of it, and a deadline raised by the same
-factor, up to the ceilings in the table. A key outside the table above, a value below 1 or a value
+factor, up to the ceilings in the table. A large result a host function hands
+the plugin (a cached entry, a body read through `host_body_read`) adds fuel and
+time the same way, past the plugin's own budget, for at most twice the memory
+limit of results in one call; `host_cache_get` restarts the wall clock, since
+encoding a large entry is the host's time. A key outside the table above, a value below 1 or a value
 above its ceiling fails compilation with `E1044`, and the data plane refuses an
 artifact that records one.
 
-A plugin that receives bodies, a dispatcher or a middleware with
-`body_access = true`, gets at least `max_body_size` plus 4 MiB of memory, so a
-body fits beside its working memory. A middleware without `body_access` keeps
-its own memory limit whatever `max_body_size` is.
+A plugin that holds bodies gets at least room for its largest request and
+response body together, plus 4 MiB of working memory. A dispatcher or a
+middleware with `body_access = true` holds a request body up to
+`max_body_size` and a response body up to
+`BARBACANE_MAX_UPSTREAM_RESPONSE_BYTES`; a middleware with the `http_call` or
+`http_pool` capability holds the responses it reads, up to the same limit. With
+the defaults (1 MiB and 16 MiB) that is 21 MiB. A middleware holding neither
+keeps its own memory limit.
 
 The operator can set limits in place of the plugin's, key by key, in
 `barbacane.yaml` or on the control plane's project plugin, within the same
@@ -862,7 +870,9 @@ You're using a host function not declared in `plugin.toml`. Add it to `capabilit
 The plugin imports a function the gateway does not provide, usually a WASI
 function such as `fd_close` or `args_get` pulled in by the standard library on
 `wasm32-wasip1`. Build for `wasm32-unknown-unknown`, or remove the code that
-needs it; see [WASI](#wasi) for the supported set.
+needs it; see [WASI](#wasi) for the supported set. A `barbacane` import that is
+not one of the host functions above, such as a misspelled name, fails the same
+way.
 
 ## Distributing Plugins
 

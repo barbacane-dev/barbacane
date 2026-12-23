@@ -118,6 +118,33 @@ fn refresh_deadline(caller: &mut Caller<'_, PluginState>) {
     caller.as_context_mut().set_epoch_deadline(deadline);
 }
 
+/// Add to the current call the fuel and deadline a payload of `bytes` would
+/// have started it with beyond the plugin's own budget: the plugin decodes a
+/// large result as it would a large payload. A small result adds nothing, and
+/// a call is raised for at most twice the memory limit of results in all.
+fn raise_budget_for_result(caller: &mut Caller<'_, PluginState>, bytes: usize) {
+    let state = caller.data_mut();
+    state.handed_bytes = state
+        .handed_bytes
+        .saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
+    if state.handed_bytes > (state.max_memory as u64).saturating_mul(2) {
+        return;
+    }
+    let (fuel, deadline) = state.limits.call_budget(bytes);
+    let extra_fuel = fuel.saturating_sub(state.limits.max_fuel);
+    if extra_fuel == 0 {
+        return;
+    }
+    if deadline > state.call_deadline {
+        state.call_deadline = deadline;
+    }
+    let deadline = state.call_deadline.max(1);
+    caller.as_context_mut().set_epoch_deadline(deadline);
+    if let Ok(remaining) = caller.get_fuel() {
+        let _ = caller.set_fuel(remaining.saturating_add(extra_fuel));
+    }
+}
+
 /// Whether the current call has run its wall-clock limit, network waits
 /// included. A blocking host function then fails at once instead of waiting:
 /// lowering the epoch deadline from a host call would not stop the guest,
@@ -262,6 +289,14 @@ pub struct PluginState {
     /// counting against the deadline only up to twice the memory limit.
     pub hashed_bytes: u64,
 
+    /// The plugin's limits, which size the budget a large host result adds.
+    pub limits: PluginLimits,
+
+    /// Bytes the host's results have handed the plugin in the current call.
+    /// A large result raises the call's budget only up to twice the memory
+    /// limit.
+    pub handed_bytes: u64,
+
     /// When the current call began. A blocking host function gives the call
     /// its execution budget again only while the call has run less than
     /// `max_call_wall_clock` in all, network waits included.
@@ -297,6 +332,10 @@ pub struct PluginState {
 
     /// Result buffer for host_cache_read_result.
     pub last_cache_result: Option<Vec<u8>>,
+
+    /// Whether the response the instance's `on_response` sees was streamed to
+    /// the client: its body is absent, so `host_cache_set` stores nothing.
+    pub response_streamed: bool,
 
     /// Metrics registry for plugin telemetry (shared).
     pub metrics: Option<Arc<barbacane_telemetry::MetricsRegistry>>,
@@ -374,6 +413,8 @@ impl PluginState {
             max_memory: limits.max_memory_bytes,
             call_deadline: limits.max_execution_ms.max(1),
             hashed_bytes: 0,
+            limits: limits.clone(),
+            handed_bytes: 0,
             call_started: std::time::Instant::now(),
             max_call_wall_clock: MAX_CALL_WALL_CLOCK,
             http_client: None,
@@ -385,6 +426,7 @@ impl PluginState {
             last_rate_limit_result: None,
             response_cache: None,
             last_cache_result: None,
+            response_streamed: false,
             metrics: None,
             kafka_publisher: None,
             nats_publisher: None,
@@ -653,6 +695,7 @@ impl PluginInstance {
     /// Reset fuel and the wall-clock deadline to one call's budget.
     fn reset_budget(&mut self) {
         self.store.data_mut().hashed_bytes = 0;
+        self.store.data_mut().handed_bytes = 0;
         self.store.data_mut().call_started = std::time::Instant::now();
         if let Err(e) = self.store.set_fuel(self.limits.max_fuel) {
             tracing::warn!(error = %e, "failed to reset WASM fuel");
@@ -760,6 +803,7 @@ impl PluginInstance {
         // Clear output buffer
         self.store.data_mut().output_buffer.clear();
         self.store.data_mut().hashed_bytes = 0;
+        self.store.data_mut().handed_bytes = 0;
         self.store.data_mut().call_started = std::time::Instant::now();
 
         // Reset fuel before write_to_memory — the `alloc` call runs plugin
@@ -792,6 +836,12 @@ impl PluginInstance {
     /// Set the request context for the next call.
     pub fn set_context(&mut self, context: RequestContext) {
         self.store.data_mut().set_context(context);
+    }
+
+    /// Mark the response `on_response` will see as streamed to the client,
+    /// so `host_cache_set` refuses to store it without its body.
+    pub fn mark_response_streamed(&mut self) {
+        self.store.data_mut().response_streamed = true;
     }
 
     /// Get the current request context (after modifications by host functions).
@@ -873,6 +923,7 @@ fn add_read_result_fn(
                         .write(&mut caller, buf_ptr as usize, &data[..copy_len])
                         .is_ok()
                     {
+                        raise_budget_for_result(&mut caller, copy_len);
                         return copy_len as i32;
                     }
                 }
@@ -2061,6 +2112,9 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                     Ok(json) => {
                         let len = json.len() as i32;
                         caller.data_mut().last_cache_result = Some(json);
+                        // Encoding a large entry is the host's time, not the
+                        // plugin's.
+                        refresh_deadline(&mut caller);
                         len
                     }
                     Err(e) => {
@@ -2114,6 +2168,12 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                             return -1;
                         }
                     };
+
+                // A streamed response reaches on_response without its body.
+                if caller.data().response_streamed {
+                    tracing::debug!(key = %key, "a streamed response is not cached");
+                    return -1;
+                }
 
                 // Get the response cache
                 let cache = match &caller.data().response_cache {
@@ -2829,6 +2889,79 @@ mod tests {
             .expect("compiles");
         let instance = PluginInstance::new(&module, limits).expect("instantiates");
         (engine, instance)
+    }
+
+    /// A large result the host hands the plugin raises the call's fuel as a
+    /// payload of that size would; a small one adds nothing, so reading
+    /// results cannot keep a call running. The plugin reads its body, then
+    /// spends about 10 million instructions on a 1 million fuel limit.
+    #[test]
+    fn a_large_result_raises_the_call_s_fuel_and_a_small_one_does_not() {
+        let limits = PluginLimits {
+            max_fuel: 1_000_000,
+            max_execution_ms: 10_000,
+            ..PluginLimits::default()
+        };
+        let engine = crate::WasmEngine::with_limits(limits.clone()).expect("engine");
+        let wasm = wat::parse_str(
+            r#"(module
+                (import "barbacane" "host_body_len" (func $len (result i64)))
+                (import "barbacane" "host_body_read" (func $read (param i32 i32) (result i32)))
+                (memory (export "memory") 32)
+                (func (export "alloc") (param i32) (result i32) (i32.const 1024))
+                (func (export "init") (param i32 i32) (result i32) (i32.const 0))
+                (func (export "on_request") (param i32 i32) (result i32)
+                  (local $i i32)
+                  (drop (call $read (i32.const 4096) (i32.wrap_i64 (call $len))))
+                  (call $spin)
+                  (i32.const 0))
+                (func $spin
+                  (local $i i32)
+                  (loop $again
+                    (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                    (br_if $again (i32.lt_u (local.get $i) (i32.const 2000000)))))
+                (func (export "on_response") (param i32 i32) (result i32) (i32.const 0)))"#,
+        )
+        .expect("valid wat");
+        let module = engine
+            .compile(&wasm, "reader".into(), "0.0.0".into(), true)
+            .expect("compiles");
+        let call_with_body = |bytes: usize| {
+            let mut instance = PluginInstance::new(&module, limits.clone()).expect("instantiates");
+            instance.set_request_body(Some(vec![b'x'; bytes]));
+            instance.on_request(b"{}")
+        };
+        assert!(call_with_body(1024 * 1024).is_ok(), "a 1 MiB result");
+        let small = call_with_body(16);
+        assert!(
+            small
+                .as_ref()
+                .is_err_and(|e| e.to_string().contains("fuel")),
+            "{small:?}"
+        );
+    }
+
+    /// The linker defines in the `barbacane` module exactly the host functions
+    /// `host_functions` lists, which the compiler's list mirrors.
+    #[test]
+    fn the_linker_defines_the_listed_host_functions() {
+        let engine = wasmtime::Engine::default();
+        let mut linker = Linker::new(&engine);
+        add_host_functions(&mut linker).expect("host functions");
+        let mut store = Store::new(
+            &engine,
+            PluginState::new("probe".into(), &PluginLimits::default()),
+        );
+        let defined: std::collections::BTreeSet<String> = linker
+            .iter(&mut store)
+            .filter(|(module, _, _)| *module == "barbacane")
+            .map(|(_, name, _)| name.to_string())
+            .collect();
+        let listed: std::collections::BTreeSet<String> = crate::validate::host_functions()
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(defined, listed);
     }
 
     /// Every function `WASI_IMPORTS` lists has a stub the plugin links against.

@@ -52,14 +52,17 @@ Target: zero clippy warnings on `cargo clippy --lib --bins`.
 
 ## Development Workflow
 
-### Pre-push Checklist
+### Local gate and milestone branches
 
-```bash
-cargo fmt --all
-cargo clippy --all-targets
-cargo test
-cargo audit
-```
+CI is the final gate, not the feedback loop: changes are checked locally and reach GitHub in batches.
+
+1. One local branch per issue, off the milestone branch `milestone/v<version>`. Each new test is shown to fail without its fix.
+2. Merge each issue branch into the milestone branch with `git merge --no-ff`, so each issue stays one commit to review or revert.
+3. After each merge, run `scripts/local-gate.sh` on the milestone branch: fmt, clippy in both CI modes, rustdoc, the fuzz lock file, the unit and control-plane tests (PostgreSQL required), the touched plugins, the rulesets, the book's links (mdbook and lychee), and the gateway tests the change reaches, with CI's toolchain.
+4. Before a push, run `scripts/local-gate.sh --full --services`: every plugin and the whole gateway suite (4 test threads), with PostgreSQL, LDAP and Kafka in containers.
+5. Push the milestone branch and open one PR for the batch, merged with a merge commit (not squash), so main keeps one commit per issue. Its CHANGELOG lines travel with each issue's commit.
+
+Images, FIPS, coverage, MSRV, semver, the fuzz build, benchmarks and workflow linting run only in CI.
 
 ### Docker Compose
 

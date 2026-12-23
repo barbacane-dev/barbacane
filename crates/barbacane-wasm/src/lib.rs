@@ -59,7 +59,8 @@ pub use secrets::{
 };
 pub use trap::{TrapContext, TrapResult};
 pub use validate::{
-    validate_exports, validate_import_modules, validate_imports, WASI_IMPORTS, WASI_MODULE,
+    host_functions, validate_exports, validate_import_modules, validate_imports, CORE_IMPORTS,
+    WASI_IMPORTS, WASI_MODULE,
 };
 
 // Rate limiter for host_rate_limit_check
