@@ -18,6 +18,12 @@ env:
 permissions:
   contents: read
 
+# A newer push to a pull request supersedes its running CI; each push to main
+# keeps its own run.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # Detect what files changed to skip unnecessary jobs
   changes:
@@ -50,6 +56,10 @@ jobs:
               - 'deny.toml'
               - 'about.toml'
               - '.github/workflows/ci.yml'
+              # Tests compare the code with these pages (documented_surface,
+              # plugin_schemas, the CLI reference).
+              - 'docs/guide/**'
+              - 'docs/reference/**'
             docs:
               - 'docs/**'
               - 'book.toml'
@@ -701,7 +711,9 @@ jobs:
       # suite or a database. The floor is enforced by the full run in
       # coverage-full.yml.
       - name: Measure coverage (unit)
-        run: ./scripts/coverage.sh --unit --lcov lcov.info --summary coverage.txt
+        # The unit tests' line coverage; Coverage (full) on main holds the
+        # floor for the whole suite. Raise this one when the real number rises.
+        run: ./scripts/coverage.sh --unit --lcov lcov.info --summary coverage.txt --floor 80
 
       - name: Publish summary
         if: always()
@@ -828,6 +840,7 @@ jobs:
 
       - name: Run benchmarks
         run: |
+          set -o pipefail
           cargo bench -p barbacane -p barbacane-compiler -p barbacane-wasm 2>&1 | tee /tmp/bench-output.txt
 
       - name: Parse benchmark results

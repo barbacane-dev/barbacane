@@ -7,6 +7,8 @@ src = "docs"
 
 [build]
 build-dir = "book"
+# A page SUMMARY.md names that does not exist fails the build.
+create-missing = false
 
 [output.html]
 default-theme = "light"
