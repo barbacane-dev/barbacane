@@ -129,6 +129,27 @@ fuzz_lock() {
   cargo "$tc" metadata --locked --format-version 1 --manifest-path fuzz/Cargo.toml >/dev/null
 }
 step "fuzz lock file" fuzz_lock
+
+# The supply-chain policy CI's Security Audit applies (advisories, licenses,
+# bans, sources, yanked crates), with the cargo-deny version CI installs.
+deny_version="$(grep -oE 'cargo-deny@[0-9.]+' .github/workflows/ci.yml | head -1 | cut -d@ -f2)"
+supply_chain() {
+  local have
+  have="$(cargo deny --version 2>/dev/null | awk '{ print $2 }')"
+  if [[ -z "$deny_version" || "$have" != "$deny_version" ]]; then
+    echo "the gate needs cargo-deny ${deny_version:-?}, as CI installs; found ${have:-none}" >&2
+    echo "install it with: cargo install --locked cargo-deny@$deny_version" >&2
+    return 1
+  fi
+  cargo deny --log-level error check
+  for manifest in plugins/*/Cargo.toml; do
+    cargo deny --log-level error --manifest-path "$manifest" --config deny.toml check
+  done
+}
+if $full || touches '(^|/)Cargo\.(toml|lock)$|^deny\.toml$'; then
+  step "supply-chain policy (cargo deny)" supply_chain
+fi
+
 step "unit tests" cargo "$tc" test --locked --workspace --exclude barbacane-test
 
 # Build a plugin's WASM with the default toolchain and copy it where the

@@ -267,7 +267,7 @@ barbacane/
    scripts/local-gate.sh                  # the checks and tests the change reaches
    scripts/local-gate.sh --full --services   # everything, before pushing
    ```
-   It runs, with CI's toolchain, what CI runs that a change can break: fmt, clippy in both CI modes, rustdoc, the unit and control-plane tests (it needs PostgreSQL; `--services` starts PostgreSQL, LDAP and Kafka in containers), the plugins and gateway tests the change touches, the rulesets, and the book's internal links (with `mdbook` and `lychee` installed). Images, FIPS, coverage, MSRV, semver, the fuzz build and benchmarks run only in CI.
+   It runs, with CI's toolchain, what CI runs that a change can break: fmt, clippy in both CI modes, rustdoc, `cargo deny` on the workspace and every plugin when a manifest, a lock file or `deny.toml` changes (with CI's cargo-deny version), the unit and control-plane tests (it needs PostgreSQL; `--services` starts PostgreSQL, LDAP and Kafka in containers), the plugins and gateway tests the change touches, the rulesets, and the book's internal links (with `mdbook` and `lychee` installed). Images, FIPS, coverage, MSRV, semver, the fuzz build and benchmarks run only in CI.
 
 6. **Commit**
    ```bash

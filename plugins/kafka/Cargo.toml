@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2021"
 description = "Kafka dispatcher plugin for Barbacane API gateway"
 license = "AGPL-3.0-only"
+# Shipped as a .wasm release asset, not on crates.io.
+publish = false
 
 # Mark as standalone crate (not part of any workspace)
 [workspace]
