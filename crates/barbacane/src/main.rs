@@ -3237,6 +3237,9 @@ impl Gateway {
                                 };
                                 // Body is already None (side-channel), just pass metadata.
                                 let mut instances = middleware_instances;
+                                for instance in &mut instances {
+                                    instance.mark_response_streamed();
+                                }
                                 let resp_json =
                                     serde_json::to_vec(&plugin_resp).unwrap_or_default();
                                 let cb =

@@ -298,6 +298,10 @@ pub struct PluginState {
     /// Result buffer for host_cache_read_result.
     pub last_cache_result: Option<Vec<u8>>,
 
+    /// Whether the response the instance's `on_response` sees was streamed to
+    /// the client: its body is absent, so `host_cache_set` stores nothing.
+    pub response_streamed: bool,
+
     /// Metrics registry for plugin telemetry (shared).
     pub metrics: Option<Arc<barbacane_telemetry::MetricsRegistry>>,
 
@@ -385,6 +389,7 @@ impl PluginState {
             last_rate_limit_result: None,
             response_cache: None,
             last_cache_result: None,
+            response_streamed: false,
             metrics: None,
             kafka_publisher: None,
             nats_publisher: None,
@@ -792,6 +797,12 @@ impl PluginInstance {
     /// Set the request context for the next call.
     pub fn set_context(&mut self, context: RequestContext) {
         self.store.data_mut().set_context(context);
+    }
+
+    /// Mark the response `on_response` will see as streamed to the client,
+    /// so `host_cache_set` refuses to store it without its body.
+    pub fn mark_response_streamed(&mut self) {
+        self.store.data_mut().response_streamed = true;
     }
 
     /// Get the current request context (after modifications by host functions).
@@ -2114,6 +2125,12 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                             return -1;
                         }
                     };
+
+                // A streamed response reaches on_response without its body.
+                if caller.data().response_streamed {
+                    tracing::debug!(key = %key, "a streamed response is not cached");
+                    return -1;
+                }
 
                 // Get the response cache
                 let cache = match &caller.data().response_cache {
