@@ -52,6 +52,11 @@ fn jwt_public_jwk_xy() -> (String, String) {
 /// production WASM (skip_signature_validation is honored only under the plugin's
 /// own cfg(test) unit tests), so the spec embeds the matching public JWK.
 fn jwt_auth_spec() -> (tempfile::TempDir, std::path::PathBuf) {
+    jwt_auth_spec_skipping_signature(false)
+}
+
+/// [`jwt_auth_spec`] with `skip_signature_validation` set to `skip`.
+fn jwt_auth_spec_skipping_signature(skip: bool) -> (tempfile::TempDir, std::path::PathBuf) {
     let temp = tempfile::TempDir::new().expect("temp dir");
     let (x, y) = jwt_public_jwk_xy();
     let spec = format!(
@@ -65,6 +70,7 @@ x-barbacane-middlewares:
       issuer: "test-issuer"
       audience: "test-audience"
       clock_skew_seconds: 60
+      skip_signature_validation: {skip}
       public_key_jwk:
         kty: "EC"
         crv: "P-256"
@@ -96,7 +102,8 @@ components:
       bearerFormat: JWT
 "#,
         x = x,
-        y = y
+        y = y,
+        skip = skip
     );
     std::fs::write(temp.path().join("jwt-auth.yaml"), spec).expect("write spec");
     std::fs::write(
@@ -110,6 +117,40 @@ components:
     .expect("write manifest");
     let path = temp.path().join("jwt-auth.yaml");
     (temp, path)
+}
+
+/// The compiled plugin ignores `skip_signature_validation`, which only its
+/// own unit tests honour: with the flag set, a token whose signature does not
+/// verify is still refused.
+#[tokio::test]
+async fn test_jwt_auth_ignores_skip_signature_validation() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+
+    let (_temp, spec) = jwt_auth_spec_skipping_signature(true);
+    let gateway = TestGateway::from_spec(spec.to_str().unwrap())
+        .await
+        .expect("failed to start gateway");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let token = create_test_jwt("user-1", "test-issuer", "test-audience", now + 3600, None);
+    let status = |token: String| {
+        let gateway = &gateway;
+        async move {
+            gateway
+                .request_builder(reqwest::Method::GET, "/protected")
+                .header("Authorization", format!("Bearer {token}"))
+                .send()
+                .await
+                .unwrap()
+                .status()
+        }
+    };
+    assert_eq!(status(token.clone()).await, 200, "a signed token passes");
+    let (signed_part, _) = token.rsplit_once('.').unwrap();
+    let forged = format!("{signed_part}.{}", URL_SAFE_NO_PAD.encode([7u8; 64]));
+    assert_eq!(status(forged).await, 401, "the signature is checked");
 }
 
 /// Create a signed ES256 JWT for testing, verifiable against [`jwt_auth_spec`].
