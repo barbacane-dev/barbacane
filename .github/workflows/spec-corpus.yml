@@ -81,10 +81,18 @@ jobs:
           # Each is a spec its publisher maintains, so a failure here is either
           # our bug or a construct we do not handle yet. Fetching rather than
           # vendoring keeps 25 MB out of the repository and follows upstream.
+          # A source that is down is skipped; with fewer than half fetched the
+          # run checks too little, and fails.
+          tried=0
+          fetched=0
           fetch() {
-            curl -fsSL --retry 3 --max-time 120 -o "$1" "$2" \
-              && echo "  fetched $1 ($(du -h "$1" | cut -f1))" \
-              || echo "::warning::could not fetch $1, skipping"
+            tried=$((tried + 1))
+            if curl -fsSL --retry 3 --max-time 120 -o "$1" "$2"; then
+              fetched=$((fetched + 1))
+              echo "  fetched $1 ($(du -h "$1" | cut -f1))"
+            else
+              echo "::warning::could not fetch $1, skipping"
+            fi
           }
           fetch petstore.json   https://petstore3.swagger.io/api/v3/openapi.json
           fetch stripe.json     https://raw.githubusercontent.com/stripe/openapi/master/openapi/spec3.json
@@ -105,6 +113,11 @@ jobs:
           fetch k8s-batch.json "$k8s/apis__batch__v1_openapi.json"
           fetch k8s-rbac.json  "$k8s/apis__rbac.authorization.k8s.io__v1_openapi.json"
           ls -1
+          echo "fetched $fetched of $tried"
+          if [ $((fetched * 2)) -lt "$tried" ]; then
+            echo "::error::only $fetched of $tried published specs could be fetched"
+            exit 1
+          fi
 
       # Five corpus tests compile specs against these plugins, and under CI
       # fail when one is missing.
