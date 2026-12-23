@@ -6,7 +6,7 @@
 //!
 //! # Example
 //!
-//! ```ignore
+//! ```no_run
 //! use barbacane_plugin_sdk::prelude::*;
 //!
 //! #[barbacane_middleware]
