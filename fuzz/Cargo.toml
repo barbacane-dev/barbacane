@@ -41,6 +41,8 @@ barbacane = { path = "../crates/barbacane" }
 # Used by the artifact_loader target to materialise fuzz input as a temp .bca
 # (the loader API takes a &Path, not bytes).
 tempfile = "3"
+# The artifact_loader target compresses a tar stream into a `.bca` file.
+flate2 = "1"
 
 # libyaml, the reference the yaml_differential target compares the YAML module
 # with.

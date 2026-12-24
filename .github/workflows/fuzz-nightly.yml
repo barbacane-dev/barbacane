@@ -52,19 +52,35 @@ jobs:
       - name: Install cargo-fuzz
         run: command -v cargo-fuzz || cargo install cargo-fuzz@0.13.2 --locked
 
-      # The spec parser starts from the repository's specs; the other two
-      # targets build their inputs from the fuzzer's bytes.
+      # The spec parser starts from the repository's specs. The artifact
+      # loader starts from the released artifacts, each in the target's two
+      # forms (a first byte of 1: the `.bca` file; 0: its tar stream), and the
+      # tar stream once more without the plugin, whose bytes the loaders only
+      # hash. The validator builds its inputs from the fuzzer's bytes.
       - name: Seed the corpus
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          mkdir -p "fuzz/corpus/$TARGET"
-          if [ "$TARGET" = spec_parser ]; then
-            find tests/fixtures specs docs -type f \( -name '*.yaml' -o -name '*.yml' -o -name '*.json' \) -size -256k -print \
-              | while read -r file; do
-                  cp "$file" "fuzz/corpus/$TARGET/$(echo "$file" | sha256sum | cut -c1-16)"
-                done
-          fi
+          set -euo pipefail
+          corpus="fuzz/corpus/$TARGET"
+          mkdir -p "$corpus"
+          case "$TARGET" in
+            spec_parser)
+              find tests/fixtures specs docs -type f \( -name '*.yaml' -o -name '*.yml' -o -name '*.json' \) -size -256k -print \
+                | while read -r file; do
+                    cp "$file" "$corpus/$(echo "$file" | sha256sum | cut -c1-16)"
+                  done
+              ;;
+            artifact_loader)
+              for file in tests/fixtures/artifacts/*/*.bca; do
+                name="$(basename "$(dirname "$file")")-$(basename "$file" .bca)"
+                { printf '\001'; cat "$file"; } > "$corpus/$name-bca"
+                { printf '\000'; gunzip -c "$file"; } > "$corpus/$name-tar"
+                { printf '\000'; gunzip -c "$file" | tar --delete --wildcards -f - 'plugins/*'; } > "$corpus/$name-tar-no-plugin"
+              done
+              ;;
+          esac
+          echo "$(find "$corpus" -type f | wc -l) seeds"
 
       - name: Fuzz
         working-directory: fuzz
