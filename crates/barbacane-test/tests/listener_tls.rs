@@ -759,7 +759,8 @@ fn the_default_policy_prefers_hybrid_post_quantum_key_exchange() {
     );
     // A FIPS build leaves X25519 out, since FIPS mode does not approve it: a
     // client without ML-KEM connects over P-256 instead.
-    let classical = if fips_gateway() {
+    let fips = fips_gateway();
+    let classical = if fips {
         let refused = key_exchange(port, &cert.der, &[kx_group::X25519]);
         assert!(refused.is_err(), "X25519 from a FIPS build: {refused:?}");
         kx_group::SECP256R1
@@ -772,11 +773,16 @@ fn the_default_policy_prefers_hybrid_post_quantum_key_exchange() {
         Ok(name.clone()),
         "a client without ML-KEM still connects"
     );
-    let mut expected = [
+    let mut expected = vec![
         format!(r#"barbacane_tls_handshakes_total{{version="1.3",key_exchange="{name}"}} 1"#),
         r#"barbacane_tls_handshakes_total{version="1.3",key_exchange="X25519MLKEM768"} 1"#
             .to_string(),
     ];
+    if fips {
+        // The X25519 handshake it refused.
+        expected
+            .push(r#"barbacane_tls_handshake_failures_total{reason="incompatible"} 1"#.to_string());
+    }
     expected.sort();
     let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
     assert_eq!(
