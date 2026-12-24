@@ -15,6 +15,12 @@ use rcgen::{
 };
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
+/// Whether the gateway under test is a FIPS build (`--features fips`), which
+/// the FIPS CI job says with `BARBACANE_TEST_FIPS=1`.
+fn fips_gateway() -> bool {
+    std::env::var("BARBACANE_TEST_FIPS").is_ok_and(|value| value == "1")
+}
+
 fn binary() -> PathBuf {
     barbacane_test::gateway::find_barbacane_binary()
         .map(PathBuf::from)
@@ -751,15 +757,28 @@ fn the_default_policy_prefers_hybrid_post_quantum_key_exchange() {
             "X25519MLKEM768".to_string()
         ))
     );
+    // A FIPS build leaves X25519 out, since FIPS mode does not approve it: a
+    // client without ML-KEM connects over P-256 instead.
+    let classical = if fips_gateway() {
+        let refused = key_exchange(port, &cert.der, &[kx_group::X25519]);
+        assert!(refused.is_err(), "X25519 from a FIPS build: {refused:?}");
+        kx_group::SECP256R1
+    } else {
+        kx_group::X25519
+    };
+    let name = format!("{:?}", classical.name());
     assert_eq!(
-        key_exchange(port, &cert.der, &[kx_group::X25519]),
-        Ok("X25519".to_string()),
+        key_exchange(port, &cert.der, &[classical]),
+        Ok(name.clone()),
         "a client without ML-KEM still connects"
     );
-    let expected = [
-        r#"barbacane_tls_handshakes_total{version="1.3",key_exchange="X25519"} 1"#,
-        r#"barbacane_tls_handshakes_total{version="1.3",key_exchange="X25519MLKEM768"} 1"#,
+    let mut expected = [
+        format!(r#"barbacane_tls_handshakes_total{{version="1.3",key_exchange="{name}"}} 1"#),
+        r#"barbacane_tls_handshakes_total{version="1.3",key_exchange="X25519MLKEM768"} 1"#
+            .to_string(),
     ];
+    expected.sort();
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
     assert_eq!(
         settled_metric_lines(admin, "barbacane_tls_handshake", &expected),
         expected
