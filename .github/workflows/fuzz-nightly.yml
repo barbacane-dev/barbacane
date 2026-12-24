@@ -1,6 +1,6 @@
-# Runs the spec parser, artifact loader and request validator fuzz targets
-# for 20 minutes each night. The invariant is the same for all three: any
-# input returns, without a panic, a timeout or a memory blow-up. Fuzzing goes
+# Runs the spec parser, artifact loader, request validator and host function
+# fuzz targets for 20 minutes each night. The invariant is the same for all
+# four: any input returns, without a panic, a timeout or a memory blow-up. Fuzzing goes
 # on after a finding; each input kept is replayed to print why, and uploaded.
 # Informational: a probabilistic run is not a merge gate; CI builds the
 # targets on every pull request. A pull request that changes this file runs
@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [spec_parser, artifact_loader, validator]
+        target: [spec_parser, artifact_loader, validator, wasm_host_memory]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -56,7 +56,8 @@ jobs:
       # loader starts from the released artifacts, each in the target's two
       # forms (a first byte of 1: the `.bca` file; 0: its tar stream), and the
       # tar stream once more without the plugin, whose bytes the loaders only
-      # hash. The validator builds its inputs from the fuzzer's bytes.
+      # hash. The validator and the host functions build their inputs from the
+      # fuzzer's bytes.
       - name: Seed the corpus
         env:
           TARGET: ${{ matrix.target }}

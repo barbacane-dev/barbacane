@@ -37,12 +37,16 @@ barbacane-compiler = { path = "../crates/barbacane-compiler" }
 # (see crates/barbacane/Cargo.toml `[lib] name = "barbacane_lib"`), which is how
 # we reach the validator.
 barbacane = { path = "../crates/barbacane" }
+# The plugin runtime, whose host functions the wasm_host_memory target calls.
+barbacane-wasm = { path = "../crates/barbacane-wasm" }
 
 # Used by the artifact_loader target to materialise fuzz input as a temp .bca
 # (the loader API takes a &Path, not bytes).
 tempfile = "3"
 # The artifact_loader target compresses a tar stream into a `.bca` file.
 flate2 = "1"
+# The wasm_host_memory target builds its modules from WAT.
+wat = "1"
 
 # libyaml, the reference the yaml_differential target compares the YAML module
 # with.
