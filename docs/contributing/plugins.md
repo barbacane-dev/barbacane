@@ -903,7 +903,7 @@ plugins:
 
 ### Official Plugins
 
-All official Barbacane plugins are published as release assets on every tagged release. Pre-built `.wasm` files and checksums (`plugin-checksums.txt`) are available at:
+All official Barbacane plugins are published as release assets on every tagged release: each plugin's `.wasm` and `.plugin.toml`, and `plugin-checksums.txt`, which lists the SHA-256 of both for the `sha256` and `plugin_toml_sha256` pins. They are available at:
 
 ```
 https://github.com/barbacane-dev/barbacane/releases/download/v<VERSION>/<plugin-name>.wasm

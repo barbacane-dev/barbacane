@@ -139,11 +139,13 @@ harness resolves the gateway binary from there, so the process the tests drive
 is the instrumented one. Set `BARBACANE_TEST_BINARY` to point the harness at a
 specific binary instead.
 
-The targets wrap `scripts/coverage.sh`, which CI calls directly in the
-**Coverage** job, so local and CI runs measure the same thing. The job
-publishes the summary to the run page, uploads `lcov.info` as an artifact and
-fails if line coverage drops below the floor, currently 60%. Raise that floor
-when the real number rises; do not lower it to turn a red build green.
+The targets wrap `scripts/coverage.sh`, which CI calls directly, so local and
+CI runs measure the same thing. The **Coverage** job of each pull request
+measures the unit tests and fails under 80% line coverage; **Coverage (full)**,
+on `main` and nightly, measures the whole suite and fails under 90%. Each
+publishes the summary to the run page and uploads `lcov.info` as an artifact.
+Raise a floor when the real number rises; do not lower it to turn a red build
+green.
 
 ```bash
 ./scripts/coverage.sh --help
@@ -532,6 +534,8 @@ A failed run that no pull request shows (a scheduled workflow, or `CI`, `Coverag
 3. Create git tag: `git tag v1.0.0`
 4. Push: `git push origin main --tags`
 5. Approve the run's Approve Release job; CI then builds and publishes
+
+Both macOS binaries build in one job, on one macOS runner. A job that waits too long for a runner is cancelled, and the jobs after it are skipped: run `gh run rerun <run id> --failed` once the run has stopped. The rerun keeps the release's approval.
 
 The `Release` workflow publishes only a tag on a commit that is on `main` and passed CI there: its Preflight job waits up to an hour for the `CI` run of that commit to finish, and fails when it did not pass. Preflight also runs `cargo deny` on the workspace and every plugin, since an advisory may have been published since CI ran. The jobs that push images, sign them and publish crates wait for the Approve Release job, which runs in the `release-approval` environment: its required reviewer approves each release once. They then run in the `release` environment, the place for `CARGO_REGISTRY_TOKEN`, `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`. Both environments accept only `v*` tags. Images are signed by `sign-and-sbom.yml`, which only `release.yml` calls; to sign a release again, re-run its Sign & SBOM job. The images are pushed by digest, then scanned and signed by digest. Tag Images pushes the version's tags (`X` for the multi-arch index, `X-amd64` and `X-arm64` for each platform's index) once the scans pass, the signatures are made and the binaries, plugins and licenses are built; the crates are published after it. `latest`, `X.Y` and `X` move in Move Aliases, the last job, once the GitHub release is created. A 0.12 release moves `0.12` and `0` only. The Move Latest workflow points `latest` at another published stable release, such as a 0.12 release before 1.0.0: run it by hand from `main` with the version.
 

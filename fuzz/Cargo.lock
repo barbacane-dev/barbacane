@@ -354,9 +354,12 @@ dependencies = [
  "arbitrary",
  "barbacane",
  "barbacane-compiler",
+ "barbacane-wasm",
+ "flate2",
  "libfuzzer-sys",
  "serde_json",
  "tempfile",
+ "wat",
  "yaml_serde",
 ]
 

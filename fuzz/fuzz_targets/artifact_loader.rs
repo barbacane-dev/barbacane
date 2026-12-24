@@ -12,11 +12,13 @@
 //! entry names, truncated streams. The invariant is: no panic, no unbounded
 //! memory blowup that OOM-kills the process for a small input.
 //!
-//! The loader API takes a `&Path` (there is no bytes/reader variant — see the
-//! "maintainer action" note in docs/contributing/security-testing.md), so we
-//! materialise the fuzz bytes to a temp file first. The libFuzzer max input size
-//! bounds the *compressed* size; a decompression bomb that explodes from a small
-//! seed is exactly what we want to surface.
+//! The first byte picks what the rest is. Odd: the `.bca` file as it is, so
+//! the gzip framing is fuzzed. Even: the tar stream inside it, which the target
+//! compresses, so mutations reach the tar entries and their JSON instead of
+//! breaking the compressed stream. The nightly run seeds both forms from the
+//! released artifacts in `tests/fixtures/artifacts`.
+//!
+//! The loaders take a `&Path`, so the target writes the file to a temp file.
 //!
 //! Run: `cargo +nightly fuzz run artifact_loader`
 
@@ -24,16 +26,29 @@
 
 use std::io::Write;
 
+use flate2::{write::GzEncoder, Compression};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    // Write the raw fuzz bytes as a candidate .bca and run every loader against
-    // it. We do NOT pre-validate gzip framing: malformed framing is part of the
-    // attack surface and must be handled gracefully by the loaders.
+    let Some((&form, rest)) = data.split_first() else {
+        return;
+    };
+    let file = if form % 2 == 1 {
+        rest.to_vec()
+    } else {
+        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+        if gz.write_all(rest).is_err() {
+            return;
+        }
+        let Ok(compressed) = gz.finish() else {
+            return;
+        };
+        compressed
+    };
     let Ok(mut tmp) = tempfile::NamedTempFile::new() else {
         return;
     };
-    if tmp.write_all(data).is_err() {
+    if tmp.write_all(&file).is_err() {
         return;
     }
     if tmp.flush().is_err() {

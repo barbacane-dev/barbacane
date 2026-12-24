@@ -183,8 +183,8 @@ jobs:
             echo "::endgroup::"
           done
 
-  # Every target, natively and with `cargo auditable`; release-binaries.yml
-  # checks each binary and uploads it as `binaries-<target>`.
+  # Every target, with `cargo auditable`; release-binaries.yml checks each
+  # binary and uploads them in `binaries-*` artifacts.
   build-binaries:
     name: Build Binaries
     needs: [validate-version, validate-changelog, preflight]
@@ -694,10 +694,12 @@ jobs:
             fi
           done
 
+      # Both files of each plugin, so a manifest can pin `sha256` and
+      # `plugin_toml_sha256` from this list.
       - name: Generate plugin checksums
         run: |
           cd dist/plugins
-          sha256sum *.wasm > plugin-checksums.txt
+          sha256sum *.wasm *.plugin.toml > plugin-checksums.txt
           cat plugin-checksums.txt
 
       - name: Upload plugin artifacts

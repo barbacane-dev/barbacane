@@ -20,7 +20,7 @@ Some cryptography stays outside the module:
 - What a plugin computes itself, such as SigV4 signing in `s3`, runs inside WebAssembly.
 - The control plane has no `fips` feature: its TLS, its API key hashes, the artifact signatures it makes and the SHA-256 hashes of the specs, plugins and artifacts it stores use the default build.
 
-CI builds the data plane with `--features fips` on every code change and runs the unit tests of `barbacane`, `barbacane-compiler` and `barbacane-wasm` against the FIPS module: they check FIPS mode is on and every `--tls-policy` gives a FIPS-approved server configuration.
+CI builds the data plane with `--features fips` on every code change and runs the unit tests of `barbacane`, `barbacane-compiler` and `barbacane-wasm`, and the plugin runtime's `random_get` and `host_sha256` tests, against the FIPS module: they check FIPS mode is on and every `--tls-policy` gives a FIPS-approved server configuration. It then starts the FIPS build and runs the gateway tests of the TLS listener, of TLS upstreams and of the `s3` dispatcher against it; under the default policy a client without ML-KEM connects over P-256, and one offering X25519 alone is refused.
 
 When FIPS mode is enabled:
 

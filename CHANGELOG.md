@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **ci**: the FIPS job starts a gateway built with `--features fips` and runs the listener TLS, upstream TLS and `s3` gateway tests against it, and runs the plugin runtime's `random_get` and `host_sha256` tests against the FIPS module; it ran the library unit tests only.
+- **ci**: the `wasm_host_memory` fuzz target, which did nothing, calls each host function a plugin can import with the pointers, lengths and other integers the fuzzer picks, and runs every night with the other targets.
+- **ci**: the nightly `artifact_loader` fuzz run starts from the released artifacts of `tests/fixtures/artifacts`, as `.bca` files and as the tar streams inside them, which the target compresses so that mutations reach the archive's entries; it started from an empty corpus.
+- **ci**: Coverage (full) fails under 90% line coverage of the whole suite, which measures 91.83%; its floor was 85%.
+- **release**: the two macOS binaries build in one job, so a release needs one macOS runner. A job left waiting too long for a runner is cancelled: the release run of 1.0.1-rc.2 needed three attempts.
+
+### Fixed
+
+- **tests**: the control plane's key revocation test authenticates with the key before and after the revoke, which answers `401` at once; it checked the `204` only (#506).
+- **tests**: the `s3` dispatcher's tests answer its S3 calls and read the requests it sends, so the SPA fallback, the query it drops in SPA mode and the bucket it picks are checked; they asserted the native stub's `502`, which every case returned. The `kafka` and `nats` header tests read the message the dispatcher builds (#506).
+- **tests**: every property a configuration table of a plugin's section names must be in the plugin's config schema, the reverse of the check that every schema property is documented (#506).
+- **release**: `plugin-checksums.txt` lists each official plugin's `.plugin.toml` beside its `.wasm`, so a manifest can take both of its pins, `sha256` and `plugin_toml_sha256`, from the release. It listed the `.wasm` files only.
+
 ## [1.0.1-rc.2] - 2026-12-23
 
 The first published release candidate of 1.0.1, with the fixes the review of 1.0.0 found in the compiler, the data and control planes, the plugin runtime, the CLI and the official plugins, and a release workflow that tags images only once they are scanned and signed. A spec that compiles with 1.0.0 compiles as it is, unless its configuration compiled and then refused or failed requests: `E1023`, `E1035`, `E1043` and `E1045` refuse those now. `E1072` warns in more cases, and `E1077` is a new warning. An artifact compiled by 1.0.0 loads as it is, unless it holds a plugin that failed every request it handled. The `v1.0.1-rc.1` tag has no release: its release run stopped before tagging an image or publishing anything.

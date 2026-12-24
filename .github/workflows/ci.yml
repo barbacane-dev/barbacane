@@ -665,7 +665,7 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     # Unit coverage, the control plane's tests included over PostgreSQL, for a
     # per-pull-request signal. The full instrumented run (with the integration
-    # suite and the enforced floor) is heavy, so it lives in coverage-full.yml
+    # suite and the whole suite's floor) is heavy, so it lives in coverage-full.yml
     # on main and a nightly schedule rather than on the pull-request critical
     # path.
     services:
@@ -726,12 +726,10 @@ jobs:
       - name: Start PostgreSQL with TLS
         run: ./scripts/postgres-tls.sh >> "$GITHUB_ENV"
 
-      # Unit-only, report-only: a quick per-PR number without the integration
-      # suite or a database. The floor is enforced by the full run in
-      # coverage-full.yml.
+      # The unit tests' line coverage, against a floor of its own; Coverage
+      # (full) on main holds the floor for the whole suite. Raise this one
+      # when the real number rises.
       - name: Measure coverage (unit)
-        # The unit tests' line coverage; Coverage (full) on main holds the
-        # floor for the whole suite. Raise this one when the real number rises.
         run: ./scripts/coverage.sh --unit --lcov lcov.info --summary coverage.txt --floor 80
 
       - name: Publish summary
@@ -1196,14 +1194,16 @@ jobs:
   # or was skipped; fails if any failed or was cancelled.
   # The data plane's FIPS build (`--features fips`). aws-lc-rs is one crate for
   # the whole build, so the feature puts the TLS stack and every direct call
-  # (artifact signatures, JWT verification, random_get) on the FIPS module;
-  # the unit tests of the three crates making those calls run against it, and
-  # tls.rs asserts FIPS mode is on.
+  # (artifact signatures, JWT verification, random_get, host_sha256) on the
+  # FIPS module. The unit tests of the three crates making those calls and the
+  # plugin runtime's random_get and host_sha256 tests run against it, and
+  # tls.rs asserts FIPS mode is on. Then the FIPS gateway itself runs the
+  # listener TLS, upstream TLS and s3 gateway tests.
   fips:
     name: FIPS Build
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    needs: [changes]
+    timeout-minutes: 60
+    needs: [changes, build]
     if: needs.changes.outputs.code == 'true'
     steps:
       - uses: actions/checkout@v6
@@ -1214,6 +1214,8 @@ jobs:
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.100.0"
+          # barbacane-test's build script builds the fixture plugins.
+          targets: wasm32-unknown-unknown
 
       # aws-lc-fips-sys builds AWS-LC's FIPS module with Go and CMake, which the
       # runner image provides.
@@ -1233,15 +1235,36 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-fips-
 
-      # every_built_official_plugin_is_replayable reads the built plugins,
-      # which this job does not build; the unit-tests job runs it with them.
+      # The official plugins: every_built_official_plugin_is_replayable reads
+      # them, and the gateway tests load them.
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: build-artifacts
+
+      # One invocation, so every crate builds against the FIPS module.
       - name: Test against the FIPS module
         run: >-
-          cargo test --locked --lib
+          cargo test --locked
           -p barbacane -p barbacane-compiler -p barbacane-wasm
           --features barbacane/fips
-          --
-          --skip snapshot::tests::every_built_official_plugin_is_replayable
+          --lib --test host_sha256 --test wasi_random_get
+
+      - name: Build the FIPS gateway
+        run: |
+          cargo build --locked -p barbacane --features fips
+          cp target/debug/barbacane "$RUNNER_TEMP/barbacane-fips"
+
+      # BARBACANE_TEST_FIPS makes listener_tls expect what a FIPS build
+      # offers: a client without ML-KEM connects over P-256, never X25519.
+      - name: Run the gateway tests against the FIPS gateway
+        env:
+          BARBACANE_TEST_BINARY: ${{ runner.temp }}/barbacane-fips
+          BARBACANE_TEST_FIPS: "1"
+        run: >-
+          cargo test --locked -p barbacane-test
+          --test listener_tls --test upstream_tls --test s3_dispatch
+          -- --test-threads=2
 
   ci-success:
     name: CI

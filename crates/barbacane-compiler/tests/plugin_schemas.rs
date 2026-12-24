@@ -149,6 +149,65 @@ fn every_plugin_config_property_is_documented() {
     assert!(undocumented.is_empty(), "undocumented: {undocumented:?}");
 }
 
+/// Every property a configuration table of a plugin's section names is in the
+/// plugin's schema: a table headed `Property` or `Option`, the name in
+/// backticks in its first column, a nested one written `a.b` or `a[].b`.
+#[test]
+fn every_documented_plugin_property_is_in_its_schema() {
+    let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    let mut unknown = Vec::new();
+    let mut checked = 0;
+    for entry in std::fs::read_dir(&plugins).expect("plugins") {
+        let dir = entry.expect("entry").path();
+        let Ok(text) = std::fs::read_to_string(dir.join("config-schema.json")) else {
+            continue;
+        };
+        let name = dir
+            .file_name()
+            .expect("a name")
+            .to_string_lossy()
+            .to_string();
+        let mut names = std::collections::BTreeSet::new();
+        properties(&serde_json::from_str(&text).expect("JSON"), &mut names);
+        let mut header: Option<String> = None;
+        for line in sections(&name).lines() {
+            let Some(row) = line.trim().strip_prefix('|') else {
+                header = None;
+                continue;
+            };
+            let first = row.split('|').next().unwrap_or_default().trim();
+            let Some(table) = &header else {
+                header = Some(first.to_string());
+                continue;
+            };
+            if !matches!(table.as_str(), "Property" | "Option")
+                || first.chars().all(|c| matches!(c, '-' | ':' | ' '))
+            {
+                continue;
+            }
+            let Some(documented) = first
+                .strip_prefix('`')
+                .and_then(|rest| rest.split('`').next())
+            else {
+                continue;
+            };
+            let last = documented
+                .split(['.', '[', ']'])
+                .rfind(|part| !part.is_empty())
+                .unwrap_or(documented);
+            checked += 1;
+            if !names.contains(last) {
+                unknown.push(format!("{name}: {documented}"));
+            }
+        }
+    }
+    assert!(checked > 100, "only {checked} documented properties found");
+    assert!(
+        unknown.is_empty(),
+        "documented but not in the schema: {unknown:?}"
+    );
+}
+
 /// What ip-restriction's `Rule::parse` accepts: an IP address, or one with a
 /// `/prefix` its family allows.
 fn ip_rule_parses(entry: &str) -> bool {
