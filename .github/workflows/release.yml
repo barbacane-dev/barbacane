@@ -183,8 +183,8 @@ jobs:
             echo "::endgroup::"
           done
 
-  # Every target, natively and with `cargo auditable`; release-binaries.yml
-  # checks each binary and uploads it as `binaries-<target>`.
+  # Every target, with `cargo auditable`; release-binaries.yml checks each
+  # binary and uploads them in `binaries-*` artifacts.
   build-binaries:
     name: Build Binaries
     needs: [validate-version, validate-changelog, preflight]

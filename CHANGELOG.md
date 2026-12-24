@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **ci**: Coverage (full) fails under 90% line coverage of the whole suite, which measures 91.83%; its floor was 85%.
+- **release**: the two macOS binaries build in one job, so a release needs one macOS runner. A job left waiting too long for a runner is cancelled: the release run of 1.0.1-rc.2 needed three attempts.
 
 ### Fixed
 
