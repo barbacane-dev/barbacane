@@ -94,7 +94,7 @@ fuzz/
     artifact_loader.rs   # .bca gzip/tar loaders — decompression bombs / malformed archives
     validator.rs         # OperationValidator::validate_request (+ percent-decoder)
     yaml_differential.rs # barbacane_compiler::yaml against a reference YAML parser
-    wasm_host_memory.rs  # guest-slice bounds — BLOCKED, see below
+    wasm_host_memory.rs  # every host function, with the integer arguments the fuzzer picks
 ```
 
 ### Prerequisites and running
@@ -109,7 +109,7 @@ cargo +nightly fuzz run spec_parser
 cargo +nightly fuzz run artifact_loader
 cargo +nightly fuzz run validator
 cargo +nightly fuzz run yaml_differential
-# cargo +nightly fuzz run wasm_host_memory   # currently inert — see below
+cargo +nightly fuzz run wasm_host_memory
 ```
 
 > Note: `cargo-fuzz` and a nightly toolchain are required to actually *fuzz*.
@@ -133,16 +133,11 @@ cargo +nightly fuzz run yaml_differential
   file; even, the tar stream inside one, which the target compresses. The
   nightly run seeds it with the released artifacts of `tests/fixtures/artifacts`
   in both forms.
-- **`wasm_host_memory`** is currently an inert stub. The guest-slice bounds
-  check is duplicated inline in every host-function closure in
-  `crates/barbacane-wasm/src/instance.rs` and is not reachable as a pure
-  function. Extract it, e.g.:
-  ```rust
-  pub fn guest_slice_bounds(ptr: i32, len: i32, mem_len: usize)
-      -> Result<(usize, usize), GuestMemoryError>;
-  ```
-  then add `barbacane-wasm` to `fuzz/Cargo.toml` and call it from the target
-  (the intended body is sketched in the target's module docs).
+- **`wasm_host_memory`** calls each host function a plugin can import with the
+  integer arguments the fuzzer picks: a byte chooses the function, the next
+  bytes are its `i32` arguments. Its list of functions,
+  `crates/barbacane-wasm/tests/host_abi/mod.rs`, is the `hostile_host_abi`
+  test's, which checks it against `barbacane_wasm::host_functions()`.
 
 ## Adding a new security test
 
