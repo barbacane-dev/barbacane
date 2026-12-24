@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **release**: the two macOS binaries build in one job, so a release needs one macOS runner. A job left waiting too long for a runner is cancelled: the release run of 1.0.1-rc.2 needed three attempts.
+
 ### Fixed
 
 - **release**: `plugin-checksums.txt` lists each official plugin's `.plugin.toml` beside its `.wasm`, so a manifest can take both of its pins, `sha256` and `plugin_toml_sha256`, from the release. It listed the `.wasm` files only.
