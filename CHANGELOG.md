@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **ci**: the FIPS job starts a gateway built with `--features fips` and runs the listener TLS, upstream TLS and `s3` gateway tests against it, and runs the plugin runtime's `random_get` and `host_sha256` tests against the FIPS module; it ran the library unit tests only.
 - **ci**: the `wasm_host_memory` fuzz target, which did nothing, calls each host function a plugin can import with the pointers, lengths and other integers the fuzzer picks, and runs every night with the other targets.
 - **ci**: the nightly `artifact_loader` fuzz run starts from the released artifacts of `tests/fixtures/artifacts`, as `.bca` files and as the tar streams inside them, which the target compresses so that mutations reach the archive's entries; it started from an empty corpus.
 - **ci**: Coverage (full) fails under 90% line coverage of the whole suite, which measures 91.83%; its floor was 85%.
