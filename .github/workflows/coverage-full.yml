@@ -3,8 +3,8 @@ name: Coverage (full)
 # The full instrumented coverage run: unit + integration (the gateway driven as
 # an instrumented child process) + the control-plane tests over a real
 # PostgreSQL. It is heavy (60 to 90 min), so it runs on main, nightly, and on
-# demand rather than on every pull request. The enforced floor lives here; the
-# per-pull-request CI job runs a fast unit-only report instead.
+# demand rather than on every pull request. It holds the floor for the whole
+# suite; the per-pull-request Coverage job measures the unit tests only.
 
 on:
   push:
@@ -100,7 +100,7 @@ jobs:
       # Raise the floor when the real number rises. Never lower it to turn a
       # red build green.
       - name: Measure coverage
-        run: ./scripts/coverage.sh --lcov lcov.info --summary coverage.txt --floor 85
+        run: ./scripts/coverage.sh --lcov lcov.info --summary coverage.txt --floor 90
 
       - name: Publish summary
         if: always()

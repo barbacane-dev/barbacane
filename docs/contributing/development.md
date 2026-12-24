@@ -139,11 +139,13 @@ harness resolves the gateway binary from there, so the process the tests drive
 is the instrumented one. Set `BARBACANE_TEST_BINARY` to point the harness at a
 specific binary instead.
 
-The targets wrap `scripts/coverage.sh`, which CI calls directly in the
-**Coverage** job, so local and CI runs measure the same thing. The job
-publishes the summary to the run page, uploads `lcov.info` as an artifact and
-fails if line coverage drops below the floor, currently 60%. Raise that floor
-when the real number rises; do not lower it to turn a red build green.
+The targets wrap `scripts/coverage.sh`, which CI calls directly, so local and
+CI runs measure the same thing. The **Coverage** job of each pull request
+measures the unit tests and fails under 80% line coverage; **Coverage (full)**,
+on `main` and nightly, measures the whole suite and fails under 90%. Each
+publishes the summary to the run page and uploads `lcov.info` as an artifact.
+Raise a floor when the real number rises; do not lower it to turn a red build
+green.
 
 ```bash
 ./scripts/coverage.sh --help
