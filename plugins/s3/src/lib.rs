@@ -12,7 +12,7 @@
 //! The plugin SDK's `Response` type uses `Option<Vec<u8>>`, so binary
 //! objects (images, PDFs, etc.) are passed through without data loss.
 
-use barbacane_plugin_sdk::http::{self, HttpError, HttpRequest, HttpResponse};
+use barbacane_plugin_sdk::http::{HttpError, HttpRequest, HttpResponse};
 use barbacane_plugin_sdk::prelude::*;
 use barbacane_sigv4 as sigv4;
 use serde::Deserialize;
@@ -251,7 +251,7 @@ impl S3Dispatcher {
         // Perform the outbound call via the shared SDK helper. The request body
         // is sent via the side-channel by `http::call`; the response body is
         // attached back onto the returned `HttpResponse`.
-        let mut http_response = match http::call(&http_request, body) {
+        let mut http_response = match transport::call(&http_request, body) {
             Ok(resp) => resp,
             Err(HttpError::Unreachable) | Err(HttpError::Unsupported) => {
                 return Err(self.error_response(
@@ -424,6 +424,50 @@ impl S3Dispatcher {
     }
 }
 
+// ── Outbound calls ─────────────────────────────────────────────────────────
+
+/// The S3 call: through the host in a build; in the tests, recorded and
+/// answered from a queue, so a test sees each request the dispatcher sends.
+#[cfg(not(test))]
+mod transport {
+    pub use barbacane_plugin_sdk::http::call;
+}
+
+#[cfg(test)]
+mod transport {
+    use super::{HttpError, HttpRequest, HttpResponse};
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+
+    thread_local! {
+        static SENT: RefCell<Vec<HttpRequest>> = const { RefCell::new(Vec::new()) };
+        static ANSWERS: RefCell<VecDeque<HttpResponse>> = const { RefCell::new(VecDeque::new()) };
+    }
+
+    /// Records `request` and answers with the next queued response; with
+    /// none queued, S3 is unreachable.
+    pub fn call(request: &HttpRequest, _body: Option<&[u8]>) -> Result<HttpResponse, HttpError> {
+        SENT.with(|sent| sent.borrow_mut().push(request.clone()));
+        ANSWERS
+            .with(|answers| answers.borrow_mut().pop_front())
+            .ok_or(HttpError::Unreachable)
+    }
+
+    /// Queues the statuses of the next responses, in order.
+    pub fn answer(statuses: &[u16]) {
+        ANSWERS.with(|answers| {
+            answers
+                .borrow_mut()
+                .extend(statuses.iter().map(|status| HttpResponse::new(*status)))
+        });
+    }
+
+    /// The requests sent so far on this thread.
+    pub fn sent() -> Vec<HttpRequest> {
+        SENT.with(|sent| sent.borrow().clone())
+    }
+}
+
 // ── Unix timestamp ─────────────────────────────────────────────────────────
 
 /// Get current Unix timestamp (WASM: host function; native: system clock).
@@ -584,7 +628,7 @@ mod tests {
 
     #[test]
     fn test_dispatch_returns_502_on_native() {
-        // host_http_call stub always returns -1 on native → 502
+        // No answer queued: S3 is unreachable.
         let mut d = make_dispatcher(Some("my-bucket"), None);
         let mut params = BTreeMap::new();
         params.insert("key".to_string(), "my-file.txt".to_string());
@@ -597,26 +641,50 @@ mod tests {
 
     // ── SPA fallback (dispatch level) ───────────────────────────────────
 
+    /// The paths of the requests sent, without the endpoint.
+    fn sent_paths() -> Vec<String> {
+        transport::sent()
+            .iter()
+            .map(|request| {
+                let rest = request.url.split_once("://").map_or("", |(_, rest)| rest);
+                rest.find('/').map_or("/", |i| &rest[i..]).to_string()
+            })
+            .collect()
+    }
+
     #[test]
-    fn test_fallback_not_triggered_on_non_404() {
-        // Native stub returns 502 (not 404) — fallback must NOT fire.
-        // A second call_s3 would also return 502, so the final status stays 502
-        // regardless, but this test documents intent.
+    fn a_404_get_is_answered_with_the_fallback_key() {
         let mut d = make_dispatcher(Some("my-spa"), None);
         d.fallback_key = Some("index.html".to_string());
+        transport::answer(&[404, 200]);
         let mut params = BTreeMap::new();
         params.insert("key".to_string(), "channels/123".to_string());
         let resp = d.dispatch(make_get_request(params));
-        assert_eq!(resp.status, 502);
+        assert_eq!(resp.status, 200);
+        assert_eq!(sent_paths(), ["/channels/123", "/index.html"]);
+    }
+
+    #[test]
+    fn test_fallback_not_triggered_on_non_404() {
+        let mut d = make_dispatcher(Some("my-spa"), None);
+        d.fallback_key = Some("index.html".to_string());
+        transport::answer(&[403]);
+        let mut params = BTreeMap::new();
+        params.insert("key".to_string(), "channels/123".to_string());
+        let resp = d.dispatch(make_get_request(params));
+        assert_eq!(resp.status, 403);
+        assert_eq!(sent_paths(), ["/channels/123"]);
     }
 
     #[test]
     fn test_fallback_query_stripped_from_s3_request() {
         // When fallback_key is set (SPA mode), query params must be stripped
-        // before calling S3 — they belong to the frontend router and would
+        // before calling S3: they belong to the frontend router and would
         // invalidate SigV4 signatures (e.g. `/callback?code=...&state=...`).
         let mut d = make_dispatcher(Some("my-spa"), None);
         d.fallback_key = Some("index.html".to_string());
+        d.query_params = vec!["code".to_string()];
+        transport::answer(&[200]);
         let mut params = BTreeMap::new();
         params.insert("key".to_string(), "callback".to_string());
         let req = {
@@ -626,10 +694,8 @@ mod tests {
             req.path_params = params;
             req
         };
-        // Native stub → 502, but proves the query-bearing request didn't blow up.
-        // The real assertion is at the build_s3_request level below.
-        let resp = d.dispatch(req);
-        assert_eq!(resp.status, 502);
+        assert_eq!(d.dispatch(req).status, 200);
+        assert_eq!(sent_paths(), ["/callback"]);
     }
 
     // ── Payload hash ─────────────────────────────────────────────────────
@@ -722,9 +788,10 @@ mod tests {
 
     #[test]
     fn test_fallback_not_triggered_on_post() {
-        // Fallback only applies to GET requests.
+        // Fallback only applies to GET and HEAD requests.
         let mut d = make_dispatcher(Some("my-spa"), None);
         d.fallback_key = Some("index.html".to_string());
+        transport::answer(&[404]);
         let mut params = BTreeMap::new();
         params.insert("key".to_string(), "api/data".to_string());
         let req = {
@@ -732,32 +799,43 @@ mod tests {
             req.path_params = params;
             req
         };
-        let resp = d.dispatch(req);
-        // Still 502 from native stub — but fallback was not attempted
-        assert_eq!(resp.status, 502);
+        assert_eq!(d.dispatch(req).status, 404);
+        assert_eq!(sent_paths(), ["/api/data"]);
     }
 
     // ── Bucket resolution (dispatch level) ────────────────────────────────
 
+    /// The hosts of the requests sent.
+    fn sent_hosts() -> Vec<String> {
+        transport::sent()
+            .iter()
+            .map(|request| {
+                let rest = request.url.split_once("://").map_or("", |(_, rest)| rest);
+                rest.split('/').next().unwrap_or_default().to_string()
+            })
+            .collect()
+    }
+
     #[test]
     fn test_bucket_from_config_overrides_param() {
-        // Config bucket takes precedence; reaching 502 proves bucket resolved OK.
         let mut d = make_dispatcher(Some("config-bucket"), None);
+        transport::answer(&[200]);
         let mut params = BTreeMap::new();
         params.insert("bucket".to_string(), "param-bucket".to_string());
         params.insert("key".to_string(), "file.txt".to_string());
-        let resp = d.dispatch(make_get_request(params));
-        assert_eq!(resp.status, 502);
+        assert_eq!(d.dispatch(make_get_request(params)).status, 200);
+        assert_eq!(sent_hosts(), ["config-bucket.s3.us-east-1.amazonaws.com"]);
     }
 
     #[test]
     fn test_bucket_from_param() {
         let mut d = make_dispatcher(None, None);
+        transport::answer(&[200]);
         let mut params = BTreeMap::new();
         params.insert("bucket".to_string(), "param-bucket".to_string());
         params.insert("key".to_string(), "file.txt".to_string());
-        let resp = d.dispatch(make_get_request(params));
-        assert_eq!(resp.status, 502);
+        assert_eq!(d.dispatch(make_get_request(params)).status, 200);
+        assert_eq!(sent_hosts(), ["param-bucket.s3.us-east-1.amazonaws.com"]);
     }
 
     // ── URL construction (build_s3_request) ───────────────────────────────

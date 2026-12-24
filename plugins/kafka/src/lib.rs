@@ -659,14 +659,16 @@ mod tests {
             "topic": "test-topic",
             "headers_from_request": ["x-custom-header"]
         });
-        let mut dispatcher: KafkaDispatcher = serde_json::from_value(config).unwrap();
-        let req = create_test_request();
-
-        // We can't easily test the actual message content without mocking the host function,
-        // but we can verify the dispatch logic runs without panicking
-        let response = dispatcher.dispatch(req);
-        // Should be 502 because native stub returns -1
-        assert_eq!(response.status, 502);
+        let dispatcher: KafkaDispatcher = serde_json::from_value(config).unwrap();
+        let headers = dispatcher.message(&create_test_request()).headers;
+        assert_eq!(
+            headers.get("x-custom-header").map(String::as_str),
+            Some("custom-value")
+        );
+        assert!(
+            !headers.contains_key("x-trace-id"),
+            "an unlisted header stays out: {headers:?}"
+        );
     }
 
     /// A message carries the request id and the trace context the gateway
@@ -708,12 +710,16 @@ mod tests {
             "topic": "test-topic",
             "headers_from_request": ["x-nonexistent-header"]
         });
-        let mut dispatcher: KafkaDispatcher = serde_json::from_value(config).unwrap();
-        let req = create_test_request();
-
-        // Should handle missing headers gracefully
-        let response = dispatcher.dispatch(req);
-        assert_eq!(response.status, 502);
+        let dispatcher: KafkaDispatcher = serde_json::from_value(config).unwrap();
+        let headers = dispatcher.message(&create_test_request()).headers;
+        assert!(
+            !headers.contains_key("x-nonexistent-header"),
+            "a listed header the request lacks is left out: {headers:?}"
+        );
+        assert_eq!(
+            headers.get("x-request-id").map(String::as_str),
+            Some("req-123")
+        );
     }
 
     #[test]

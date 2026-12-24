@@ -479,7 +479,7 @@ mod tests {
             "subject": "test.subject",
             "headers_from_request": ["authorization", "content-type", "x-custom"]
         });
-        let mut dispatcher: NatsDispatcher = serde_json::from_value(config_json).unwrap();
+        let dispatcher: NatsDispatcher = serde_json::from_value(config_json).unwrap();
 
         let mut request = create_test_request();
         request
@@ -495,12 +495,19 @@ mod tests {
             .headers
             .insert("x-ignored".to_string(), "should-not-appear".to_string());
 
-        // Call dispatch - it will fail with native stub, but we can verify the logic
-        // by checking the error response (which means headers were processed)
-        let response = dispatcher.dispatch(request);
-
-        // Should get 502 error since native stub returns -1
-        assert_eq!(response.status, 502);
+        let headers = dispatcher.message(&request).headers;
+        let listed: Vec<(&str, &str)> = headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("authorization", "Bearer token123"),
+                ("content-type", "application/json"),
+                ("x-custom", "custom-value"),
+            ]
+        );
     }
 
     /// A message carries the request id, the trace context the gateway gives

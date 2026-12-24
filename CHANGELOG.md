@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **tests**: the `s3` dispatcher's tests answer its S3 calls and read the requests it sends, so the SPA fallback, the query it drops in SPA mode and the bucket it picks are checked; they asserted the native stub's `502`, which every case returned. The `kafka` and `nats` header tests read the message the dispatcher builds (#506).
 - **tests**: every property a configuration table of a plugin's section names must be in the plugin's config schema, the reverse of the check that every schema property is documented (#506).
 - **release**: `plugin-checksums.txt` lists each official plugin's `.plugin.toml` beside its `.wasm`, so a manifest can take both of its pins, `sha256` and `plugin_toml_sha256`, from the release. It listed the `.wasm` files only.
 
