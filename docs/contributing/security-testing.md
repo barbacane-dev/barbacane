@@ -129,7 +129,10 @@ cargo +nightly fuzz run yaml_differential
   `&Path`. A `pub fn load_*_from_reader<R: Read>(r: R)` (or a
   `decompress_artifact<R: Read>(r) -> …`) in
   `crates/barbacane-compiler/src/artifact.rs` would let the target fuzz
-  in-memory.
+  in-memory. Its first input byte picks the form of the rest: odd, a `.bca`
+  file; even, the tar stream inside one, which the target compresses. The
+  nightly run seeds it with the released artifacts of `tests/fixtures/artifacts`
+  in both forms.
 - **`wasm_host_memory`** is currently an inert stub. The guest-slice bounds
   check is duplicated inline in every host-function closure in
   `crates/barbacane-wasm/src/instance.rs` and is not reachable as a pure
