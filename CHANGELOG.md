@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **tests**: every property a configuration table of a plugin's section names must be in the plugin's config schema, the reverse of the check that every schema property is documented (#506).
 - **release**: `plugin-checksums.txt` lists each official plugin's `.plugin.toml` beside its `.wasm`, so a manifest can take both of its pins, `sha256` and `plugin_toml_sha256`, from the release. It listed the `.wasm` files only.
 
 ## [1.0.1-rc.2] - 2026-12-23
