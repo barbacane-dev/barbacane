@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **ci**: Coverage (full) fails under 90% line coverage of the whole suite, which measures 91.83%; its floor was 85%.
+
 ### Fixed
 
 - **release**: `plugin-checksums.txt` lists each official plugin's `.plugin.toml` beside its `.wasm`, so a manifest can take both of its pins, `sha256` and `plugin_toml_sha256`, from the release. It listed the `.wasm` files only.

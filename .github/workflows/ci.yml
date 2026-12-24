@@ -665,7 +665,7 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     # Unit coverage, the control plane's tests included over PostgreSQL, for a
     # per-pull-request signal. The full instrumented run (with the integration
-    # suite and the enforced floor) is heavy, so it lives in coverage-full.yml
+    # suite and the whole suite's floor) is heavy, so it lives in coverage-full.yml
     # on main and a nightly schedule rather than on the pull-request critical
     # path.
     services:
@@ -726,12 +726,10 @@ jobs:
       - name: Start PostgreSQL with TLS
         run: ./scripts/postgres-tls.sh >> "$GITHUB_ENV"
 
-      # Unit-only, report-only: a quick per-PR number without the integration
-      # suite or a database. The floor is enforced by the full run in
-      # coverage-full.yml.
+      # The unit tests' line coverage, against a floor of its own; Coverage
+      # (full) on main holds the floor for the whole suite. Raise this one
+      # when the real number rises.
       - name: Measure coverage (unit)
-        # The unit tests' line coverage; Coverage (full) on main holds the
-        # floor for the whole suite. Raise this one when the real number rises.
         run: ./scripts/coverage.sh --unit --lcov lcov.info --summary coverage.txt --floor 80
 
       - name: Publish summary
