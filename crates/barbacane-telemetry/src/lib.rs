@@ -12,14 +12,18 @@
 //!
 //! # Usage
 //!
-//! ```ignore
-//! use barbacane_telemetry::{TelemetryConfig, Telemetry};
+//! ```no_run
+//! use barbacane_telemetry::{Telemetry, TelemetryConfig};
 //!
+//! # fn main() -> Result<(), barbacane_telemetry::TelemetryError> {
 //! let config = TelemetryConfig::new()
 //!     .with_log_level("info")
 //!     .with_otlp_endpoint("http://localhost:4317");
 //!
 //! let telemetry = Telemetry::init(config)?;
+//! # let _ = telemetry;
+//! # Ok(())
+//! # }
 //! ```
 
 pub mod config;
