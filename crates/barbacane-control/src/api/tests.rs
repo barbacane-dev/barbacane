@@ -547,37 +547,66 @@ async fn api_key_list_returns_200() {
     );
 }
 
+/// Revoking a key answers `204`, and the key is refused at once: it reads its
+/// project's deployment (`404`, none is deployed) before and gets `401` after.
 #[tokio::test]
-async fn api_key_revoke_returns_204() {
-    let app = match make_app().await {
-        Some(a) => a,
-        None => {
-            eprintln!("skip: database not available");
-            return;
-        }
+async fn revoking_an_api_key_refuses_it_at_once() {
+    let Some(pool) = crate::api::test_pool().await else {
+        eprintln!("skip: database not available");
+        return;
     };
-    let project_id = create_project(app.clone(), &unique_project_name()).await;
+    let app = crate::api::create_router(
+        pool.clone(),
+        None,
+        Arc::new(crate::api::ConnectionManager::new()),
+        crate::api::AdminAuth::from_tokens(ADMIN_TOKEN, None),
+    );
+    let project_id = crate::db::ProjectsRepository::new(pool)
+        .create(crate::db::NewProject {
+            name: unique_project_name(),
+            description: None,
+        })
+        .await
+        .unwrap()
+        .id;
 
-    let (_, key_body) = send(
+    let (status, key_body) = send(
         app.clone(),
-        json_req(
+        bearer_req(
             Method::POST,
-            &format!("/projects/{}/api-keys", project_id),
-            json!({"name": "revoke-test-key"}),
+            &format!("/projects/{project_id}/api-keys"),
+            ADMIN_TOKEN,
+            Some(json!({"name": "revoke-test-key"})),
         ),
     )
     .await;
-    let key_id = json_body(&key_body)["id"].as_str().unwrap().to_string();
+    assert_eq!(status, StatusCode::CREATED);
+    let created = json_body(&key_body);
+    let key_id = created["id"].as_str().unwrap().to_string();
+    let key = created["key"].as_str().unwrap().to_string();
+
+    let deployment = format!("/projects/{project_id}/deployment");
+    let (status, _) = send(
+        app.clone(),
+        bearer_req(Method::GET, &deployment, &key, None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "the key authenticates");
 
     let (status, _) = send(
-        app,
-        empty_req(
+        app.clone(),
+        bearer_req(
             Method::DELETE,
-            &format!("/projects/{}/api-keys/{}", project_id, key_id),
+            &format!("/projects/{project_id}/api-keys/{key_id}"),
+            ADMIN_TOKEN,
+            None,
         ),
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, _) = send(app, bearer_req(Method::GET, &deployment, &key, None)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "a revoked key is refused");
 }
 
 // ---------------------------------------------------------------------------
