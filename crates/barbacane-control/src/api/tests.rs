@@ -1110,6 +1110,41 @@ fn make_app_with_token() -> Router {
 /// The admin token of [`make_app_with_token`].
 const ADMIN_TOKEN: &str = "an-admin-token-of-at-least-32-bytes!!";
 
+/// The metrics token reads `/metrics` and nothing else; the admin token still
+/// reads it, and no token does not.
+#[tokio::test]
+async fn the_metrics_token_reads_metrics_only() {
+    const METRICS_TOKEN: &str = "a-metrics-token-of-at-least-32-bytes!";
+    let app = || {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_secs(1))
+            .connect_lazy("postgres://nobody@127.0.0.1:1/unreachable")
+            .expect("a lazy pool needs no server");
+        crate::api::create_router(
+            pool,
+            None,
+            Arc::new(crate::api::ConnectionManager::new()),
+            crate::api::AdminAuth::from_tokens(ADMIN_TOKEN, None)
+                .with_metrics_token(Some(METRICS_TOKEN))
+                .expect("a long enough token"),
+        )
+    };
+    for (token, path, expected) in [
+        (Some(METRICS_TOKEN), "/metrics", StatusCode::OK),
+        (Some(ADMIN_TOKEN), "/metrics", StatusCode::OK),
+        (None, "/metrics", StatusCode::UNAUTHORIZED),
+        (Some(METRICS_TOKEN), "/projects", StatusCode::UNAUTHORIZED),
+        (Some(METRICS_TOKEN), "/plugins", StatusCode::UNAUTHORIZED),
+    ] {
+        let req = match token {
+            Some(token) => bearer_req(Method::GET, path, token, None),
+            None => empty_req(Method::GET, path),
+        };
+        let (status, _) = raw(app(), req).await;
+        assert_eq!(status, expected, "{path} with {token:?}");
+    }
+}
+
 /// Each change leaves the router with the credential it was made with, which
 /// the change log names: the current admin token, the previous one during a
 /// rotation, or none when it was refused.
