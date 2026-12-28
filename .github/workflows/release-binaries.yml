@@ -44,9 +44,11 @@ jobs:
             musl: true
           # One job for both: a job that waits too long for a macOS runner is
           # cancelled, so the release needs one macOS runner rather than two.
+          # The repository variable MACOS_RUNNER, when set, names the label of
+          # a self-hosted Apple silicon runner to use instead of macos-15.
           - targets: aarch64-apple-darwin,x86_64-apple-darwin
             artifact: apple-darwin
-            os: macos-15
+            os: ${{ vars.MACOS_RUNNER || 'macos-15' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
