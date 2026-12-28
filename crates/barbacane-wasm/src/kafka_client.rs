@@ -4,7 +4,7 @@
 //! Connections are lazily established on first publish and cached by broker URL.
 //! A dedicated tokio runtime keeps Kafka background tasks alive between publishes.
 
-use crate::broker::{BrokerError, PublishResult};
+use crate::broker::{BrokerError, ConnectionCache, PublishResult};
 use crate::egress_relay::{self, Permit};
 use crate::http_client::{ip_is_internal, resolve_addrs_where, HostGuardError};
 use chrono::Utc;
@@ -23,7 +23,8 @@ use std::time::{Duration, Instant};
 const DEFAULT_KAFKA_PORT: u16 = 9092;
 
 /// Upper bound on cached broker connections, so a plugin can't force unbounded
-/// connection growth by publishing to many distinct broker strings.
+/// connection growth by publishing to many distinct broker strings. A full
+/// cache drops its least recently used connection to make room.
 const MAX_KAFKA_CONNECTIONS: usize = 256;
 
 /// Timeout for an individual produce operation.
@@ -45,7 +46,7 @@ const PARTITIONS_TTL: Duration = Duration::from_secs(60);
 /// publish and reused for subsequent messages to the same broker.
 pub struct KafkaPublisher {
     runtime: Option<tokio::runtime::Runtime>,
-    clients: Mutex<HashMap<String, Arc<Client>>>,
+    clients: Mutex<ConnectionCache<Arc<Client>>>,
     /// The addresses a broker connection may reach (SSRF guard); `None` when
     /// the operator allows internal egress.
     permit: Option<Permit>,
@@ -80,7 +81,7 @@ impl KafkaPublisher {
             .map_err(|e| BrokerError::ConnectionFailed(format!("failed to create runtime: {e}")))?;
         Ok(Self {
             runtime: Some(runtime),
-            clients: Mutex::new(HashMap::new()),
+            clients: Mutex::new(ConnectionCache::new(MAX_KAFKA_CONNECTIONS)),
             permit,
             relay: Mutex::new(None),
             partitions: Mutex::new(HashMap::new()),
@@ -211,9 +212,8 @@ impl KafkaPublisher {
         let brokers_key = cache_key.as_str();
         // Check cache (lock is held briefly, no await while locked)
         {
-            let clients = self.clients.lock();
-            if let Some(client) = clients.get(brokers_key) {
-                return Ok(client.clone());
+            if let Some(client) = self.clients.lock().get(brokers_key) {
+                return Ok(client);
             }
         }
 
@@ -269,16 +269,9 @@ impl KafkaPublisher {
         let client = Arc::new(client);
         tracing::info!(brokers = %brokers, "established Kafka connection");
 
-        // Cache the new connection, bounding the cache size.
-        {
-            let mut clients = self.clients.lock();
-            if clients.len() >= MAX_KAFKA_CONNECTIONS && !clients.contains_key(brokers_key) {
-                return Err(BrokerError::ConnectionFailed(
-                    "Kafka connection cache is full".to_string(),
-                ));
-            }
-            clients.insert(cache_key.clone(), client.clone());
-        }
+        self.clients
+            .lock()
+            .insert(cache_key.clone(), client.clone());
 
         Ok(client)
     }

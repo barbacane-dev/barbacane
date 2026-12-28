@@ -4,15 +4,16 @@
 //! Connections are lazily established on first publish and cached by server URL.
 //! A dedicated tokio runtime keeps NATS background tasks alive between publishes.
 
-use crate::broker::{BrokerError, PublishResult};
+use crate::broker::{BrokerError, ConnectionCache, PublishResult};
 use bytes::Bytes;
 use parking_lot::Mutex;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 /// Upper bound on cached NATS connections, so a plugin can't force unbounded
-/// connection growth by publishing to many distinct server strings.
+/// connection growth by publishing to many distinct server strings. A full
+/// cache drops its least recently used connection to make room.
 const MAX_NATS_CONNECTIONS: usize = 256;
 
 /// Timeout for establishing a NATS connection.
@@ -28,7 +29,7 @@ const PUBLISH_TIMEOUT: Duration = Duration::from_secs(10);
 /// created lazily on first publish and reused for subsequent messages to the same server.
 pub struct NatsPublisher {
     runtime: Option<tokio::runtime::Runtime>,
-    connections: Mutex<HashMap<String, async_nats::Client>>,
+    connections: Mutex<ConnectionCache<async_nats::Client>>,
     /// When false, server addresses resolving to internal/metadata ranges are
     /// rejected (SSRF guard). Operators opt in for trusted internal servers.
     allow_internal_egress: bool,
@@ -45,7 +46,7 @@ impl NatsPublisher {
             .map_err(|e| BrokerError::ConnectionFailed(format!("failed to create runtime: {e}")))?;
         Ok(Self {
             runtime: Some(runtime),
-            connections: Mutex::new(HashMap::new()),
+            connections: Mutex::new(ConnectionCache::new(MAX_NATS_CONNECTIONS)),
             allow_internal_egress,
         })
     }
@@ -104,9 +105,8 @@ impl NatsPublisher {
     async fn get_or_connect(&self, url: &str) -> Result<async_nats::Client, BrokerError> {
         // Check cache (lock is held briefly, no await while locked)
         {
-            let conns = self.connections.lock();
-            if let Some(client) = conns.get(url) {
-                return Ok(client.clone());
+            if let Some(client) = self.connections.lock().get(url) {
+                return Ok(client);
             }
         }
 
@@ -146,16 +146,9 @@ impl NatsPublisher {
 
         tracing::info!(url = %url, "established NATS connection");
 
-        // Cache the new connection, bounding the cache size.
-        {
-            let mut conns = self.connections.lock();
-            if conns.len() >= MAX_NATS_CONNECTIONS && !conns.contains_key(url) {
-                return Err(BrokerError::ConnectionFailed(
-                    "NATS connection cache is full".to_string(),
-                ));
-            }
-            conns.insert(url.to_string(), client.clone());
-        }
+        self.connections
+            .lock()
+            .insert(url.to_string(), client.clone());
 
         Ok(client)
     }
