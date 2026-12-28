@@ -75,6 +75,11 @@ jobs:
               - 'crates/barbacane-plugin-sdk/**'
               - 'crates/barbacane-plugin-macros/**'
               - 'crates/barbacane-sigv4/**'
+              - '.github/workflows/ci.yml'
+              # A release's Preflight requires Plugin Tests to have run on the
+              # tagged commit.
+              - '.github/workflows/release.yml'
+              - '.github/workflows/release-binaries.yml'
             # What the Dockerfiles build from: the workspace, every plugin and
             # the license files.
             images:
