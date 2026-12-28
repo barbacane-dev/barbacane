@@ -24,6 +24,11 @@ use crate::limits::PluginLimits;
 /// Longest message `host_log` writes; a longer one is cut and flagged.
 pub const MAX_LOG_MESSAGE_BYTES: usize = 4096;
 
+/// Longest name a plugin supplies that the host writes to a span or a log: a
+/// span name or attribute key, a secret reference, a topic, a subject, a file
+/// path. A longer one is cut.
+pub const MAX_PLUGIN_NAME_BYTES: usize = 256;
+
 /// A plugin's log message as written: valid UTF-8, cut to `max` bytes at a
 /// character boundary, with every control character replaced by a space so a
 /// message cannot forge line breaks or terminal sequences. `None` when the
@@ -45,6 +50,31 @@ fn log_message(bytes: &[u8], max: usize) -> Option<(String, bool)> {
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     Some((clean, truncated))
+}
+
+/// Text a plugin supplied, as the host writes it to a span or a log: cut to
+/// `max` bytes, control characters replaced, as `host_log` writes a message.
+fn plugin_text(text: &str, max: usize) -> String {
+    log_message(text.as_bytes(), max)
+        .map(|(clean, _)| clean)
+        .unwrap_or_default()
+}
+
+/// The name of the span a plugin opens as `name`.
+fn plugin_span_name(plugin: &str, name: &str) -> String {
+    format!(
+        "{}.{plugin}.{}",
+        barbacane_telemetry::spans::PLUGIN_PREFIX,
+        plugin_text(name, MAX_PLUGIN_NAME_BYTES)
+    )
+}
+
+/// An attribute a plugin sets on its span, as the span records it.
+fn plugin_span_attribute(key: &str, value: &str) -> (String, String) {
+    (
+        plugin_text(key, MAX_PLUGIN_NAME_BYTES),
+        plugin_text(value, MAX_LOG_MESSAGE_BYTES),
+    )
 }
 
 /// WASI's `EINVAL`: a clock id the host does not provide.
@@ -70,6 +100,34 @@ fn wasi_clock_nanos(clock_id: i32) -> Option<u64> {
                 .as_nanos() as u64,
         ),
         _ => None,
+    }
+}
+
+/// How long a streamed response may wait for its client to take a chunk. A
+/// client that takes nothing for this long is treated as gone, so it cannot
+/// hold the call, its plugin instance and its request slot.
+pub const STREAM_SEND_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Send `event` to the client, giving up after `limit`: false when the client
+/// is gone or took nothing for that long, and the upstream read then stops.
+async fn send_within(
+    tx: &tokio::sync::mpsc::Sender<StreamEvent>,
+    event: StreamEvent,
+    limit: Duration,
+) -> bool {
+    match tokio::time::timeout(limit, tx.send(event)).await {
+        Ok(Ok(())) => true,
+        Ok(Err(_)) => {
+            tracing::debug!("host_http_stream: client went away, upstream read stopped");
+            false
+        }
+        Err(_) => {
+            tracing::warn!(
+                "host_http_stream: the client took no data for {}s, upstream read stopped",
+                limit.as_secs()
+            );
+            false
+        }
     }
 }
 
@@ -1084,7 +1142,10 @@ fn http_call(mut caller: Caller<'_, PluginState>, req_ptr: i32, req_len: i32, po
         .as_ref()
         .and_then(|tls| tls_file_outside_config(tls, &caller.data().config_scope.strings))
     {
-        tracing::error!(path = %path, "refused a TLS file the plugin's config does not name");
+        tracing::error!(
+            path = %plugin_text(&path, MAX_PLUGIN_NAME_BYTES),
+            "refused a TLS file the plugin's config does not name"
+        );
         let mut refused = HttpClientResponse::error(
             502,
             "urn:barbacane:error:upstream-unavailable",
@@ -1717,16 +1778,15 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                                     // is no one to stream to.
                                     let mut client_present = true;
                                     if let Some(tx) = &stream_sender {
-                                        if tx
-                                            .send(StreamEvent::Headers {
+                                        client_present = send_within(
+                                            tx,
+                                            StreamEvent::Headers {
                                                 status,
                                                 headers: upstream_headers.clone(),
-                                            })
-                                            .await
-                                            .is_err()
-                                        {
-                                            client_present = false;
-                                        }
+                                            },
+                                            STREAM_SEND_TIMEOUT,
+                                        )
+                                        .await;
                                     }
 
                                     // Forward body chunks as they arrive. Without a
@@ -1788,12 +1848,12 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                                             None => break,
                                         };
                                         if let Some(tx) = &stream_sender {
-                                            if tx.send(StreamEvent::Chunk(chunk)).await.is_err() {
-                                                tracing::debug!(
-                                                    "host_http_stream: client went away, upstream read stopped"
-                                                );
-                                                client_present = false;
-                                            }
+                                            client_present = send_within(
+                                                tx,
+                                                StreamEvent::Chunk(chunk),
+                                                STREAM_SEND_TIMEOUT,
+                                            )
+                                            .await;
                                         } else {
                                             let body = retained.get_or_insert_with(Vec::new);
                                             if body.len().saturating_add(chunk.len()) > limit {
@@ -1988,7 +2048,7 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                     None => {
                         tracing::warn!(
                             plugin = %caller.data().plugin_name,
-                            reference = %secret_ref,
+                            reference = %plugin_text(&secret_ref, MAX_PLUGIN_NAME_BYTES),
                             "secret not found in store"
                         );
                         -1
@@ -2324,11 +2384,7 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                 }
                 // A child of the request's span, named after the plugin.
                 let span = barbacane_telemetry::tracing::ChildSpan::start(
-                    format!(
-                        "{}.{}.{span_name}",
-                        barbacane_telemetry::spans::PLUGIN_PREFIX,
-                        state.plugin_name
-                    ),
+                    plugin_span_name(&state.plugin_name, &span_name),
                     Vec::new(),
                 );
                 state.spans.push(span);
@@ -2384,7 +2440,7 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                     Err(_) => return,
                 };
 
-                let (key, value) = (key.to_string(), value.to_string());
+                let (key, value) = plugin_span_attribute(key, value);
                 if let Some(span) = caller.data_mut().spans.last_mut() {
                     span.set_attribute(key, value);
                 }
@@ -2485,7 +2541,11 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                 let result_json = match result {
                     Some(Ok(r)) => serde_json::to_vec(&r),
                     Some(Err(e)) => {
-                        tracing::warn!(topic = %message.topic, error = %e, "Kafka publish failed");
+                        tracing::warn!(
+                            topic = %plugin_text(&message.topic, MAX_PLUGIN_NAME_BYTES),
+                            error = %e,
+                            "Kafka publish failed"
+                        );
                         let error_result =
                             crate::broker::PublishResult::failure(message.topic, e.to_string());
                         serde_json::to_vec(&error_result)
@@ -2600,7 +2660,11 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                 let result_json = match result {
                     Some(Ok(r)) => serde_json::to_vec(&r),
                     Some(Err(e)) => {
-                        tracing::warn!(subject = %message.topic, error = %e, "NATS publish failed");
+                        tracing::warn!(
+                            subject = %plugin_text(&message.topic, MAX_PLUGIN_NAME_BYTES),
+                            error = %e,
+                            "NATS publish failed"
+                        );
                         let error_result =
                             crate::broker::PublishResult::failure(message.topic, e.to_string());
                         serde_json::to_vec(&error_result)
@@ -2851,6 +2915,33 @@ fn in_request_span<F: FnOnce() -> T, T>(f: F) -> impl FnOnce() -> T {
 mod tests {
     use super::*;
 
+    /// A client that takes nothing ends the stream after the send limit, so
+    /// it cannot hold the call; a client that reads keeps it going, and one
+    /// that left ends it at once.
+    #[tokio::test]
+    async fn a_client_that_takes_nothing_ends_the_stream() {
+        let chunk =
+            |text: &'static str| StreamEvent::Chunk(bytes::Bytes::from_static(text.as_bytes()));
+        let limit = Duration::from_millis(50);
+        let outcome = tokio::time::timeout(Duration::from_secs(5), async {
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<StreamEvent>(1);
+            assert!(send_within(&tx, chunk("a"), limit).await);
+            assert!(
+                !send_within(&tx, chunk("b"), limit).await,
+                "a full channel nobody reads"
+            );
+            assert!(rx.recv().await.is_some());
+            assert!(send_within(&tx, chunk("c"), limit).await, "the client read");
+            drop(rx);
+            assert!(
+                !send_within(&tx, chunk("d"), limit).await,
+                "the client left"
+            );
+        })
+        .await;
+        assert!(outcome.is_ok(), "a stalled client held the send");
+    }
+
     /// A host call's thread runs within the request's span, so what it logs
     /// carries the request's ids.
     #[test]
@@ -3069,6 +3160,21 @@ mod tests {
         assert_eq!(instance.init(b"{}").expect("init succeeds"), 0);
         let error = instance.on_request(b"{}").expect_err("proc_exit traps");
         assert!(format!("{error:#}").contains("proc_exit(3)"), "{error:#}");
+    }
+
+    /// What a plugin names a span or sets as an attribute reaches the span
+    /// cut to a bound and without control characters, as a log message does.
+    #[test]
+    fn plugin_span_names_and_attributes_are_bounded_and_clean() {
+        let name = plugin_span_name("p", &format!("a\nb{}", "x".repeat(10_000)));
+        let prefix = format!("{}.p.", barbacane_telemetry::spans::PLUGIN_PREFIX);
+        assert_eq!(name.len(), prefix.len() + MAX_PLUGIN_NAME_BYTES);
+        assert!(name.starts_with(&format!("{prefix}a b")), "{name}");
+        let (key, value) = plugin_span_attribute(&"k".repeat(1_000), &"v\u{1b}".repeat(10_000));
+        assert_eq!(key.len(), MAX_PLUGIN_NAME_BYTES);
+        assert_eq!(value.len(), MAX_LOG_MESSAGE_BYTES);
+        assert!(!value.chars().any(char::is_control));
+        assert_eq!(plugin_text("topic\r\nforged", 64), "topic  forged");
     }
 
     /// `host_span_start` opens a span and `host_span_end` closes the innermost

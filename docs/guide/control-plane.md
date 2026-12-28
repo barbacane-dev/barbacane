@@ -163,11 +163,11 @@ Response:
 
 ### Metrics
 
-`GET /metrics` serves Prometheus metrics, behind the admin token like the rest of the API (in a Prometheus scrape configuration, `authorization: { credentials: <token> }`):
+`GET /metrics` serves Prometheus metrics. It takes the admin token, or `BARBACANE_CONTROL_METRICS_TOKEN` when it is set, a token that reads metrics and nothing else, so a scraper need not hold a credential that can deploy (in a Prometheus scrape configuration, `authorization: { credentials: <token> }`):
 
 | Metric | Type | Labels | Description |
 |--------|------|--------|-------------|
-| `barbacane_control_requests_total` | counter | `method`, `route`, `status` | API requests; `route` is the route template (`/projects/{id}`), not the path |
+| `barbacane_control_requests_total` | counter | `method`, `route`, `status` | API requests; `route` is the route template (`/projects/{id}`), not the path, and `method` is `OTHER` for a method outside the standard ones |
 | `barbacane_control_compilations_total` | counter | `outcome` (`succeeded`, `failed`) | Finished compilations |
 | `barbacane_control_data_planes_connected` | gauge | - | Data planes with an open session |
 
@@ -274,7 +274,7 @@ barbacane control deploy --project <PROJECT_ID> --artifact <ARTIFACT_ID> --wait
 
 Without `--artifact`, the project's latest artifact is deployed. `--wait` returns once every connected data plane runs it. It fails as soon as a data plane reports refusing the deployment, naming it and why, and otherwise after `--timeout` seconds (120 by default).
 
-A deploy makes the artifact the project's deployment (`GET /projects/{id}/deployment` returns it, to the admin token or a data-plane key of the project). The control plane sends it to the connected data planes, which download it with their API key (`GET /artifacts/{id}/download` takes the admin token or the data-plane key of the artifact's project), verify its checksum, and perform a hot-reload. A data plane that registers later without it, a new replica or one that was offline, is sent it on registration.
+A deploy makes the artifact the project's deployment (`GET /projects/{id}/deployment` returns it, to the admin token or a data-plane key of the project). The control plane sends it to the connected data planes, which download it with their API key (`GET /artifacts/{id}/download` takes the admin token or the data-plane key of the artifact's project), verify its checksum, and perform a hot-reload. A data plane that registers later without it, a new replica or one that was offline, is sent it on registration. A data plane whose connection takes no message for 5 seconds has stopped reading: its session is closed, so a deploy never waits on it, and it is sent the deployment when it registers again.
 
 Each deploy of a project takes the next number, its *sequence*, starting at 1. With `BARBACANE_SIGNING_KEY` set, the control plane signs each deployment: the project, the sequence, the artifact's id and its checksum. A data plane that pins a key checks that signature before it downloads anything, and refuses a deployment that carries none, one signed for another project or with another key, and one whose sequence is not above the deployment it runs; it keeps serving its artifact and reports the refusal, which `deploy --wait` shows. So a deployment replayed from earlier, or taken from another project, does not load, and a rollback is a new deploy of the older artifact, which takes the next number. The data plane keeps the sequence it runs in its artifact directory as `current.deployment`. A control plane whose database was restored from a backup numbers deployments from the backup's: deploy until the sequence passes the one the data planes run, or start them with an empty artifact directory.
 
@@ -361,6 +361,7 @@ Migrations run on startup; `--migrate=false` skips them.
 | `DATABASE_URL` | PostgreSQL connection string, as `--database-url` takes it |
 | `BARBACANE_CONTROL_ADMIN_TOKEN` | **Required**, at least 32 bytes. Bearer token every API request carries, except `GET /health`, `GET /ready`, `GET /openapi`, `GET /docs` and the data-plane WebSocket, which take none; `GET /artifacts/{id}/download` and `GET /projects/{id}/deployment` take it or a data-plane API key of the project. The server refuses to start without it |
 | `BARBACANE_CONTROL_ADMIN_TOKEN_PREVIOUS` | The token being replaced, accepted during a rotation |
+| `BARBACANE_CONTROL_METRICS_TOKEN` | A token, at least 32 bytes, that reads `GET /metrics` and nothing else; unset, `/metrics` takes the admin token only |
 | `BARBACANE_SIGNING_KEY` | Path to the Ed25519 or ML-DSA-87 key that signs every artifact the control plane compiles; unset, artifacts are built unsigned |
 | `BARBACANE_WAF_RULESET_ROOT` | The folder holding the WAF rule sets specs may name, by absolute path, in `x-barbacane-waf`; unset, a spec that names one fails to compile |
 | `BARBACANE_CONTROL_MAX_SESSIONS` | Most data-plane sessions served at once, registered or registering, as `--max-sessions` sets it; default 1024 |

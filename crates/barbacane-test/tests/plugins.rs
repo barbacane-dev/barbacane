@@ -1309,6 +1309,88 @@ async fn test_request_transformer_passthrough_no_plugin() {
 // Response Transformer middleware integration tests
 // =========================================================================
 
+/// An upstream that answers `{"password": ..., "id": 1}` brotli-encoded (as
+/// opaque bytes) when the request offers `br`, and as plain JSON otherwise.
+struct BrotliWhenOffered;
+
+impl wiremock::Respond for BrotliWhenOffered {
+    fn respond(&self, request: &wiremock::Request) -> wiremock::ResponseTemplate {
+        let offered = request
+            .headers
+            .get("accept-encoding")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let template =
+            wiremock::ResponseTemplate::new(200).insert_header("content-type", "application/json");
+        if offered.contains("br") {
+            template
+                .insert_header("content-encoding", "br")
+                .set_body_bytes(b"\x1b\x0f\x00opaque brotli".to_vec())
+        } else {
+            template.set_body_string(r#"{"password":"hunter2","id":1}"#)
+        }
+    }
+}
+
+/// A route whose middleware reads the response body does not offer the
+/// upstream the client's other encodings, so `response-transformer` gets a
+/// body it can read and removes the field, whatever the client accepts.
+#[tokio::test]
+async fn a_body_reading_route_gets_a_body_it_can_read() {
+    let upstream = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::any())
+        .respond_with(BrotliWhenOffered)
+        .mount(&upstream)
+        .await;
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    std::fs::write(
+        temp.path().join("barbacane.yaml"),
+        format!(
+            "plugins:\n  http-upstream:\n    path: {}\n  response-transformer:\n    path: {}\n",
+            plugins.join("http-upstream/http-upstream.wasm").display(),
+            plugins
+                .join("response-transformer/response-transformer.wasm")
+                .display()
+        ),
+    )
+    .expect("manifest");
+    let spec = temp.path().join("api.yaml");
+    std::fs::write(
+        &spec,
+        format!(
+            r#"openapi: "3.1.0"
+info: {{ title: T, version: "1" }}
+paths:
+  /account:
+    get:
+      x-barbacane-middlewares:
+        - name: response-transformer
+          config: {{ body: {{ remove: ["/password"], allow_non_json: true }} }}
+      x-barbacane-dispatch:
+        name: http-upstream
+        config: {{ url: "{}" }}
+      responses: {{ "200": {{ description: ok }} }}
+"#,
+            upstream.uri()
+        ),
+    )
+    .expect("spec");
+    let gateway = TestGateway::from_spec(spec.to_str().expect("path"))
+        .await
+        .expect("gateway");
+    let resp = gateway
+        .request_builder(reqwest::Method::GET, "/account")
+        .header("accept-encoding", "br")
+        .send()
+        .await
+        .expect("request");
+    assert_eq!(resp.status(), 200);
+    let body: serde_json::Value = resp.json().await.expect("JSON");
+    assert_eq!(body, serde_json::json!({ "id": 1 }));
+}
+
 #[tokio::test]
 async fn test_response_transformer_status_mapping() {
     let gateway = TestGateway::from_spec(&fixture("response-transformer.yaml"))

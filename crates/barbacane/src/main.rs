@@ -1242,7 +1242,7 @@ impl Gateway {
         // Refusing to start beats starting with a rule set that silently did
         // not load.
         let waf_stage = match waf::WafStage::from_rules(&manifest, waf_rules) {
-            Ok(stage) => stage,
+            Ok(stage) => stage.map(|stage| stage.with_max_request_body(limits.max_body_size)),
             Err(e) => return Err(format!("WAF: {e}")),
         };
         if let Some(stage) = &waf_stage {
@@ -1377,34 +1377,24 @@ impl Gateway {
                 format!("failed to resolve secrets: {}", messages.join(", "))
             })?;
 
-        // WA-3: map each plugin name to the secret references in its own config
-        // (collected from the raw, pre-substitution configs), so the pool can
-        // scope host_get_secret per plugin — a plugin can resolve the secrets it
-        // declares, not another plugin's secrets held in the shared store.
-        let mut secret_refs_by_plugin: HashMap<String, HashSet<String>> = HashMap::new();
-        for op in &routes.operations {
-            for mw in &op.middlewares {
-                secret_refs_by_plugin
-                    .entry(mw.name.clone())
-                    .or_default()
-                    .extend(barbacane_wasm::collect_secret_references(&mw.config));
-            }
-            secret_refs_by_plugin
-                .entry(op.dispatch.name.clone())
+        // Replace secret references in route configs with resolved values, and
+        // note the references each config names, by the instance key of its
+        // resolved form, so host_get_secret resolves only those.
+        let mut secret_refs: HashMap<barbacane_wasm::InstanceKey, HashSet<String>> = HashMap::new();
+        let mut scope = |name: &str, config: &mut serde_json::Value| {
+            let refs = barbacane_wasm::collect_secret_references(config);
+            *config = barbacane_wasm::resolve_config_secrets(config, &secrets_store);
+            secret_refs
+                .entry(barbacane_wasm::InstanceKey::new(name, config))
                 .or_default()
-                .extend(barbacane_wasm::collect_secret_references(
-                    &op.dispatch.config,
-                ));
-        }
-
-        // Replace secret references in route configs with resolved values
+                .extend(refs);
+        };
         let mut resolved_operations = routes.operations;
         for op in &mut resolved_operations {
             for mw in &mut op.middlewares {
-                mw.config = barbacane_wasm::resolve_config_secrets(&mw.config, &secrets_store);
+                scope(&mw.name, &mut mw.config);
             }
-            op.dispatch.config =
-                barbacane_wasm::resolve_config_secrets(&op.dispatch.config, &secrets_store);
+            scope(&op.dispatch.name, &mut op.dispatch.config);
         }
 
         // Create rate limiter for host_rate_limit_check calls
@@ -1445,7 +1435,7 @@ impl Gateway {
             Some(Arc::new(kafka_publisher)),
             Some(Arc::new(ldap_client)),
         )
-        .with_secret_scopes(secret_refs_by_plugin)
+        .with_secret_scopes(secret_refs)
         .with_plugin_limits(per_plugin_limits)
         .with_metrics(Arc::clone(&metrics));
 
@@ -2627,10 +2617,15 @@ impl Gateway {
         let (mut headers_btree, dropped_headers) =
             filter_request_headers(&operation.allowed_request_headers, headers, self.dev_mode);
         self.metrics.record_request_headers_dropped(dropped_headers);
-        // The WAF reads a response body only as gzip or uncompressed, so the
-        // upstream is not offered the client's other encodings: the HTTP client
-        // asks for gzip and inflates it.
-        if self.waf.is_some() {
+        // The WAF and a middleware that reads bodies read a response body only
+        // as the HTTP client inflates it (gzip, deflate), so the upstream is
+        // not offered the client's other encodings: the client asks for those
+        // and inflates them.
+        let reads_bodies = operation
+            .middlewares
+            .iter()
+            .any(|middleware| self.plugin_pool.body_access(&middleware.name));
+        if self.waf.is_some() || reads_bodies {
             headers_btree.remove("accept-encoding");
         }
         // Extract body separately — it travels via side-channel, not in JSON.
@@ -6271,15 +6266,18 @@ fn is_websocket_handshake(method: &str, headers: &HashMap<String, String>) -> bo
 /// link to loopback, or any link when `allow_plaintext` is set. The link
 /// carries the data plane's API key in its first frame.
 fn control_plane_link_allowed(url: &str, allow_plaintext: bool) -> Result<(), String> {
-    let Some(rest) = url.strip_prefix("ws://") else {
+    if !url.starts_with("ws://") {
         return Ok(());
-    };
-    let authority = rest.split('/').next().unwrap_or("");
-    let host = authority
-        .rsplit_once(':')
-        .map_or(authority, |(host, _port)| host)
-        .trim_matches(['[', ']']);
-    let loopback = host == "localhost"
+    }
+    // The host the client connects to, as a URL parser reads it: user
+    // information before an `@` is not the host.
+    let parsed = reqwest::Url::parse(url).ok();
+    let host = parsed
+        .as_ref()
+        .and_then(|url| url.host_str())
+        .map(|host| host.trim_start_matches('[').trim_end_matches(']'))
+        .unwrap_or("");
+    let loopback = host.eq_ignore_ascii_case("localhost")
         || host
             .parse::<std::net::IpAddr>()
             .is_ok_and(|ip| ip.is_loopback());
@@ -9086,6 +9084,18 @@ mod trust_boundary_tests {
         assert!(control_plane_link_allowed("ws://control:9090/ws/data-plane", false).is_err());
         assert!(control_plane_link_allowed("ws://10.0.0.5:9090/ws/data-plane", false).is_err());
         assert!(control_plane_link_allowed("ws://control:9090/ws/data-plane", true).is_ok());
+        // The host is what follows user information, not what precedes a
+        // colon in it.
+        assert!(
+            control_plane_link_allowed("ws://localhost:1@cp.example.com/ws/data-plane", false)
+                .is_err()
+        );
+        assert!(
+            control_plane_link_allowed("ws://user@localhost:9090/ws/data-plane", false).is_ok()
+        );
+        assert!(
+            control_plane_link_allowed("ws://localhost.example.com/ws/data-plane", false).is_err()
+        );
     }
 }
 

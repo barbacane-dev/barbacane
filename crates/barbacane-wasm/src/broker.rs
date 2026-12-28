@@ -4,7 +4,7 @@
 //! `KafkaPublisher` and `NatsPublisher` host functions.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use thiserror::Error;
 
 /// Errors from broker operations.
@@ -163,9 +163,92 @@ impl PublishResult {
     }
 }
 
+/// Broker connections by key, at most `capacity` of them, shared by every
+/// plugin. A full cache drops the connection used least recently to make
+/// room, so a plugin that publishes to many brokers costs the others a new
+/// connection, never a refused one. A dropped connection stays usable by
+/// whoever holds it.
+pub(crate) struct ConnectionCache<C> {
+    entries: HashMap<String, (C, u64)>,
+    capacity: usize,
+    uses: u64,
+}
+
+impl<C: Clone> ConnectionCache<C> {
+    pub(crate) fn new(capacity: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            capacity,
+            uses: 0,
+        }
+    }
+
+    /// The connection cached for `key`, which becomes the most recently used.
+    pub(crate) fn get(&mut self, key: &str) -> Option<C> {
+        self.uses += 1;
+        let (connection, used) = self.entries.get_mut(key)?;
+        *used = self.uses;
+        Some(connection.clone())
+    }
+
+    /// Cache `connection` for `key`, dropping the least recently used entry
+    /// when the cache is full.
+    pub(crate) fn insert(&mut self, key: String, connection: C) {
+        if self.entries.len() >= self.capacity && !self.entries.contains_key(&key) {
+            let oldest = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (_, used))| *used)
+                .map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.uses += 1;
+        self.entries.insert(key, (connection, self.uses));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    #[cfg(test)]
+    fn contains(&self, key: &str) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A full cache makes room for a new connection by dropping the one used
+    /// least recently; it never refuses one.
+    #[test]
+    fn a_full_connection_cache_drops_the_least_recently_used() {
+        let mut cache = ConnectionCache::new(2);
+        cache.insert("a".to_string(), 1);
+        cache.insert("b".to_string(), 2);
+        assert_eq!(cache.get("a"), Some(1));
+        cache.insert("c".to_string(), 3);
+        assert_eq!(cache.len(), 2);
+        assert!(
+            cache.contains("a") && cache.contains("c"),
+            "b was used least recently"
+        );
+        // Replacing a cached key drops nothing.
+        cache.insert("c".to_string(), 4);
+        assert_eq!(
+            (cache.len(), cache.get("a"), cache.get("c")),
+            (2, Some(1), Some(4))
+        );
+    }
 
     /// `payload_base64` carries bytes that are not UTF-8; without it the text
     /// payload is sent.

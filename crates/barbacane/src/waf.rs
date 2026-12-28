@@ -31,6 +31,9 @@ pub struct WafStage {
     outbound_threshold: i64,
     /// Largest response body, in bytes, that phase-4 rules inspect.
     max_response_body: usize,
+    /// Largest request body, decoded, the request rules read: the gateway's
+    /// body limit.
+    max_request_body: usize,
     /// When to write a per-transaction audit record.
     audit: AuditEngine,
 }
@@ -136,6 +139,7 @@ impl WafStage {
             // that would silently stop inspecting bodies it should.
             max_response_body: usize::try_from(manifest.waf.max_response_body)
                 .unwrap_or(usize::MAX),
+            max_request_body: usize::MAX,
             audit: manifest.waf.audit,
         }))
     }
@@ -245,8 +249,15 @@ impl WafStage {
             );
         }
 
+        // The rules read the body as the application does: decoded from the
+        // codings `Content-Encoding` names. One the stage cannot decode is a
+        // body it cannot read.
+        let (body, undecodable) = match decoded_request_body(body, headers, self.max_request_body) {
+            Ok(body) => (body, None),
+            Err(reason) => (std::borrow::Cow::Borrowed(&[][..]), Some(reason)),
+        };
         if !body.is_empty() {
-            tx.set_request_body(body, content_type);
+            tx.set_request_body(&body, content_type);
         }
         let verdict = tx.process_request_body();
         let mut decision = Self::decide(&tx, verdict);
@@ -256,7 +267,13 @@ impl WafStage {
         // deep nesting), so a blocking stage refuses it, as ModSecurity's
         // recommended rule 200002 does; detection-only records it.
         if matches!(decision, WafDecision::Allow) {
-            if let Some(parapet::collections::BodyError::Malformed(detail)) = tx.body_error() {
+            let unreadable = undecodable.or_else(|| match tx.body_error() {
+                Some(parapet::collections::BodyError::Malformed(detail)) => {
+                    Some(detail.to_string())
+                }
+                _ => None,
+            });
+            if let Some(detail) = unreadable {
                 let message = format!("request body cannot be parsed for inspection: {detail}");
                 if self.is_blocking() {
                     decision = WafDecision::Block {
@@ -270,6 +287,13 @@ impl WafStage {
             }
         }
         (decision, WafInspection { tx, unparsed_body })
+    }
+
+    /// The stage, reading request bodies that decode to at most `limit`
+    /// bytes.
+    pub fn with_max_request_body(mut self, limit: usize) -> Self {
+        self.max_request_body = limit;
+        self
     }
 
     fn decide(tx: &Transaction<'_>, verdict: Verdict) -> WafDecision {
@@ -379,6 +403,52 @@ impl WafInspection<'_> {
     }
 }
 
+/// The request body as the rules read it: decoded from each `gzip` or
+/// `deflate` coding `Content-Encoding` names, the last applied first. `Err`
+/// says why when a coding is another, the body does not decode, or it decodes
+/// past `limit` bytes.
+fn decoded_request_body<'b>(
+    body: &'b [u8],
+    headers: &[(String, String)],
+    limit: usize,
+) -> Result<std::borrow::Cow<'b, [u8]>, String> {
+    use std::io::Read;
+    let codings: Vec<String> = headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("content-encoding"))
+        .flat_map(|(_, value)| value.split(','))
+        .map(|coding| coding.trim().to_ascii_lowercase())
+        .filter(|coding| !coding.is_empty() && coding != "identity")
+        .collect();
+    if codings.is_empty() || body.is_empty() {
+        return Ok(std::borrow::Cow::Borrowed(body));
+    }
+    let mut data = body.to_vec();
+    for coding in codings.iter().rev() {
+        let cap = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
+        let mut decoded = Vec::new();
+        let read = match coding.as_str() {
+            "gzip" | "x-gzip" => flate2::read::GzDecoder::new(&data[..])
+                .take(cap)
+                .read_to_end(&mut decoded),
+            "deflate" => flate2::read::ZlibDecoder::new(&data[..])
+                .take(cap)
+                .read_to_end(&mut decoded),
+            other => {
+                return Err(format!(
+                    "it is encoded with {other}, which the WAF does not decode"
+                ))
+            }
+        };
+        read.map_err(|e| format!("its {coding} encoding does not decode: {e}"))?;
+        if decoded.len() > limit {
+            return Err(format!("it decodes to more than {limit} bytes"));
+        }
+        data = decoded;
+    }
+    Ok(std::borrow::Cow::Owned(data))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -403,6 +473,7 @@ SecRule REMOTE_ADDR "@rx ." "id:5,phase:5,pass,nolog,msg:'phase 5 ran'"
             inbound_threshold: 5,
             outbound_threshold: 4,
             max_response_body: 1_048_576,
+            max_request_body: usize::MAX,
             audit: AuditEngine::RelevantOnly,
         }
     }
@@ -418,6 +489,88 @@ SecRule REMOTE_ADDR "@rx ." "id:5,phase:5,pass,nolog,msg:'phase 5 ran'"
             None,
             Some("203.0.113.7"),
         )
+    }
+
+    /// A form body sent under `encoding`, as `inspect_request` sees it.
+    fn inspect_encoded<'r>(
+        stage: &'r WafStage,
+        body: &[u8],
+        encoding: &str,
+    ) -> (WafDecision, WafInspection<'r>) {
+        stage.inspect_request(
+            "POST",
+            "/submit",
+            None,
+            "HTTP/1.1",
+            &[
+                ("Host".to_string(), "example.test".to_string()),
+                ("Content-Encoding".to_string(), encoding.to_string()),
+            ],
+            body,
+            Some("application/x-www-form-urlencoded"),
+            Some("203.0.113.7"),
+        )
+    }
+
+    fn gzip(data: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    /// The rules read a gzip or deflate request body decoded, as the
+    /// application does: the attack in it is found.
+    #[test]
+    fn an_encoded_request_body_is_inspected_decoded() {
+        use std::io::Write;
+        let blocking = stage(EngineMode::Blocking);
+        let form = b"comment=attack";
+        let (decision, _) = inspect_encoded(&blocking, &gzip(form), "gzip");
+        assert!(
+            matches!(decision, WafDecision::Block { rule_id: 1, .. }),
+            "gzip"
+        );
+        let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        zlib.write_all(form).unwrap();
+        let (decision, _) = inspect_encoded(&blocking, &zlib.finish().unwrap(), "deflate");
+        assert!(
+            matches!(decision, WafDecision::Block { rule_id: 1, .. }),
+            "deflate"
+        );
+        let (decision, _) = inspect_encoded(&blocking, &gzip(b"comment=fine"), "gzip");
+        assert!(matches!(decision, WafDecision::Allow));
+    }
+
+    /// A body in an encoding the stage does not decode, or one that decodes
+    /// past the body limit, is a body it cannot read: refused when blocking
+    /// (rule 200002), recorded in detection-only.
+    #[test]
+    fn an_undecodable_request_body_is_unreadable() {
+        let blocking = stage(EngineMode::Blocking).with_max_request_body(1024);
+        for (body, encoding) in [
+            (b"\x1b\x00opaque".to_vec(), "br"),
+            (b"not gzip at all".to_vec(), "gzip"),
+            (gzip(&vec![b'a'; 4096]), "gzip"),
+        ] {
+            let (decision, _) = inspect_encoded(&blocking, &body, encoding);
+            assert!(
+                matches!(
+                    decision,
+                    WafDecision::Block {
+                        rule_id: UNPARSED_BODY_RULE_ID,
+                        ..
+                    }
+                ),
+                "{encoding}"
+            );
+        }
+        let detecting = stage(EngineMode::DetectionOnly);
+        let (decision, inspection) = inspect_encoded(&detecting, b"\x1b\x00opaque", "br");
+        assert!(matches!(decision, WafDecision::Allow));
+        assert!(inspection
+            .matched_rule_ids()
+            .contains(&UNPARSED_BODY_RULE_ID));
     }
 
     #[test]
@@ -567,6 +720,7 @@ SecRule REMOTE_ADDR "@rx ." "id:5,phase:5,pass,nolog,msg:'phase 5 ran'"
             inbound_threshold: 5,
             outbound_threshold: 4,
             max_response_body: 1_048_576,
+            max_request_body: usize::MAX,
             audit: AuditEngine::RelevantOnly,
         }
     }
@@ -738,6 +892,7 @@ SecRule ARGS "@rx attack" "id:11,phase:2,pass,nolog,msg:'silent'"
             inbound_threshold: 5,
             outbound_threshold: 4,
             max_response_body: 1_048_576,
+            max_request_body: usize::MAX,
             audit: AuditEngine::RelevantOnly,
         };
         let (_, inspection) = inspect(&stage, "/?q=attack");

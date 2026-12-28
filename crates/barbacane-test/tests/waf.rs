@@ -149,6 +149,34 @@ async fn an_attack_in_a_json_body_is_blocked() {
     assert_eq!(assert_blocked(resp, 403).await, ANOMALY_RULE);
 }
 
+/// The rule set reads a gzip request body decoded, as the application does:
+/// the attack in it is found. One that decodes past the body limit is a body
+/// it cannot read (rule 200002).
+#[tokio::test]
+async fn a_gzip_request_body_is_inspected_decoded() {
+    use std::io::Write;
+    let gzip = |data: &[u8]| {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(data).expect("compress");
+        encoder.finish().expect("compress")
+    };
+    let gateway = blocking_gateway().await;
+    let send = |body: Vec<u8>| {
+        gateway
+            .request_builder(reqwest::Method::POST, "/waf/submit")
+            .header("content-type", "application/json")
+            .header("content-encoding", "gzip")
+            .body(body)
+            .send()
+    };
+    let resp = send(gzip(br#"{"comment":"1' or '1'='1"}"#)).await.unwrap();
+    assert_eq!(assert_blocked(resp, 403).await, ANOMALY_RULE);
+    // Valid JSON of 2 MiB once decoded, past the gateway's 1 MiB body limit.
+    let big = format!(r#"{{"comment":"{}"}}"#, "a".repeat(2 << 20));
+    let resp = send(gzip(big.as_bytes())).await.unwrap();
+    assert_eq!(assert_blocked(resp, 400).await, 200_002);
+}
+
 /// Exercises `@pmFromFile`: the phrase list is sealed into the artifact at
 /// compile time and loaded from it at boot, with no filesystem access at
 /// request time.

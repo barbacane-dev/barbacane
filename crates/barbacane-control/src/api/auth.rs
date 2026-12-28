@@ -8,8 +8,10 @@
 //! `/health` (liveness) and `/ws/data-plane` (which authenticates with its own
 //! per-data-plane API key). The token is supplied via the
 //! `BARBACANE_CONTROL_ADMIN_TOKEN` environment variable; the server refuses to
-//! start without it (fail-closed). Comparison is done over SHA-256 digests so
-//! request handling does not leak the token through timing.
+//! start without it (fail-closed). `/metrics` also takes the optional
+//! `BARBACANE_CONTROL_METRICS_TOKEN`, which reads metrics and nothing else.
+//! Comparison is done over SHA-256 digests so request handling does not leak
+//! a token through timing.
 
 use std::sync::Arc;
 
@@ -63,7 +65,7 @@ impl Actor {
 pub enum AdminAuth {
     /// Require a bearer token whose SHA-256 digest is one of these: the
     /// current token, and the previous one while a rotation is under way.
-    Token(Arc<Vec<[u8; 32]>>),
+    Token(Arc<Tokens>),
     /// Authentication disabled. **Test only** — the production binary never
     /// constructs this variant; `barbacane-control serve` always uses
     /// [`AdminAuth::from_env_values`] and fails to start without a token. Only
@@ -72,15 +74,64 @@ pub enum AdminAuth {
     Disabled,
 }
 
+/// The digests of the tokens [`AdminAuth::Token`] accepts.
+pub struct Tokens {
+    /// The current admin token, then the previous one during a rotation.
+    admin: Vec<[u8; 32]>,
+    /// The metrics token, which reads `/metrics` only.
+    metrics: Option<[u8; 32]>,
+}
+
 impl AdminAuth {
     /// Build a policy that accepts `current`, and `previous` while clients
     /// move to the new token.
     pub fn from_tokens(current: &str, previous: Option<&str>) -> Self {
-        let mut digests = vec![sha256(current.as_bytes())];
+        let mut admin = vec![sha256(current.as_bytes())];
         if let Some(previous) = previous {
-            digests.push(sha256(previous.as_bytes()));
+            admin.push(sha256(previous.as_bytes()));
         }
-        AdminAuth::Token(Arc::new(digests))
+        AdminAuth::Token(Arc::new(Tokens {
+            admin,
+            metrics: None,
+        }))
+    }
+
+    /// This policy, with `token` also reading `/metrics` (and nothing else).
+    /// A token shorter than [`MIN_ADMIN_TOKEN_BYTES`] is refused; an unset or
+    /// empty one leaves `/metrics` to the admin token.
+    pub fn with_metrics_token(self, token: Option<&str>) -> Result<Self, String> {
+        let Some(token) = token.map(str::trim).filter(|t| !t.is_empty()) else {
+            return Ok(self);
+        };
+        if token.len() < MIN_ADMIN_TOKEN_BYTES {
+            return Err(format!(
+                "BARBACANE_CONTROL_METRICS_TOKEN is shorter than {MIN_ADMIN_TOKEN_BYTES} bytes; use a token of at least that length, such as `openssl rand -hex 32`"
+            ));
+        }
+        Ok(match self {
+            AdminAuth::Token(tokens) => AdminAuth::Token(Arc::new(Tokens {
+                admin: tokens.admin.clone(),
+                metrics: Some(sha256(token.as_bytes())),
+            })),
+            AdminAuth::Disabled => AdminAuth::Disabled,
+        })
+    }
+
+    /// Whether `presented` may read `/metrics`: an admin token or the metrics
+    /// token. Every digest is compared, so the time taken does not say which
+    /// one matched.
+    pub(crate) fn reads_metrics(&self, presented: &str) -> bool {
+        match self {
+            AdminAuth::Disabled => true,
+            AdminAuth::Token(tokens) => {
+                let digest = sha256(presented.as_bytes());
+                let metrics = tokens
+                    .metrics
+                    .as_ref()
+                    .is_some_and(|candidate| ct_eq(&digest, candidate));
+                self.identify(presented).is_some() | metrics
+            }
+        }
     }
 
     /// The policy `BARBACANE_CONTROL_ADMIN_TOKEN` and the optional
@@ -115,9 +166,9 @@ impl AdminAuth {
     pub(crate) fn identify(&self, presented: &str) -> Option<Actor> {
         match self {
             AdminAuth::Disabled => Some(Actor::Admin),
-            AdminAuth::Token(expected) => {
+            AdminAuth::Token(tokens) => {
                 let digest = sha256(presented.as_bytes());
-                let (current, previous) = expected.iter().enumerate().fold(
+                let (current, previous) = tokens.admin.iter().enumerate().fold(
                     (false, false),
                     |(current, previous), (at, candidate)| {
                         let matched = ct_eq(&digest, candidate);
@@ -174,6 +225,25 @@ pub async fn require_admin(
     }
 }
 
+/// Axum middleware for `/metrics`: an admin token or the metrics token.
+pub async fn require_metrics_reader(
+    State(auth): State<AdminAuth>,
+    req: Request<Body>,
+    next: Next,
+) -> Response {
+    let allowed = match auth {
+        AdminAuth::Disabled => true,
+        AdminAuth::Token(_) => {
+            bearer_token(req.headers()).is_some_and(|token| auth.reads_metrics(token))
+        }
+    };
+    if allowed {
+        next.run(req).await
+    } else {
+        unauthorized("a valid admin or metrics bearer token is required")
+    }
+}
+
 /// The bearer token of `headers`, if any.
 pub(crate) fn bearer_token(headers: &axum::http::HeaderMap) -> Option<&str> {
     headers
@@ -214,6 +284,26 @@ mod tests {
         assert!(auth.accepts(PREVIOUS));
         assert!(!auth.accepts("some-other-token-of-thirty-two-bytes!!"));
         assert!(!AdminAuth::from_tokens(CURRENT, None).accepts(PREVIOUS));
+    }
+
+    /// The metrics token reads `/metrics` and is no admin token.
+    #[test]
+    fn the_metrics_token_reads_metrics_only() {
+        const METRICS: &str = "metrics-token-of-at-least-thirty-two-b";
+        let auth = AdminAuth::from_tokens(CURRENT, None)
+            .with_metrics_token(Some(METRICS))
+            .unwrap();
+        assert!(auth.reads_metrics(METRICS));
+        assert!(auth.reads_metrics(CURRENT));
+        assert!(!auth.accepts(METRICS));
+        assert!(!auth.reads_metrics("some-other-token-of-thirty-two-bytes!!"));
+        let without = AdminAuth::from_tokens(CURRENT, None)
+            .with_metrics_token(None)
+            .unwrap();
+        assert!(!without.reads_metrics(METRICS));
+        assert!(AdminAuth::from_tokens(CURRENT, None)
+            .with_metrics_token(Some("short"))
+            .is_err());
     }
 
     #[test]

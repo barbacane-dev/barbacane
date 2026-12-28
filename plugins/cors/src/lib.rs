@@ -111,21 +111,22 @@ impl Cors {
     /// Add CORS headers to response.
     pub fn on_response(&mut self, mut resp: Response) -> Response {
         let origin = context::get("cors.origin");
+        // The policy decides every CORS header: none the upstream set stays,
+        // which could make the response readable from an origin, or with
+        // credentials, the policy refuses.
+        let upstream_cors: Vec<String> = resp
+            .headers
+            .keys()
+            .filter(|name| name.starts_with("access-control-"))
+            .cloned()
+            .collect();
+        for name in upstream_cors {
+            resp.remove_header(&name);
+        }
         if !self.wildcard_active() && origin.is_none() {
-            // No origin, or a refused one: no CORS header, not even one the
-            // upstream set, which would make the response readable from an
-            // origin the policy refuses.
-            let cors: Vec<String> = resp
-                .headers
-                .keys()
-                .filter(|name| name.starts_with("access-control-"))
-                .cloned()
-                .collect();
-            for name in cors {
-                resp.remove_header(&name);
-            }
-            // The same URL answers an allowed origin with CORS headers, so a
-            // shared cache must not serve this response to one.
+            // No origin, or a refused one: no CORS header. The same URL
+            // answers an allowed origin with CORS headers, so a shared cache
+            // must not serve this response to one.
             vary_on_origin(&mut resp);
             return resp;
         }
@@ -749,6 +750,37 @@ mod tests {
         let resp = cors.on_response(Response::text(200, BTreeMap::new(), ""));
         assert!(!resp.headers.contains_key("access-control-allow-origin"));
         assert_eq!(resp.header_values("vary"), vec!["Origin"]);
+    }
+
+    /// For an allowed origin, the upstream's CORS headers give way to the
+    /// policy's: an upstream `Access-Control-Allow-Credentials: true` does
+    /// not reach the client when the policy does not allow credentials.
+    #[test]
+    fn the_upstream_cors_headers_give_way_to_the_policy() {
+        context::clear();
+        let mut cors = create_test_cors(vec!["https://example.com".to_string()]);
+        match cors.on_request(create_request("GET", Some("https://example.com"))) {
+            Action::Continue(_) => {}
+            _ => panic!("Expected Continue"),
+        }
+        let mut upstream = BTreeMap::new();
+        upstream.insert(
+            "access-control-allow-credentials".to_string(),
+            vec!["true".to_string()],
+        );
+        upstream.insert(
+            "access-control-expose-headers".to_string(),
+            vec!["x-internal-token".to_string()],
+        );
+        let resp = cors.on_response(Response::text(200, upstream, ""));
+        assert_eq!(
+            resp.header_values("access-control-allow-origin"),
+            vec!["https://example.com"]
+        );
+        assert!(!resp
+            .headers
+            .contains_key("access-control-allow-credentials"));
+        assert!(!resp.headers.contains_key("access-control-expose-headers"));
     }
 
     /// A preflight from an unlisted origin is refused.

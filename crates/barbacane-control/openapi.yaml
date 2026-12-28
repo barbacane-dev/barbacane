@@ -11,7 +11,7 @@ info:
     the operation, `413` for a body over the limit, `415` for a body that is
     not `application/json` where JSON is expected, `404` for an unknown path
     and `405` for an unknown method.
-  version: 1.0.1-rc.2
+  version: 1.0.1
   license:
     name: AGPL-3.0-only
     url: https://www.gnu.org/licenses/agpl-3.0.html
@@ -101,10 +101,13 @@ paths:
     get:
       tags: [Health]
       summary: Prometheus metrics
+      security:
+        - adminToken: []
+        - metricsToken: []
       description: |
-        The metrics exposition in OpenMetrics text, which Prometheus reads,
-        behind the admin token like the rest
-        of the API:
+        The metrics exposition in OpenMetrics text, which Prometheus reads.
+        It takes the admin token, or the metrics token, which reads nothing
+        else:
 
         - `barbacane_control_requests_total` (`method`, `route`, `status`):
           requests, labelled with the route template, not the path
@@ -1535,6 +1538,12 @@ components:
       type: http
       scheme: bearer
       description: The control plane's admin token, `BARBACANE_CONTROL_ADMIN_TOKEN`.
+    metricsToken:
+      type: http
+      scheme: bearer
+      description: |
+        The control plane's metrics token, `BARBACANE_CONTROL_METRICS_TOKEN`:
+        it reads `/metrics` and nothing else.
     dataPlaneKey:
       type: http
       scheme: bearer

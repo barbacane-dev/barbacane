@@ -98,10 +98,11 @@ pub struct InstancePool {
     /// instance's calls may use.
     config_scopes: DashMap<InstanceKey, Arc<ConfigScope>>,
 
-    /// Secret references (env://… / file://…) each plugin declares in its config,
-    /// keyed by plugin name. Used to scope `host_get_secret` to a plugin's own
-    /// secrets (WA-3). A plugin absent from this map gets an empty secrets store.
-    secret_refs_by_plugin: HashMap<String, HashSet<String>>,
+    /// Secret references (env://… / file://…) each config names, keyed by the
+    /// config's instance key. `host_get_secret` resolves only the references
+    /// of the instance's own config; a key absent from this map gets an empty
+    /// secrets store.
+    secret_refs: HashMap<InstanceKey, HashSet<String>>,
 
     /// Registry the gateway's metrics go to: plugin telemetry, and pool
     /// endpoint metrics from the host's HTTP calls.
@@ -125,7 +126,7 @@ impl InstancePool {
             snapshots: DashMap::new(),
             configs: DashMap::new(),
             config_scopes: DashMap::new(),
-            secret_refs_by_plugin: HashMap::new(),
+            secret_refs: HashMap::new(),
             plugin_limits: HashMap::new(),
             metrics: None,
         }
@@ -158,7 +159,7 @@ impl InstancePool {
             snapshots: DashMap::new(),
             configs: DashMap::new(),
             config_scopes: DashMap::new(),
-            secret_refs_by_plugin: HashMap::new(),
+            secret_refs: HashMap::new(),
             plugin_limits: HashMap::new(),
             metrics: None,
         }
@@ -171,10 +172,11 @@ impl InstancePool {
         self
     }
 
-    /// Set the per-plugin secret reference scopes (WA-3). Chain after a
-    /// constructor: `InstancePool::with_all_options(..).with_secret_scopes(map)`.
-    pub fn with_secret_scopes(mut self, scopes: HashMap<String, HashSet<String>>) -> Self {
-        self.secret_refs_by_plugin = scopes;
+    /// Set the secret references each config names, by instance key. Chain
+    /// after a constructor:
+    /// `InstancePool::with_all_options(..).with_secret_scopes(map)`.
+    pub fn with_secret_scopes(mut self, scopes: HashMap<InstanceKey, HashSet<String>>) -> Self {
+        self.secret_refs = scopes;
         self
     }
 
@@ -222,15 +224,16 @@ impl InstancePool {
             .get(key)
             .ok_or_else(|| WasmError::ConfigNotRegistered(key.name.clone()))?;
 
-        // Scope host_get_secret to this plugin's own config references (WA-3):
-        // a plugin can resolve the secrets it declares, not another plugin's.
-        let scoped_secrets = self.secrets.as_ref().map(|store| {
-            match self.secret_refs_by_plugin.get(&key.name) {
+        // Scope host_get_secret to this config's own references: an instance
+        // resolves the secrets its config names, not those of another config,
+        // of its plugin or another.
+        let scoped_secrets = self
+            .secrets
+            .as_ref()
+            .map(|store| match self.secret_refs.get(key) {
                 Some(refs) => store.scoped(refs),
-                // Plugin declared no secret references -> empty store (default-deny).
                 None => store.scoped(&HashSet::new()),
-            }
-        });
+            });
 
         // Create a new instance with all options
         let mut instance = PluginInstance::new_with_all_options(
@@ -356,6 +359,68 @@ impl ConfigScope {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `host_get_secret` resolves only the references the instance's own
+    /// config names: another config of the same plugin cannot read them.
+    #[test]
+    fn a_config_resolves_only_its_own_secrets() {
+        let engine = Arc::new(WasmEngine::new().unwrap());
+        let wasm = wat::parse_str(
+            r#"(module
+                (import "barbacane" "host_get_secret" (func $secret (param i32 i32) (result i32)))
+                (memory (export "memory") 1)
+                (data (i32.const 0) "env://ORDERS_KEY")
+                (func (export "alloc") (param i32) (result i32) (i32.const 1024))
+                (func (export "init") (param i32 i32) (result i32) (i32.const 0))
+                (func (export "on_request") (param i32 i32) (result i32)
+                    (call $secret (i32.const 0) (i32.const 16)))
+                (func (export "on_response") (param i32 i32) (result i32) (i32.const 0)))"#,
+        )
+        .unwrap();
+        let module = engine
+            .compile(&wasm, "reader".into(), "1.0.0".into(), false)
+            .unwrap();
+        let store = SecretsStore::from_map(HashMap::from([
+            ("env://ORDERS_KEY".to_string(), "s3cret".to_string()),
+            ("env://USERS_KEY".to_string(), "other".to_string()),
+        ]));
+        let orders = json!({ "key": "s3cret" });
+        let users = json!({ "key": "other" });
+        let (orders_key, users_key) = (
+            InstanceKey::new("reader", &orders),
+            InstanceKey::new("reader", &users),
+        );
+        let pool = InstancePool::with_all_options(
+            engine,
+            PluginLimits::default(),
+            None,
+            Some(store),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .with_secret_scopes(HashMap::from([
+            (
+                orders_key.clone(),
+                HashSet::from(["env://ORDERS_KEY".to_string()]),
+            ),
+            (
+                users_key.clone(),
+                HashSet::from(["env://USERS_KEY".to_string()]),
+            ),
+        ]));
+        pool.register_module(module);
+        pool.register_config(orders_key.clone(), orders.to_string().into_bytes());
+        pool.register_config(users_key.clone(), users.to_string().into_bytes());
+        let read = |key: &InstanceKey| {
+            let mut instance = pool.get_instance(key).unwrap();
+            instance.on_request(b"{}").unwrap()
+        };
+        assert_eq!(read(&orders_key), 6, "its own reference");
+        assert_eq!(read(&users_key), -1, "another config's reference");
+    }
 
     #[test]
     fn a_config_scope_holds_its_strings_and_endpoint_lists() {
