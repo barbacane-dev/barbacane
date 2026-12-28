@@ -6266,15 +6266,18 @@ fn is_websocket_handshake(method: &str, headers: &HashMap<String, String>) -> bo
 /// link to loopback, or any link when `allow_plaintext` is set. The link
 /// carries the data plane's API key in its first frame.
 fn control_plane_link_allowed(url: &str, allow_plaintext: bool) -> Result<(), String> {
-    let Some(rest) = url.strip_prefix("ws://") else {
+    if !url.starts_with("ws://") {
         return Ok(());
-    };
-    let authority = rest.split('/').next().unwrap_or("");
-    let host = authority
-        .rsplit_once(':')
-        .map_or(authority, |(host, _port)| host)
-        .trim_matches(['[', ']']);
-    let loopback = host == "localhost"
+    }
+    // The host the client connects to, as a URL parser reads it: user
+    // information before an `@` is not the host.
+    let parsed = reqwest::Url::parse(url).ok();
+    let host = parsed
+        .as_ref()
+        .and_then(|url| url.host_str())
+        .map(|host| host.trim_start_matches('[').trim_end_matches(']'))
+        .unwrap_or("");
+    let loopback = host.eq_ignore_ascii_case("localhost")
         || host
             .parse::<std::net::IpAddr>()
             .is_ok_and(|ip| ip.is_loopback());
@@ -9081,6 +9084,18 @@ mod trust_boundary_tests {
         assert!(control_plane_link_allowed("ws://control:9090/ws/data-plane", false).is_err());
         assert!(control_plane_link_allowed("ws://10.0.0.5:9090/ws/data-plane", false).is_err());
         assert!(control_plane_link_allowed("ws://control:9090/ws/data-plane", true).is_ok());
+        // The host is what follows user information, not what precedes a
+        // colon in it.
+        assert!(
+            control_plane_link_allowed("ws://localhost:1@cp.example.com/ws/data-plane", false)
+                .is_err()
+        );
+        assert!(
+            control_plane_link_allowed("ws://user@localhost:9090/ws/data-plane", false).is_ok()
+        );
+        assert!(
+            control_plane_link_allowed("ws://localhost.example.com/ws/data-plane", false).is_err()
+        );
     }
 }
 
