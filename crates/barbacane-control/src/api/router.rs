@@ -17,7 +17,7 @@ use tower_http::{
 };
 use uuid::Uuid;
 
-use super::auth::{require_admin, AdminAuth};
+use super::auth::{require_admin, require_metrics_reader, AdminAuth};
 use super::ws::ConnectionManager;
 use super::{
     api_keys, artifacts, compilations, data_planes, health, init, operations, plugins,
@@ -220,9 +220,18 @@ pub fn create_router(
         .route("/projects/{id}/deployment", get(artifacts::get_deployment))
         .route_layer(axum::middleware::from_fn(count_requests));
 
+    // `/metrics`: the admin token, or the metrics token, which reads nothing
+    // else.
+    let metrics = Router::new()
+        .route("/metrics", get(prometheus_metrics))
+        .layer(axum::middleware::from_fn_with_state(
+            admin_auth.clone(),
+            require_metrics_reader,
+        ))
+        .route_layer(axum::middleware::from_fn(count_requests));
+
     // Protected routes: everything else requires the admin bearer token.
     let protected = Router::new()
-        .route("/metrics", get(prometheus_metrics))
         // Init
         .route("/init", post(init::init_project))
         // Specs
@@ -345,6 +354,7 @@ pub fn create_router(
 
     Router::new()
         .merge(public)
+        .merge(metrics)
         .merge(protected)
         // Default request-body ceiling for all routes (upload routes opt into a
         // larger limit via their own inner DefaultBodyLimit layer).

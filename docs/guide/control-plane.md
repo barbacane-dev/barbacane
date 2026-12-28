@@ -163,7 +163,7 @@ Response:
 
 ### Metrics
 
-`GET /metrics` serves Prometheus metrics, behind the admin token like the rest of the API (in a Prometheus scrape configuration, `authorization: { credentials: <token> }`):
+`GET /metrics` serves Prometheus metrics. It takes the admin token, or `BARBACANE_CONTROL_METRICS_TOKEN` when it is set, a token that reads metrics and nothing else, so a scraper need not hold a credential that can deploy (in a Prometheus scrape configuration, `authorization: { credentials: <token> }`):
 
 | Metric | Type | Labels | Description |
 |--------|------|--------|-------------|
@@ -361,6 +361,7 @@ Migrations run on startup; `--migrate=false` skips them.
 | `DATABASE_URL` | PostgreSQL connection string, as `--database-url` takes it |
 | `BARBACANE_CONTROL_ADMIN_TOKEN` | **Required**, at least 32 bytes. Bearer token every API request carries, except `GET /health`, `GET /ready`, `GET /openapi`, `GET /docs` and the data-plane WebSocket, which take none; `GET /artifacts/{id}/download` and `GET /projects/{id}/deployment` take it or a data-plane API key of the project. The server refuses to start without it |
 | `BARBACANE_CONTROL_ADMIN_TOKEN_PREVIOUS` | The token being replaced, accepted during a rotation |
+| `BARBACANE_CONTROL_METRICS_TOKEN` | A token, at least 32 bytes, that reads `GET /metrics` and nothing else; unset, `/metrics` takes the admin token only |
 | `BARBACANE_SIGNING_KEY` | Path to the Ed25519 or ML-DSA-87 key that signs every artifact the control plane compiles; unset, artifacts are built unsigned |
 | `BARBACANE_WAF_RULESET_ROOT` | The folder holding the WAF rule sets specs may name, by absolute path, in `x-barbacane-waf`; unset, a spec that names one fails to compile |
 | `BARBACANE_CONTROL_MAX_SESSIONS` | Most data-plane sessions served at once, registered or registering, as `--max-sessions` sets it; default 1024 |

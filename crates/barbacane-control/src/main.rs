@@ -245,6 +245,13 @@ async fn run_server(
             .ok()
             .as_deref(),
     )
+    .and_then(|auth| {
+        auth.with_metrics_token(
+            std::env::var("BARBACANE_CONTROL_METRICS_TOKEN")
+                .ok()
+                .as_deref(),
+        )
+    })
     .map_err(|e| anyhow::anyhow!(e))?;
 
     // The signing key is read at every compilation; read it now, so a key the
