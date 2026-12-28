@@ -1242,7 +1242,7 @@ impl Gateway {
         // Refusing to start beats starting with a rule set that silently did
         // not load.
         let waf_stage = match waf::WafStage::from_rules(&manifest, waf_rules) {
-            Ok(stage) => stage,
+            Ok(stage) => stage.map(|stage| stage.with_max_request_body(limits.max_body_size)),
             Err(e) => return Err(format!("WAF: {e}")),
         };
         if let Some(stage) = &waf_stage {

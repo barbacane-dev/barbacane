@@ -295,6 +295,7 @@ dependencies = [
  "barbacane-wasm",
  "bytes",
  "clap",
+ "flate2",
  "form_urlencoded",
  "futures-util",
  "hex",
