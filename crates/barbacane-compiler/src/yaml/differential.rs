@@ -153,13 +153,18 @@ pub static KNOWN: &[KnownDivergence] = &[
     },
     KnownDivergence {
         name: "byte order marks starting the stream",
-        reason: "YAML 1.2 lets a byte order mark start the stream; libyaml counts it as a \
-                 column of the first line, so it takes a `---` after it for content and the \
+        reason: "YAML 1.2 lets a byte order mark start the stream, also after its leading \
+                 line breaks; libyaml counts it as a column of its line, so it takes a `---` or \
+                 a `...` after it for content and the \
                  first key for one indented past the keys after it, refusing a block mapping \
                  with more than one key. The shift can change any construct on that line, so \
                  every difference on such a document belongs here",
         example: "\u{feff}a: 1\nb: 2\n",
-        matches: |input, _| input.starts_with('\u{feff}'),
+        matches: |input, _| {
+            input
+                .trim_start_matches(['\n', '\r'])
+                .starts_with('\u{feff}')
+        },
     },
     KnownDivergence {
         name: "block scalars ending the input without a line break",
@@ -183,6 +188,18 @@ pub static KNOWN: &[KnownDivergence] = &[
         },
     },
     KnownDivergence {
+        name: "angle and time tags",
+        reason: "the YAML library the module uses reads `!!radians`, `!!degrees` and `!!time` \
+                 only with a feature the module leaves off, and refuses a node carrying one; \
+                 libyaml keeps the node's scalar as a string, as under any tag it does not \
+                 resolve",
+        example: "a: !!radians 1\n",
+        matches: |_, d| {
+            matches!(d, Difference::OnlyOursFailed { error }
+                if error.contains("requires the `robotics` Cargo feature"))
+        },
+    },
+    KnownDivergence {
         name: "unknown tags on plain scalars",
         reason: "libyaml keeps a plain scalar under a tag it does not resolve (`!!foo 1`, an \
                  empty `!!foo`) as a string; the module ignores the tag and resolves the \
@@ -200,8 +217,9 @@ pub static KNOWN: &[KnownDivergence] = &[
     KnownDivergence {
         name: "core tags on content of another type",
         reason: "YAML 1.2 makes a node tagged `!!int`, `!!float`, `!!bool`, `!!null` or \
-                 `!!binary` whose content is not of that type invalid, as in `!!int 1_000` \
-                 and `!!null a`; libyaml reads it as a string, the module refuses the document",
+                 `!!binary` whose content is not of that type invalid, as in `!!int 1_000`, \
+                 `!!int 0X1F` and `!!null a`; libyaml reads it as a string, the module refuses \
+                 the document",
         example: "!!int :\n",
         matches: |_, d| {
             matches!(d, Difference::OnlyOursFailed { error } if [
@@ -213,6 +231,7 @@ pub static KNOWN: &[KnownDivergence] = &[
                 "invalid floating point",
                 "unexpected value for unit",
                 "Underscores are disabled",
+                "Uppercase radix prefixes are disabled",
                 "unsupported tag `!!",
                 "cannot deserialize tagged scalar into string",
             ]
@@ -375,8 +394,12 @@ pub static KNOWN: &[KnownDivergence] = &[
                  value can replace another empty key's (`{\"\": 1, ! :a}`), also when another \
                  class keeps the module from reading it (`{\"\": 1, ! :!!! a}`), and a quote \
                  after the `:` that the plain scalar takes in can leave the quotes unpaired, so \
-                 that the module refuses the document. With a space after each such `:`, the \
-                 module reads the document as libyaml does",
+                 that the module refuses the document. After a quoted key or a flow \
+                 collection and a comment line, YAML 1.2 takes such a `:` for the value \
+                 indicator, as libyaml does (`{? ''\\n#\\n:b}` is `{\"\": \"b\"}`); the \
+                 module's parser takes it for the start of a plain scalar there too, and \
+                 refuses the document. With a space after each such `:`, the module reads the \
+                 document as libyaml does",
         example: "{!t :a}\n",
         matches: |input, d| {
             input.contains(['{', '['])
@@ -564,7 +587,9 @@ enum Scan {
 /// The byte offset just past each `?` or `:` in `input` that starts a node in a
 /// flow collection and is directly followed by a character other than
 /// whitespace, with the indicator. A `:` right after such a `?`, or on the line
-/// after a comment that ends a plain scalar, starts a node too. Inside a plain
+/// after a comment that ends a plain scalar or follows a quoted scalar or a
+/// flow collection, starts a node too. A `---` or `...` line is a document
+/// marker, not the start of a plain scalar. Inside a plain
 /// or quoted scalar, `?` and `:` are content; outside flow collections, both
 /// parsers read them alike, and a plain scalar holds `,`, `[`, `]`, `{` and `}`,
 /// and a `:` directly before one of them. There, a `?` or `:` directly followed
@@ -575,19 +600,39 @@ fn unspaced_indicators(input: &str) -> Vec<(usize, char)> {
     let mut found = Vec::new();
     let mut scan = Scan::NodeStart;
     let mut depth = 0usize;
+    // A comment came after a quoted scalar or a flow collection in a flow
+    // collection, and nothing but whitespace since.
+    let mut comment_after_node = false;
     let mut i = 0;
     while let Some(&(at, c)) = chars.get(i) {
         let next = chars.get(i + 1).map(|&(_, n)| n);
         let spaced = next.is_none_or(char::is_whitespace);
         let after_whitespace = i == 0 || chars[i - 1].1.is_whitespace();
+        let line_start = i == 0 || matches!(chars[i - 1].1, '\n' | '\r');
+        if line_start && depth == 0 && !matches!(scan, Scan::Quoted(_)) {
+            let marker: String = chars.iter().skip(i).take(3).map(|&(_, c)| c).collect();
+            if (marker == "---" || marker == "...")
+                && chars.get(i + 3).is_none_or(|&(_, c)| c.is_whitespace())
+            {
+                i += 3;
+                scan = Scan::NodeStart;
+                continue;
+            }
+        }
         if c == '#' && after_whitespace && !matches!(scan, Scan::Quoted(_)) {
             while chars.get(i).is_some_and(|&(_, c)| c != '\n' && c != '\r') {
                 i += 1;
             }
-            if !matches!(scan, Scan::AfterNode) {
+            if matches!(scan, Scan::AfterNode) {
+                comment_after_node = depth > 0;
+            } else {
                 scan = Scan::NodeStart;
             }
             continue;
+        }
+        let after_comment = comment_after_node;
+        if !c.is_whitespace() {
+            comment_after_node = false;
         }
         let in_flow = depth > 0;
         match c {
@@ -641,6 +686,10 @@ fn unspaced_indicators(input: &str) -> Vec<(usize, char)> {
                 _ => Scan::Plain,
             },
             Scan::AfterNode => match c {
+                ':' if !spaced && after_comment => {
+                    found.push((at + 1, c));
+                    Scan::NodeStart
+                }
                 ',' | '[' | '{' | ':' => Scan::NodeStart,
                 '\n' | '\r' if !in_flow => Scan::NodeStart,
                 _ => Scan::AfterNode,
@@ -1032,6 +1081,11 @@ mod tests {
         assert_eq!(found("{ #\n?\",<\"}"), ['?']);
         assert_eq!(found("{?m #\n:e}"), ['?', ':']);
         assert_eq!(found("{l,?e\n#\n:b}"), ['?', ':']);
+        // After a comment that follows a quoted key, and after a document marker.
+        assert_eq!(found("{? ''\n#\n:b}"), [':']);
+        assert_eq!(found("{l,?\t!custom '\t5x'\n###\n:b}"), [':']);
+        assert_eq!(found("---\n{?\"}\"}"), ['?']);
+        assert_eq!(found("...\n{?a: 1}"), ['?']);
         // A block-level plain scalar holds flow indicators and quotes, and a
         // `:` before a flow indicator.
         assert_eq!(found("L[': {\"\",! :0}"), [':']);
@@ -1060,6 +1114,9 @@ mod tests {
             "a: x #{?y\n",
             "{a: \"#\" ?x}",
             "a{b: c ?:d\n",
+            "{? ''\n#\n: b}",
+            "{'a' #c\n: b}",
+            "---a\n{?x}",
         ] {
             assert!(found(input).is_empty(), "{input:?}: {:?}", found(input));
         }
