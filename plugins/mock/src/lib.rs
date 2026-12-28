@@ -45,8 +45,9 @@ impl MockDispatcher {
     /// - `{{headers.<name>}}` — request header value
     /// - `{{path_params.<name>}}` — path parameter value
     ///
-    /// Values are encoded for `content_type`: as the inside of a JSON string
-    /// for a JSON media type, as HTML text for any other. Unresolved
+    /// Values are encoded for the response's `Content-Type`, the configured
+    /// header when there is one, else `content_type`: as the inside of a JSON
+    /// string for a JSON media type, as HTML text for any other. Unresolved
     /// placeholders are left as-is.
     pub fn dispatch(&mut self, req: Request) -> Response {
         // `content_type` first: a configured header of that name, in any
@@ -59,7 +60,8 @@ impl MockDispatcher {
         let body = if self.body.is_empty() {
             None
         } else {
-            let encode = if is_json(&self.content_type) {
+            let content_type = resp.header("content-type").unwrap_or_default();
+            let encode = if is_json(content_type) {
                 escape_json
             } else {
                 escape_html
@@ -344,6 +346,24 @@ mod tests {
         let mut plugin = mock("{{path_params.name}}", "text/plain");
         let resp = plugin.dispatch(request_with_name("<svg onload=x>"));
         assert_eq!(resp.body_str(), Some("&lt;svg onload=x&gt;"));
+    }
+
+    /// A configured `Content-Type` header, which replaces `content_type`,
+    /// chooses the encoding too: an HTML page is escaped as HTML, so a value
+    /// cannot leave an attribute.
+    #[test]
+    fn the_sent_content_type_chooses_the_encoding() {
+        let mut plugin: MockDispatcher = serde_json::from_value(serde_json::json!({
+            "body": "<a title=\"{{path_params.name}}\">x</a>",
+            "headers": { "Content-Type": "text/html" },
+        }))
+        .unwrap();
+        let resp = plugin.dispatch(request_with_name("\" onmouseover=\"alert(1)"));
+        assert_eq!(resp.header("content-type"), Some("text/html"));
+        assert_eq!(
+            resp.body_str(),
+            Some("<a title=\"&quot; onmouseover=&quot;alert(1)\">x</a>")
+        );
     }
 
     #[test]
