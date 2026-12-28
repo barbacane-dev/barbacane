@@ -5,8 +5,8 @@ name: Release binaries
 # was built from, a musl binary is statically linked, a glibc binary needs
 # glibc 2.34 at most, and a binary for the runner's own architecture runs.
 # Each Linux target builds on a runner of its architecture; both macOS targets
-# build on one Intel runner. The release calls it; a pull request that changes
-# it runs it too.
+# build on one Apple silicon runner. The release calls it; a pull request that
+# changes it runs it too.
 
 on:
   workflow_call:
@@ -44,11 +44,11 @@ jobs:
             musl: true
           # One job for both: a job that waits too long for a macOS runner is
           # cancelled, so the release needs one macOS runner rather than two.
-          # Intel, because jobs for the Apple silicon runners can queue past
-          # that limit; the Apple silicon binary is cross-compiled.
+          # The repository variable MACOS_RUNNER, when set, names the label of
+          # a self-hosted Apple silicon runner to use instead of macos-15.
           - targets: aarch64-apple-darwin,x86_64-apple-darwin
             artifact: apple-darwin
-            os: macos-15-intel
+            os: ${{ vars.MACOS_RUNNER || 'macos-15' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
