@@ -524,9 +524,38 @@ jobs:
 
   # A version on crates.io cannot be published again, so the crates go out
   # only once the images are scanned, signed and tagged.
+  # The crates Publish Crates publishes, each built from its packaged sources
+  # (dependencies between them resolve to the packaged versions). It runs on
+  # its own runner, which holds no secret: the build scripts and proc macros of
+  # every dependency run here, never on the runner that holds the crates.io
+  # token.
+  package-crates:
+    name: Package Crates
+    needs: [validate-version, validate-changelog, preflight]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.0"
+
+      - name: Package and verify the crates
+        run: >-
+          cargo package --locked
+          -p barbacane-sigv4 -p barbacane-plugin-macros -p barbacane-plugin-sdk
+          -p barbacane-telemetry -p barbacane-wasm -p barbacane-compiler
+          -p barbacane -p barbacane-control
+
   publish-crates:
     name: Publish Crates
-    needs: [validate-version, validate-changelog, preflight, tag-images, approve]
+    needs: [validate-version, validate-changelog, preflight, package-crates, tag-images, approve]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: release
@@ -543,6 +572,8 @@ jobs:
       # Publish in dependency order (leaves first, roots last)
       # Wait between publishes for crates.io index to update
       # Track failures to report at the end
+      # `--no-verify`: Package Crates built them, so no code of a dependency
+      # runs where the token is. cargo reads the token from the environment.
       - name: Publish all crates
         id: publish
         env:
@@ -558,7 +589,7 @@ jobs:
 
             # Capture output and exit code
             set +e
-            OUTPUT=$(cargo publish --locked -p "$crate" --token "$CARGO_REGISTRY_TOKEN" 2>&1)
+            OUTPUT=$(cargo publish --locked --no-verify -p "$crate" 2>&1)
             EXIT_CODE=$?
             set -e
 
