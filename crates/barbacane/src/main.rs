@@ -2627,10 +2627,15 @@ impl Gateway {
         let (mut headers_btree, dropped_headers) =
             filter_request_headers(&operation.allowed_request_headers, headers, self.dev_mode);
         self.metrics.record_request_headers_dropped(dropped_headers);
-        // The WAF reads a response body only as gzip or uncompressed, so the
-        // upstream is not offered the client's other encodings: the HTTP client
-        // asks for gzip and inflates it.
-        if self.waf.is_some() {
+        // The WAF and a middleware that reads bodies read a response body only
+        // as the HTTP client inflates it (gzip, deflate), so the upstream is
+        // not offered the client's other encodings: the client asks for those
+        // and inflates them.
+        let reads_bodies = operation
+            .middlewares
+            .iter()
+            .any(|middleware| self.plugin_pool.body_access(&middleware.name));
+        if self.waf.is_some() || reads_bodies {
             headers_btree.remove("accept-encoding");
         }
         // Extract body separately — it travels via side-channel, not in JSON.
