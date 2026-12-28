@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-28
+
+A patch release of 1.0. It carries the fixes of 1.0.1-rc.2 (see its section, including its upgrade notes), the ones below, and the fixes of two advisories: [GHSA-cv55-5hgx-x42f](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-cv55-5hgx-x42f) (medium) and [GHSA-5wmp-97wx-gxpg](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-5wmp-97wx-gxpg) (low). One weakness of GHSA-5wmp stays: the Kafka egress relay accepts connections from any local process without authentication, until the Kafka client can send SOCKS5 credentials. Run nothing but the gateway on its host or in its container.
+
+The changes since 1.0.1-rc.2 follow.
+
+### Security
+
+- **control plane**: `barbacane_control_requests_total` counts a method outside the standard ones as `OTHER`. A client with no token could add a label series for each made-up method ([GHSA-cv55-5hgx-x42f](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-cv55-5hgx-x42f)).
+- **compiler**: `E1036` refuses a cache on an operation whose `security` names a credential in a header or a cookie that no authentication middleware verifies, unless the cache varies on that header. The cache stored one client's response and served it to every client of the URL ([GHSA-cv55-5hgx-x42f](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-cv55-5hgx-x42f)).
+  > **Upgrade note:** add the authentication plugin that reads the credential, or list its header in the cache's `vary`.
+- **data plane**, **response-transformer**: a route whose chain has a middleware that reads bodies no longer forwards the client's `Accept-Encoding`, so the upstream answers in an encoding the gateway decodes. `response-transformer` refuses a body still encoded when it has fields to remove, with `allow_non_json` or not. A `br` or `zstd` body reached it compressed: a `502`, or with `allow_non_json` the fields it was set to remove passed through ([GHSA-cv55-5hgx-x42f](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-cv55-5hgx-x42f)).
+- **plugin runtime**: a response streamed with `host_http_stream` ends when its client takes no data for 30 seconds. A client that stopped reading held the dispatch's thread, its plugin instance and its place under `--max-requests-in-flight` ([GHSA-cv55-5hgx-x42f](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-cv55-5hgx-x42f)).
+- **release**: the crates are built from their packaged sources on a runner that holds no secret, then published with `cargo publish --no-verify`. The verification build ran with the crates.io token in its environment ([GHSA-cv55-5hgx-x42f](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-cv55-5hgx-x42f)).
+- **control plane**: a deployment's send to a data plane that stops reading gives up after 5 seconds and ends the session; the data plane gets the deployment when it registers again. Such a data plane held the project's deploy lock, and every later deployment of the project ([GHSA-5wmp-97wx-gxpg](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-5wmp-97wx-gxpg)).
+- **control plane**: `BARBACANE_CONTROL_METRICS_TOKEN`, at least 32 bytes, reads `/metrics` and nothing else. `/metrics` took only the admin token, so every scraper held a credential that can deploy ([GHSA-5wmp-97wx-gxpg](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-5wmp-97wx-gxpg)).
+- **cli**: `barbacane control` replaces the control characters of the text it prints, other than line breaks and tabs. A data plane's name or deploy error could carry escape sequences to the terminal ([GHSA-5wmp-97wx-gxpg](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-5wmp-97wx-gxpg)).
+- **data plane**: the guard on a plaintext (`ws://`) control-plane link checks the host the client connects to. `ws://localhost:1@cp.example.com/ws/data-plane` passed as loopback and sent the API key in plaintext to `cp.example.com` ([GHSA-5wmp-97wx-gxpg](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-5wmp-97wx-gxpg)).
+- **waf**: the WAF reads gzip and deflate request bodies decoded, up to `--max-body-size`; the upstream still gets the body as sent. A body in another encoding, one that does not decode, or one that decodes past the limit is unreadable: refused when blocking (rule 200002), recorded in detection-only mode. A compressed body reached the rules undecoded ([GHSA-5wmp-97wx-gxpg](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-5wmp-97wx-gxpg)).
+- **compiler**: a NATS URL with no scheme (`nats.internal:4222`) is plaintext and fails `E1031` without `--allow-plaintext`, as `nats://` does ([GHSA-5wmp-97wx-gxpg](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-5wmp-97wx-gxpg)).
+  > **Upgrade note:** write such a server `tls://`, or compile with `--allow-plaintext`.
+- **plugin runtime**: span names, attribute keys, and the names logged for a plugin (a secret reference, a topic, a subject, a file path) are cut at 256 bytes, and attribute values at 4096, with control characters replaced, as `host_log` writes a message ([GHSA-5wmp-97wx-gxpg](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-5wmp-97wx-gxpg)).
+- **plugin runtime**: a full Kafka or NATS connection cache drops its least recently used connection to make room. It refused every new connection, so one plugin publishing to 256 brokers made the others' publishes to a new broker fail ([GHSA-5wmp-97wx-gxpg](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-5wmp-97wx-gxpg)).
+- **plugin runtime**: `host_get_secret` resolves only the references of the calling instance's own configuration. It resolved those of every configuration of the same plugin, other routes' included ([GHSA-5wmp-97wx-gxpg](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-5wmp-97wx-gxpg)).
+- **cors**: for an allowed origin, every CORS header of the response comes from the policy, and the upstream's are dropped. An upstream's `Access-Control-Allow-Credentials` reached the client whatever `allow_credentials` said ([GHSA-5wmp-97wx-gxpg](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-5wmp-97wx-gxpg)).
+- **mock**: `{{...}}` values are encoded for the `Content-Type` the response is sent with, including one set in `headers`. A body encoded for JSON could be served as `text/html`, with a reflected value running as script ([GHSA-5wmp-97wx-gxpg](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-5wmp-97wx-gxpg)).
+- **docs**: the plugin guide says that randomness drawn in `init` is the same in every instance, and the `s3` guide that `bucket_param` serves every bucket the credentials reach ([GHSA-5wmp-97wx-gxpg](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-5wmp-97wx-gxpg)).
+
 ### Changed
 
 - **ci**: a CI run that passes deletes its build artifacts (the gateway binary and the plugins, about 150 MB), and image builds upload no build record, so CI keeps within the organization's Actions storage. A failed run keeps its build artifacts until they expire, a day later, so its jobs can be rerun.
@@ -1628,7 +1656,8 @@ Headline: AI gateway extensions land — caller-owned model, glob-based dynamic 
 - Comprehensive documentation
 - GitHub Actions CI
 
-[Unreleased]: https://github.com/barbacane-dev/barbacane/compare/v1.0.1-rc.2...HEAD
+[Unreleased]: https://github.com/barbacane-dev/barbacane/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0...v1.0.1
 [1.0.1-rc.2]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0...v1.0.1-rc.2
 [1.0.0]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.13...v1.0.0
 [1.0.0-rc.13]: https://github.com/barbacane-dev/barbacane/compare/v1.0.0-rc.12...v1.0.0-rc.13
