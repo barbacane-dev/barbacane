@@ -247,7 +247,7 @@ pub async fn run(matches: &ArgMatches) -> ExitCode {
     let client = match Client::new(matches) {
         Ok(client) => client,
         Err(failure) => {
-            eprintln!("error: {}", failure.message);
+            eprintln!("error: {}", terminal_safe(&failure.message));
             return ExitCode::from(1);
         }
     };
@@ -274,7 +274,7 @@ pub async fn run(matches: &ArgMatches) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(failure) => {
-            eprintln!("error: {}", failure.message);
+            eprintln!("error: {}", terminal_safe(&failure.message));
             ExitCode::from(1)
         }
     }
@@ -567,7 +567,7 @@ async fn push(client: &Client, args: &ArgMatches, json_output: bool) -> Result<(
         eprintln!(
             "uploaded {} ({}, revision {})",
             file,
-            uploaded["name"].as_str().unwrap_or("?"),
+            terminal_safe(uploaded["name"].as_str().unwrap_or("?")),
             uploaded["revision"]
         );
         spec_ids.push(
@@ -781,14 +781,34 @@ impl Form {
 }
 
 fn print_value(value: &Value, json_output: bool) {
+    print!("{}", rendered(value, json_output));
+}
+
+/// `value` as `print_value` writes it: JSON, which escapes control characters,
+/// or a table whose text is [`terminal_safe`].
+fn rendered(value: &Value, json_output: bool) -> String {
     if json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
-        );
+        let json = serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
+        format!("{json}\n")
     } else {
-        print!("{}", table(value));
+        terminal_safe(&table(value))
     }
+}
+
+/// `text` with every control character other than a line break or a tab
+/// replaced by U+FFFD: what the control plane and its data planes report
+/// (names, errors) cannot move the cursor, rewrite the screen or set the
+/// terminal's title.
+fn terminal_safe(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_control() && c != '\n' && c != '\t' {
+                '\u{fffd}'
+            } else {
+                c
+            }
+        })
+        .collect()
 }
 
 /// A value as a table: a list of objects as rows under their keys, an object
@@ -855,6 +875,25 @@ fn table(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a data plane reports reaches the terminal without its escape
+    /// sequences, carriage returns or C1 controls; line breaks and tabs stay.
+    #[test]
+    fn reported_text_reaches_the_terminal_without_control_characters() {
+        assert_eq!(
+            terminal_safe("dp\u{1b}]0;owned\u{7}\r\u{9b}2Jx\n\ty"),
+            "dp\u{fffd}]0;owned\u{fffd}\u{fffd}\u{fffd}2Jx\n\ty"
+        );
+        let planes = json!([{ "name": "edge\u{1b}[2J", "deploy_error": "bad\rgood" }]);
+        let table = rendered(&planes, false);
+        assert!(
+            !table.chars().any(|c| c.is_control() && c != '\n'),
+            "{table:?}"
+        );
+        assert!(table.contains("edge\u{fffd}[2J"), "{table:?}");
+        // JSON output escapes them itself.
+        assert!(rendered(&planes, true).contains("\\u001b[2J"));
+    }
 
     /// Every command, by resource, as the CLI reference lists them.
     fn markdown_reference() -> String {
