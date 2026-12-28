@@ -1574,6 +1574,45 @@ fn compile_inner(
                 }
             }
 
+            // A cache keys entries by the consumer an authentication middleware
+            // admitted, and stores nothing for a request with `Authorization`.
+            // Without such a middleware, a credential the operation names in
+            // another header or a cookie is not checked, and the cache would
+            // answer one client with another's response unless it varies on
+            // that header (E1036).
+            if let Some(cache_at) = middlewares
+                .iter()
+                .position(|m| caching_plugins.contains(plugin_key(&m.name).as_str()))
+            {
+                let authenticates = middlewares
+                    .iter()
+                    .any(|m| authentication_plugins.contains_key(plugin_key(&m.name).as_str()));
+                let vary: BTreeSet<String> = middlewares[cache_at]
+                    .config
+                    .get("vary")
+                    .and_then(serde_json::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_ascii_lowercase)
+                    .collect();
+                if !authenticates {
+                    if let Some(header) = credential_headers(op, spec)
+                        .into_iter()
+                        .find(|header| !vary.contains(header))
+                    {
+                        return Err(CompileError::CacheAcrossCredentials(format!(
+                            "{location}: '{}' would answer one client's request with the \
+                             response another got: the credential in the header '{header}' \
+                             reaches the upstream with no authentication middleware checking \
+                             it, and the cache does not vary on it. Add the authentication \
+                             plugin that reads it, or list '{header}' in the cache's `vary`",
+                            middlewares[cache_at].name
+                        )));
+                    }
+                }
+            }
+
             // request-transformer may not write an identity header, which acl,
             // cel, the cache and upstreams read as what an auth plugin set
             // (E1056).
@@ -2976,6 +3015,24 @@ fn scheme_header_name(scheme: &crate::spec_parser::SecurityScheme) -> Option<Str
         }
         _ => None,
     }
+}
+
+/// The request headers carrying a credential the operation's `security` names,
+/// in any alternative, lowercase: `cookie` for a key in a cookie, and not
+/// `authorization`, for which the cache stores nothing.
+fn credential_headers(op: &crate::spec_parser::Operation, spec: &ApiSpec) -> BTreeSet<String> {
+    op.security
+        .as_ref()
+        .or(spec.security.as_ref())
+        .map(|reqs| {
+            reqs.iter()
+                .flat_map(|r| r.keys())
+                .filter_map(|name| spec.security_schemes.get(name))
+                .filter_map(scheme_header_name)
+                .filter(|header| header != "authorization")
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Require that an operation running an authentication plugin names the scheme
@@ -5696,6 +5753,82 @@ paths:
         }
         let admitted = compile_with("{ add: { x-gateway: barbacane }, rename: { x-a: x-b } }");
         assert!(admitted.is_ok(), "{admitted:?}");
+    }
+
+    /// A cache on an operation whose credential in a header or a cookie no
+    /// authentication middleware verifies would share one client's response
+    /// with another (E1036); varying on the header, an authentication
+    /// middleware, or a credential in `Authorization` or the query string,
+    /// which the cache keys or skips, compile.
+    #[test]
+    fn a_cache_shared_across_unverified_credentials_is_refused() {
+        let bundle = |name: &str, category: Option<&str>, kind: &str| PluginBundle {
+            name: name.to_string(),
+            version: "1.0.0".to_string(),
+            plugin_type: kind.to_string(),
+            category: category.map(str::to_string),
+            implements: vec![],
+            wasm_bytes: crate::abi::test_module(kind),
+            body_access: false,
+            host_functions: vec![],
+            limits: DeclaredLimits::default(),
+            secret_fields: vec![],
+            config_schema: None,
+            has_manifest: true,
+        };
+        let plugins = vec![
+            bundle("cache", Some(CACHING_CATEGORY), "middleware"),
+            bundle("key-auth", Some(AUTHENTICATION_CATEGORY), "middleware"),
+            bundle("mock", None, "dispatcher"),
+        ];
+        let compile_with = |scheme: &str, chain: &str| {
+            let temp = TempDir::new().unwrap();
+            let spec = format!(
+                r#"openapi: "3.1.0"
+info: {{ title: T, version: "1" }}
+components:
+  securitySchemes:
+    key: {scheme}
+paths:
+  /thing:
+    get:
+      security: [{{ key: [] }}]
+      x-barbacane-middlewares: [{chain}]
+      x-barbacane-dispatch:
+        name: mock
+"#
+            );
+            let spec_path = create_test_spec(temp.path(), "test.yaml", &spec);
+            compile(
+                &[spec_path.as_path()],
+                &plugins,
+                &temp.path().join("artifact.bca"),
+                &CompileOptions::default(),
+            )
+            .map(|_| ())
+        };
+        let header = "{ type: apiKey, in: header, name: X-Api-Key }";
+        let cookie = "{ type: apiKey, in: cookie, name: session }";
+        for scheme in [header, cookie] {
+            let refused = compile_with(scheme, "{name: cache}");
+            assert!(
+                matches!(refused, Err(CompileError::CacheAcrossCredentials(_))),
+                "{scheme}: {refused:?}"
+            );
+            let authenticated = compile_with(scheme, "{name: key-auth}, {name: cache}");
+            assert!(authenticated.is_ok(), "{scheme}: {authenticated:?}");
+        }
+        let varied = compile_with(header, "{name: cache, config: {vary: [x-api-key]}}");
+        assert!(varied.is_ok(), "{varied:?}");
+        let varied = compile_with(cookie, "{name: cache, config: {vary: [Cookie]}}");
+        assert!(varied.is_ok(), "{varied:?}");
+        for scheme in [
+            "{ type: http, scheme: bearer }",
+            "{ type: apiKey, in: query, name: key }",
+        ] {
+            let admitted = compile_with(scheme, "{name: cache}");
+            assert!(admitted.is_ok(), "{scheme}: {admitted:?}");
+        }
     }
 
     /// A cache hit ends the chain before any access decision: an authorization
