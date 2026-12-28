@@ -135,6 +135,10 @@ Origins can be:
 - Wildcard subdomain: `*.example.com` or `https://*.example.com` (matches `https://sub.example.com` and `https://a.b.example.com`, but not `example.com` itself, `evilexample.com` or an `http://` origin). Write `http://*.example.com` to admit plaintext subdomains.
 - Wildcard: `*` (only when `allow_credentials: false`)
 
+### Headers the upstream sets
+
+The policy decides every CORS header of a response: the `Access-Control-*` headers the upstream sets are dropped, so an upstream cannot allow credentials or expose headers the configuration does not.
+
 ### Requests from an origin not in the list
 
 A request whose `Origin` is not allowed, or that sends none, passes through and its response carries no CORS headers, not even ones the upstream set, and `Vary: Origin`, so a cache in front does not serve it to an allowed origin, as the Fetch model has it: the browser refuses the response to the page, and a same-origin request (a browser sends `Origin` on every `POST`) or a non-browser client is unaffected. A preflight from such an origin is refused with `403 Forbidden`, as are preflights asking for a method or a header not in the list.
