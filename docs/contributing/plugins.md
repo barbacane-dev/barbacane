@@ -767,7 +767,11 @@ runs in a new instance whose memory starts from that state. So:
 - whatever `init` builds from the config (parsed rules, compiled patterns) is
   there for every request, without being rebuilt;
 - nothing a request writes reaches another request: each instance is discarded
-  when its request ends, and the next one starts from the state `init` left.
+  when its request ends, and the next one starts from the state `init` left;
+- whatever `init` draws at random is the same in every instance: a generator
+  seeded in `init` gives every request the same sequence. Draw what must be
+  unpredictable (a nonce, a token, a sampling decision) during the request,
+  with `random_get` or a generator seeded there.
 
 A plugin keeps no state between requests. State that must outlive a request
 lives on the host: the rate limiter, the response cache, a context value for
