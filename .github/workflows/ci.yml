@@ -56,6 +56,10 @@ jobs:
               - 'deny.toml'
               - 'about.toml'
               - '.github/workflows/ci.yml'
+              # A release's Preflight requires these jobs to have run on the
+              # tagged commit.
+              - '.github/workflows/release.yml'
+              - '.github/workflows/release-binaries.yml'
               # Tests compare the code with these pages (documented_surface,
               # plugin_schemas, the CLI reference).
               - 'docs/guide/**'
