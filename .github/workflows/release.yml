@@ -213,6 +213,10 @@ jobs:
     timeout-minutes: 90
     # The `release` environment is where the publishing secrets belong.
     environment: release
+    # No build record artifact: nothing reads it, and Actions storage is
+    # shared by every repository.
+    env:
+      DOCKER_BUILD_RECORD_UPLOAD: "false"
     permissions:
       contents: read
       packages: write
