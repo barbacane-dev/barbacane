@@ -1299,6 +1299,10 @@ jobs:
       - fips
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      # To delete the run's build artifacts.
+      actions: write
     steps:
       - name: Fail if any needed job failed or was cancelled
         if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
@@ -1308,6 +1312,24 @@ jobs:
           exit 1
       - name: All gating jobs passed or were skipped
         run: echo "CI gate is green"
+      # About 150 MB of the organization's 500 MB of Actions storage until
+      # they expire. Every job that reads them has passed by now; a failed
+      # run keeps them, so its jobs can be rerun. A fork's token cannot
+      # delete them, which only warns.
+      - name: Delete the build artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          if ! ids=$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts?name=build-artifacts" --jq '.artifacts[].id'); then
+            echo "::warning::could not list the build artifacts"
+            exit 0
+          fi
+          for id in $ids; do
+            gh api -X DELETE "repos/$REPO/actions/artifacts/$id" \
+              || echo "::warning::could not delete artifact $id"
+          done
 
   # A failed run that no pull request shows opens or updates an issue.
   report-failure:

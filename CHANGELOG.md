@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **ci**: a CI run that passes deletes its build artifacts (the gateway binary and the plugins, about 150 MB), and image builds upload no build record, so CI keeps within the organization's Actions storage. A failed run keeps its build artifacts until they expire, a day later, so its jobs can be rerun.
 - **ci**: the FIPS job starts a gateway built with `--features fips` and runs the listener TLS, upstream TLS and `s3` gateway tests against it, and runs the plugin runtime's `random_get` and `host_sha256` tests against the FIPS module; it ran the library unit tests only.
 - **ci**: the `wasm_host_memory` fuzz target, which did nothing, calls each host function a plugin can import with the pointers, lengths and other integers the fuzzer picks, and runs every night with the other targets.
 - **ci**: the nightly `artifact_loader` fuzz run starts from the released artifacts of `tests/fixtures/artifacts`, as `.bca` files and as the tar streams inside them, which the target compresses so that mutations reach the archive's entries; it started from an empty corpus.
