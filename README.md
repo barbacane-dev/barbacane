@@ -176,6 +176,10 @@ cargo bench --workspace
 
 Barbacane is under active development. See [ROADMAP.md](ROADMAP.md) for the roadmap and [CHANGELOG.md](CHANGELOG.md) for release history.
 
+## Security
+
+Report a vulnerability privately, as the [security policy](.github/SECURITY.md) describes; fixes are published as [security advisories](https://github.com/barbacane-dev/barbacane/security/advisories). Barbacane 1.0 was penetration tested in-house before its release: the [method, results and limits](https://docs.barbacane.dev/reference/penetration-test.html) are in the documentation.
+
 ## Contributing
 
 Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
