@@ -77,6 +77,16 @@ fi
 
 # shellcheck disable=SC1090
 source <(cargo llvm-cov show-env --export-prefix)
+# `cargo clean` refuses a target directory without the CACHEDIR.TAG that cargo
+# writes only when it creates the directory, and CI creates it first (build
+# artifacts, cache). Without the clean, objects of an earlier build join the
+# report.
+tag="$CARGO_LLVM_COV_TARGET_DIR/CACHEDIR.TAG"
+if [[ -d "$CARGO_LLVM_COV_TARGET_DIR" && ! -f "$tag" ]]; then
+  printf '%s\n' 'Signature: 8a477f597d28d172789f06886806bc55' \
+    '# This file is a cache directory tag created by cargo.' \
+    '# For information about cache directory tags see https://bford.info/cachedir/' >"$tag"
+fi
 cargo llvm-cov clean --workspace
 
 cargo test --locked --workspace --exclude barbacane-test --lib --bins --tests
