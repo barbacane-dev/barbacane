@@ -58,21 +58,41 @@ async fn openapi_spec() -> impl IntoResponse {
     )
 }
 
-/// One line at INFO for each request that changes something: method, path,
-/// status and the credential it authenticated with (`none` when refused).
-/// Reads and probes stay at the tracing layer's debug level.
-async fn log_mutations(
+/// Whether a request gets a line in the request log: every request that
+/// changes something, and the reads that hand out a project's data (a spec's
+/// source, an artifact, the deployment, the API keys).
+fn audited(method: &Method, path: &str) -> bool {
+    if !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        return true;
+    }
+    if *method == Method::OPTIONS {
+        return false;
+    }
+    let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+    matches!(
+        segments.as_slice(),
+        ["specs", _, "content"]
+            | ["artifacts", _, "download"]
+            | ["projects", _, "deployment"]
+            | ["projects", _, "api-keys"]
+    )
+}
+
+/// One line at INFO for each audited request: method, path, status and the
+/// credential it authenticated with (`none` when refused). Other reads and
+/// probes stay at the tracing layer's debug level.
+async fn log_requests(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
     let response = next.run(req).await;
-    if !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS) {
+    if audited(&method, &path) {
         let actor = response
             .extensions()
             .get::<super::auth::Actor>()
-            .map_or("none", |actor| actor.as_str());
+            .map_or_else(|| "none".to_string(), ToString::to_string);
         tracing::info!(
             %method,
             %path,
@@ -364,7 +384,39 @@ pub fn create_router(
         ))
         // Middleware applied to all routes
         .layer(TraceLayer::new_for_http())
-        .layer(axum::middleware::from_fn(log_mutations))
+        .layer(axum::middleware::from_fn(log_requests))
         .layer(cors_layer())
         .with_state(state)
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use axum::http::Method;
+
+    use super::audited;
+
+    #[test]
+    fn mutations_and_reads_of_a_projects_data_are_audited() {
+        let id = "0b7c6f2e-8d5a-4c1e-9f3b-2a6d8e4c1b9f";
+        for (method, path) in [
+            (Method::POST, "/projects".to_string()),
+            (Method::DELETE, format!("/artifacts/{id}")),
+            (Method::GET, format!("/specs/{id}/content")),
+            (Method::HEAD, format!("/specs/{id}/content")),
+            (Method::GET, format!("/artifacts/{id}/download")),
+            (Method::GET, format!("/projects/{id}/deployment")),
+            (Method::GET, format!("/projects/{id}/api-keys")),
+        ] {
+            assert!(audited(&method, &path), "{method} {path}");
+        }
+        for (method, path) in [
+            (Method::GET, "/health".to_string()),
+            (Method::GET, "/projects".to_string()),
+            (Method::GET, format!("/specs/{id}")),
+            (Method::GET, format!("/artifacts/{id}")),
+            (Method::OPTIONS, format!("/specs/{id}/content")),
+        ] {
+            assert!(!audited(&method, &path), "{method} {path}");
+        }
+    }
 }
