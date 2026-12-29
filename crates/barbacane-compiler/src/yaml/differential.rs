@@ -358,7 +358,9 @@ pub static KNOWN: &[KnownDivergence] = &[
                  replacing one another's values (`{?,?-,!,?:\\n7}`), or a value libyaml reads \
                  that another class keeps the module from reading (`{?\",0\":-}`, or a malformed \
                  tag after the `?` in `[?!a.b!c \"x,y\"]`). With a space \
-                 after each such `?`, the module otherwise reads the document as libyaml does",
+                 after each such `?`, the module otherwise reads the document as libyaml does, \
+                 or as another class describes: spaced, `[?, :0]` has an empty explicit key \
+                 before `,`",
         example: "{?a: 1}\n",
         matches: |input, d| {
             input.contains(['{', '['])
@@ -726,7 +728,8 @@ fn with_spaced_indicators(input: &str) -> Option<String> {
 /// whitespace after them:
 ///
 /// - two values: with those indicators spaced, the module reads libyaml's value
-///   at the pointer, or no longer has a key there that only its reading had
+///   at the pointer, or a value differing from it as another known class
+///   accepts, or no longer has a key there that only its reading had
 ///   (libyaml's side is then `Null`, as `first_difference` reports a key one
 ///   reading lacks); or libyaml's value is under an empty key and the module's
 ///   mapping there has a key `:` or `?:` followed by that value's text, or by
@@ -744,7 +747,19 @@ fn explained_by_unspaced_indicators(input: &str, difference: &Difference) -> boo
         } => {
             let spaced_explains = match crate::yaml::from_str::<Value>(&spaced) {
                 Ok(value) => match value.pointer(pointer) {
-                    Some(value) => value == reference,
+                    Some(value) => first_difference(value, reference, pointer.clone()).is_none_or(
+                        |(pointer, ours, reference)| {
+                            classify(
+                                &spaced,
+                                &Difference::Value {
+                                    pointer,
+                                    ours,
+                                    reference,
+                                },
+                            )
+                            .is_some()
+                        },
+                    ),
                     None => {
                         reference.is_null()
                             && crate::yaml::from_str::<Value>(input)
