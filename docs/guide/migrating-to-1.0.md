@@ -68,7 +68,7 @@ An artifact compiled without a manifest, with `barbacane_compiler::compile` from
 
 ### Secrets
 
-An `env://` reference may not name the data plane's own settings (`BARBACANE_*`); the data plane refuses to load a configuration that does. Put the value in another variable and name that one.
+An `env://` reference may not name the data plane's own settings (`BARBACANE_*`, `OTEL_*`); the data plane refuses to load a configuration that does. Put the value in another variable and name that one.
 
 A field whose value reaches the client, such as a `mock` body, a response header, a `redirect` target or a deny message, no longer takes an `env://` or `file://` reference: compilation fails with `E1076`. The [secrets guide](secrets.md#fields-the-client-receives) lists the fields. Write the value in the spec.
 
