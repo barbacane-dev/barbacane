@@ -105,15 +105,29 @@ Released on 2026-12-21.
 
 Released on 2026-12-22.
 
+### 1.0.1
+
+- [x] **Fixes that break nothing working with 1.0.0** ([milestone](https://github.com/barbacane-dev/barbacane/milestone/4)): two security advisories, and the fixes from the review of 1.0.0 that change no output, metric label or API contract; those that do wait for 1.1.0 ([#599](https://github.com/barbacane-dev/barbacane/issues/599)).
+
+Released on 2026-12-29.
+
 ---
 
 ## Next
 
-After 1.0, prioritised roughly top to bottom. 1.1.0 ([milestone](https://github.com/barbacane-dev/barbacane/milestone/3)) starts with:
+After 1.0, prioritised roughly top to bottom. 1.1.0 ([milestone](https://github.com/barbacane-dev/barbacane/milestone/3)), in order:
 
+- [ ] The behaviour changes held from 1.0.1, each with an upgrade note ([#599](https://github.com/barbacane-dev/barbacane/issues/599)): structured WAF audit records and response-phase WAF metrics, declared plugin limits as caps, a rate-limit entry counted per operation, `s3` range and conditional requests
+- [ ] JWT validation: several trusted issuers, an algorithm allowlist, required claims and the spec's scopes ([#497](https://github.com/barbacane-dev/barbacane/issues/497))
+- [ ] Ed25519 (EdDSA) tokens in `jwt-auth` and `oidc-auth` ([#618](https://github.com/barbacane-dev/barbacane/issues/618))
+- [ ] Security requirements as alternatives: a request that satisfies any one of an operation's requirements is admitted ([#587](https://github.com/barbacane-dev/barbacane/issues/587))
+- [ ] Large `http-upstream` and `s3` responses sent to the client as they arrive ([#616](https://github.com/barbacane-dev/barbacane/issues/616))
+- [ ] The listener's certificate obtained and renewed over ACME (Let's Encrypt) ([#623](https://github.com/barbacane-dev/barbacane/issues/623))
 - [ ] SDK wrappers for the host functions plugins still call directly ([#329](https://github.com/barbacane-dev/barbacane/issues/329))
 - [ ] The test categories still missing: proc-macro, property, chaos and snapshot tests, coverage floors ([#334](https://github.com/barbacane-dev/barbacane/issues/334))
 - [ ] Date and time code on `time` instead of the unmaintained `chrono` ([#400](https://github.com/barbacane-dev/barbacane/issues/400))
+- [ ] Fewer thread crossings per request under load ([#426](https://github.com/barbacane-dev/barbacane/issues/426))
+- [ ] Host cache eviction, DNS per plugin call and spec parsing on the control plane, from the pre-rc.7 review ([#542](https://github.com/barbacane-dev/barbacane/issues/542))
 
 Then:
 
