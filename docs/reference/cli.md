@@ -157,7 +157,7 @@ plugins:
     path: ./plugins/mock.wasm
 ```
 
-All `*.yaml`, `*.yml`, and `*.json` files in the specified folder are compiled. New files added to the folder are picked up on the next reload.
+All `*.yaml`, `*.yml`, and `*.json` files in the specified folder are compiled. New files added to the folder are picked up on the next reload. A file that is a link must resolve inside the folder; one that resolves outside it fails compilation, without being read. `barbacane compile` discovers specs the same way.
 
 Use `--spec` to override the manifest's specs folder with explicit files.
 
