@@ -805,6 +805,8 @@ timeout_ms = 50     # wall-clock budget for one call, in ms
 | Wall clock per call | `timeout_ms` | 100 ms | 10,000 ms |
 | Stack | (not declared) | 1 MiB | |
 
+Each request runs its own instance, so a limit holds per request: the memory all requests in flight may take together is in the CLI reference, under [Requests in flight](../reference/cli.md#requests-in-flight).
+
 A plugin module has one linear memory and at most one table (of up to 10,000
 elements); a module with more fails compilation with `E1045`. The gateway does
 not enable the WebAssembly features that add memories or heaps (multi-memory,
