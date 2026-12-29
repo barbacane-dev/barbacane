@@ -98,15 +98,17 @@ where
     Ok(value.filter(|s| !s.is_empty()))
 }
 
-/// Minimal percent-decoding for query parameter values (RFC 3986).
+/// Minimal percent-decoding for query parameter values (RFC 3986): a `%`
+/// followed by two hex digits is a byte; anything else is kept as written.
 fn percent_decode(input: &str) -> String {
-    let mut out = Vec::with_capacity(input.len());
+    let hex = |b: u8| char::from(b).to_digit(16);
     let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(byte) = u8::from_str_radix(&input[i + 1..i + 3], 16) {
-                out.push(byte);
+            if let (Some(high), Some(low)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((high * 16 + low) as u8);
                 i += 3;
                 continue;
             }
@@ -1327,6 +1329,26 @@ fn current_timestamp() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_escape_cut_short_is_kept_as_written() {
+        assert_eq!(
+            percent_decode("access_token%A\u{e9}"),
+            "access_token%A\u{e9}"
+        );
+        assert_eq!(percent_decode("%\u{e9}\u{e9}"), "%\u{e9}\u{e9}");
+        assert_eq!(percent_decode("%+a"), "%+a");
+        assert_eq!(percent_decode("a%41%2"), "aA%2");
+        assert_eq!(percent_decode("caf%C3%A9"), "caf\u{e9}");
+    }
+
+    #[test]
+    fn a_query_name_whose_escape_is_cut_short_is_forwarded() {
+        let mut req =
+            Request::new("GET", "/x").with_query("access_token%A\u{e9}=x&access_token=t&page=1");
+        remove_query_token(&mut req);
+        assert_eq!(req.query.as_deref(), Some("access_token%A\u{e9}=x&page=1"));
+    }
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 
     /// A fresh instance (each request runs in one) reads the discovery document
