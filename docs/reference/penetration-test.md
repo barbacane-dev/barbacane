@@ -27,7 +27,7 @@ Every attack is an automated test that asserts the safe behaviour, so a failing 
 The scenarios come from four sources:
 
 - **Other products' vulnerabilities:** 345 scenarios from vulnerabilities published for other gateways, proxies and HTTP stacks (among them Envoy, Istio, Pingora, Kong, Apache APISIX, Spring Cloud Gateway, Tyk, KrakenD, Traefik, nginx, HAProxy, Apache httpd, Varnish, and the Go, Node.js and Rust HTTP stacks) and from published research on request smuggling, web cache poisoning and parser differentials. Each scenario was turned into a test (242), judged not to apply to Barbacane's design with a written reason (75), or kept as a deployment consideration (28).
-- **The product's surface:** an inventory of 408 items: listeners and protocols, endpoints outside the spec, request-handling stages, official plugins, spec extensions, CLI commands, configuration, the control plane and connected mode, the plugin host, artifacts, observability outputs and the build. 238 of them have tests.
+- **The product's surface:** an inventory of 408 items: listeners and protocols, endpoints outside the spec, request-handling stages, official plugins, spec extensions, CLI commands, configuration, the control plane and connected mode, the plugin host, artifacts, observability outputs and the build. The campaign tests 293 of them, and Barbacane's own test suite covers 59 more.
 - **Reading the code:** 13 findings came from reading the code during the campaign, and have no test.
 - **Variants of each fix:** after a fix, generated cases check more than the request that found it: path spellings built from escape pieces, the same stalled connections on every listener, and requests abandoned while in flight.
 
@@ -69,7 +69,7 @@ Two findings depend on the upstream or the rule set, not on the gateway, and are
 ## Limits
 
 - **In-house.** The people who built Barbacane tested it. An independent audit brings other eyes and other assumptions; this campaign does not replace one.
-- **Not exhaustive.** 170 of the 408 items of the surface inventory have no test yet, and the scenarios judged not to apply were judged by reading the code.
+- **Not exhaustive.** 31 of the 408 items of the surface inventory have no test yet. Reading the code, not a test, decided the 23 items judged not to be attack surface, the 2 whose behaviour is documented instead of changed, and the 75 scenarios judged not to apply.
 - **Missed findings.** The five findings fixed in 1.0.0-rc.13, the critical one and two high ones among them, were found by a code review of 1.0.0-rc.12, not by the campaign. Tests for their variants were added afterwards; they reproduce the findings on 1.0.0-rc.12 and pass from 1.0.0-rc.13 on.
 - **Four upstreams.** An application on another server or framework can read a request differently from nginx, Express, Tomcat and Flask.
 - **Our scores.** The severities are our CVSS 4.0 scores.
