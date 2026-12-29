@@ -71,8 +71,8 @@ x-barbacane-middlewares:
 
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
-| `add` | object | `{}` | Add or overwrite query parameters. Supports variable interpolation |
-| `remove` | array | `[]` | Remove query parameters by name |
+| `add` | object | `{}` | Add or overwrite query parameters, replacing the client's copies and their bracket spellings (`name[]`, `name[0]`, `name[key]`). Supports variable interpolation |
+| `remove` | array | `[]` | Remove query parameters by name, with their bracket spellings (`name[]`, `name[0]`, `name[key]`), which Express and PHP read as the same parameter |
 | `rename` | object | `{}` | Rename query parameters (old-name to new-name); every copy of a repeated parameter is renamed, where it stands |
 
 #### path
