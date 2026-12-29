@@ -269,7 +269,6 @@ struct VerifyRequest {
 #[derive(Debug, Deserialize)]
 struct JwtHeader {
     alg: String,
-    #[allow(dead_code)]
     #[serde(default)]
     typ: Option<String>,
     #[serde(default)]
@@ -277,6 +276,17 @@ struct JwtHeader {
     /// Extensions the token requires its verifier to understand.
     #[serde(default)]
     crit: Option<serde_json::Value>,
+}
+
+/// Whether `typ` names a JWT made for another use than an access token: a
+/// `<use>+jwt` type other than `at+jwt` (RFC 8725 section 3.11), compared
+/// without case and with or without the `application/` prefix.
+fn typed_for_another_use(typ: Option<&str>) -> bool {
+    typ.is_some_and(|typ| {
+        let typ = typ.trim().to_ascii_lowercase();
+        let typ = typ.strip_prefix("application/").unwrap_or(&typ);
+        typ.ends_with("+jwt") && typ != "at+jwt"
+    })
 }
 
 /// JWT claims.
@@ -362,6 +372,7 @@ enum OidcError {
     UnsupportedAlgorithm(String),
     MissingExpiration,
     UnsupportedCritical,
+    WrongTokenType,
 }
 
 impl OidcError {
@@ -385,6 +396,7 @@ impl OidcError {
             OidcError::UnsupportedAlgorithm(_) => "invalid_token",
             OidcError::MissingExpiration => "invalid_token",
             OidcError::UnsupportedCritical => "invalid_token",
+            OidcError::WrongTokenType => "invalid_token",
         }
     }
 
@@ -411,6 +423,7 @@ impl OidcError {
             OidcError::UnsupportedAlgorithm(_) => "Unsupported algorithm",
             OidcError::MissingExpiration => "Token has no expiration",
             OidcError::UnsupportedCritical => "Token requires an unsupported extension",
+            OidcError::WrongTokenType => "Token is not an access token",
         }
     }
 
@@ -624,10 +637,14 @@ impl OidcAuth {
     }
 
     /// Refuse a header that lists critical extensions, none of which the
-    /// plugin understands (RFC 7515 section 4.1.11), and check its algorithm.
+    /// plugin understands (RFC 7515 section 4.1.11), or that types the token
+    /// for another use, and check its algorithm.
     fn validate_header(&self, header: &JwtHeader) -> Result<(), OidcError> {
         if header.crit.is_some() {
             return Err(OidcError::UnsupportedCritical);
+        }
+        if typed_for_another_use(header.typ.as_deref()) {
+            return Err(OidcError::WrongTokenType);
         }
         self.validate_algorithm(&header.alg)
     }
@@ -2369,6 +2386,39 @@ mod tests {
         ));
         let plain: JwtHeader = serde_json::from_str(r#"{"alg": "RS256"}"#).unwrap();
         assert!(config.validate_header(&plain).is_ok());
+    }
+
+    /// A token typed for another use (a logout token, a security event, a DPoP
+    /// proof) is refused; an access token, typed or not, is not.
+    #[test]
+    fn a_token_typed_for_another_use_is_refused() {
+        let config = create_test_config();
+        for typ in [
+            "logout+jwt",
+            "secevent+jwt",
+            "dpop+jwt",
+            "application/token-introspection+jwt",
+            "Logout+JWT",
+        ] {
+            let header: JwtHeader =
+                serde_json::from_str(&format!(r#"{{"alg": "RS256", "typ": "{typ}"}}"#)).unwrap();
+            assert!(
+                matches!(
+                    config.validate_header(&header),
+                    Err(OidcError::WrongTokenType)
+                ),
+                "{typ}"
+            );
+        }
+        for header in [
+            r#"{"alg": "RS256"}"#,
+            r#"{"alg": "RS256", "typ": "JWT"}"#,
+            r#"{"alg": "RS256", "typ": "at+jwt"}"#,
+            r#"{"alg": "RS256", "typ": "application/at+jwt"}"#,
+        ] {
+            let header: JwtHeader = serde_json::from_str(header).unwrap();
+            assert!(config.validate_header(&header).is_ok(), "{header:?}");
+        }
     }
 
     #[test]
