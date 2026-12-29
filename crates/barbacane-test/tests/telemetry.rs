@@ -453,9 +453,11 @@ async fn a_traced_request_continues_its_trace_upstream_and_is_exported() {
         .step_by(2)
         .map(|i| u8::from_str_radix(&trace_id[i..i + 2], 16).unwrap())
         .collect();
-    let exported = exported_with(&collector, b"barbacane.dispatch.http-upstream").await;
+    // The request span ends after the response, so it may leave in a later
+    // batch than the dispatch span: wait for each.
+    exported_with(&collector, b"barbacane.dispatch.http-upstream").await;
+    let exported = exported_with(&collector, b"GET /items").await;
     assert!(exported.windows(16).any(|w| w == trace_bytes.as_slice()));
-    assert!(exported.windows(10).any(|w| w == b"GET /items"));
 }
 
 /// Any other client's `traceparent` is not continued: the request starts a
