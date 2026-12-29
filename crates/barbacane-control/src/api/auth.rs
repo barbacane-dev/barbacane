@@ -42,20 +42,23 @@ pub fn key_has_scope(scopes: &[String], required: &str) -> bool {
 /// to every administrative operation, so a short one is refused at start.
 pub const MIN_ADMIN_TOKEN_BYTES: usize = 32;
 
-/// Whom a request authenticated as, as the change log names it.
+/// Whom a request authenticated as, as the request log names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Actor {
     /// The current admin token.
     Admin,
     /// The admin token being replaced, during a rotation.
     AdminPreviousToken,
+    /// A data-plane API key, by its id.
+    DataPlaneKey(uuid::Uuid),
 }
 
-impl Actor {
-    pub fn as_str(self) -> &'static str {
+impl std::fmt::Display for Actor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Actor::Admin => "admin",
-            Actor::AdminPreviousToken => "admin-previous-token",
+            Actor::Admin => f.write_str("admin"),
+            Actor::AdminPreviousToken => f.write_str("admin-previous-token"),
+            Actor::DataPlaneKey(id) => write!(f, "data-plane-key:{id}"),
         }
     }
 }
@@ -154,11 +157,6 @@ impl AdminAuth {
             }
         }
         Ok(Self::from_tokens(current, previous))
-    }
-
-    /// Whether `presented` is an acceptable credential under this policy.
-    pub(crate) fn accepts(&self, presented: &str) -> bool {
-        self.identify(presented).is_some()
     }
 
     /// The admin `presented` authenticates as, if any. Every accepted digest
@@ -280,10 +278,14 @@ mod tests {
     #[test]
     fn a_previous_token_is_accepted_during_a_rotation() {
         let auth = AdminAuth::from_tokens(CURRENT, Some(PREVIOUS));
-        assert!(auth.accepts(CURRENT));
-        assert!(auth.accepts(PREVIOUS));
-        assert!(!auth.accepts("some-other-token-of-thirty-two-bytes!!"));
-        assert!(!AdminAuth::from_tokens(CURRENT, None).accepts(PREVIOUS));
+        assert!(auth.identify(CURRENT).is_some());
+        assert!(auth.identify(PREVIOUS).is_some());
+        assert!(!auth
+            .identify("some-other-token-of-thirty-two-bytes!!")
+            .is_some());
+        assert!(!AdminAuth::from_tokens(CURRENT, None)
+            .identify(PREVIOUS)
+            .is_some());
     }
 
     /// The metrics token reads `/metrics` and is no admin token.
@@ -295,7 +297,7 @@ mod tests {
             .unwrap();
         assert!(auth.reads_metrics(METRICS));
         assert!(auth.reads_metrics(CURRENT));
-        assert!(!auth.accepts(METRICS));
+        assert!(!auth.identify(METRICS).is_some());
         assert!(!auth.reads_metrics("some-other-token-of-thirty-two-bytes!!"));
         let without = AdminAuth::from_tokens(CURRENT, None)
             .with_metrics_token(None)
