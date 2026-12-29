@@ -36,6 +36,8 @@ Response ←  [MW 1]  ←  [MW 2]  ←  [MW 3]  ←──────┘
 
 Each entry in the list is an independent plugin instance with its own config and its own runtime state. Barbacane places no uniqueness constraint on the list — a plugin may appear any number of times.
 
+A dispatcher that streams its response through `host_http_stream` sends the status, headers and body to the client as they arrive; no official dispatcher does. The response path then runs once the response is sent: its middlewares see the status and headers, not the body, and nothing they change reaches the client. So a streamed response is not transformed by `response-transformer`, gets no `cors` response headers and is not stored by `cache`, while the metrics and logs written on the response path still record it. The [web application firewall](../waf.md#response-phase-inspection) inspects a streamed response's headers, not its body.
+
 ## Stacking
 
 Any middleware can appear multiple times in a chain. Each entry is executed independently; there is no name-based deduplication, no "second entry wins" — every entry runs, in the order you wrote it.
