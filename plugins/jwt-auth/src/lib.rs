@@ -99,7 +99,6 @@ fn default_clock_skew() -> u64 {
 #[derive(Debug, Deserialize)]
 struct JwtHeader {
     alg: String,
-    #[allow(dead_code)]
     #[serde(default)]
     typ: Option<String>,
     #[allow(dead_code)]
@@ -109,6 +108,17 @@ struct JwtHeader {
     /// section 4.1.11); the plugin understands none.
     #[serde(default)]
     crit: Option<serde_json::Value>,
+}
+
+/// Whether `typ` names a JWT made for another use than an access token: a
+/// `<use>+jwt` type other than `at+jwt` (RFC 8725 section 3.11), compared
+/// without case and with or without the `application/` prefix.
+fn typed_for_another_use(typ: Option<&str>) -> bool {
+    typ.is_some_and(|typ| {
+        let typ = typ.trim().to_ascii_lowercase();
+        let typ = typ.strip_prefix("application/").unwrap_or(&typ);
+        typ.ends_with("+jwt") && typ != "at+jwt"
+    })
 }
 
 /// JWT claims (registered claims + extra for custom claims like groups).
@@ -164,6 +174,7 @@ enum JwtError {
     SignatureInvalid,
     MissingExpiration,
     UnsupportedCritical,
+    WrongTokenType,
 }
 
 impl JwtError {
@@ -182,6 +193,7 @@ impl JwtError {
             JwtError::SignatureInvalid => "invalid_token",
             JwtError::MissingExpiration => "invalid_token",
             JwtError::UnsupportedCritical => "invalid_token",
+            JwtError::WrongTokenType => "invalid_token",
         }
     }
 
@@ -202,6 +214,7 @@ impl JwtError {
             JwtError::SignatureInvalid => "Token signature verification failed",
             JwtError::MissingExpiration => "Token has no expiration",
             JwtError::UnsupportedCritical => "Token requires an unsupported extension",
+            JwtError::WrongTokenType => "Token is not an access token",
         }
     }
 }
@@ -334,10 +347,14 @@ impl JwtAuth {
     }
 
     /// Validate the JWT algorithm, and refuse a header that lists critical
-    /// extensions, none of which the plugin understands.
+    /// extensions, none of which the plugin understands, or that types the
+    /// token for another use.
     fn validate_algorithm(&self, header: &JwtHeader) -> Result<(), JwtError> {
         if header.crit.is_some() {
             return Err(JwtError::UnsupportedCritical);
+        }
+        if typed_for_another_use(header.typ.as_deref()) {
+            return Err(JwtError::WrongTokenType);
         }
         match header.alg.as_str() {
             "RS256" | "RS384" | "RS512" | "ES256" | "ES384" | "ML-DSA-44" | "ML-DSA-65"
@@ -1518,6 +1535,39 @@ mod required_claims_tests {
         }
         let plain: JwtHeader = serde_json::from_str(r#"{"alg": "RS256"}"#).unwrap();
         assert!(plugin.validate_algorithm(&plain).is_ok());
+    }
+
+    /// A token typed for another use (a logout token, a security event, a DPoP
+    /// proof) is refused; an access token, typed or not, is not.
+    #[test]
+    fn a_token_typed_for_another_use_is_refused() {
+        let plugin: JwtAuth = serde_json::from_str("{}").unwrap();
+        for typ in [
+            "logout+jwt",
+            "secevent+jwt",
+            "dpop+jwt",
+            "application/token-introspection+jwt",
+            "Logout+JWT",
+        ] {
+            let header: JwtHeader =
+                serde_json::from_str(&format!(r#"{{"alg": "RS256", "typ": "{typ}"}}"#)).unwrap();
+            assert!(
+                matches!(
+                    plugin.validate_algorithm(&header),
+                    Err(JwtError::WrongTokenType)
+                ),
+                "{typ}"
+            );
+        }
+        for header in [
+            r#"{"alg": "RS256"}"#,
+            r#"{"alg": "RS256", "typ": "JWT"}"#,
+            r#"{"alg": "RS256", "typ": "at+jwt"}"#,
+            r#"{"alg": "RS256", "typ": "application/at+jwt"}"#,
+        ] {
+            let header: JwtHeader = serde_json::from_str(header).unwrap();
+            assert!(plugin.validate_algorithm(&header).is_ok(), "{header:?}");
+        }
     }
 }
 
