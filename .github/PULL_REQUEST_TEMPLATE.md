@@ -45,6 +45,7 @@ Describe any specific testing scenarios here.
 - [ ] New and existing tests pass locally
 - [ ] I have updated documentation as needed
 - [ ] My commits are signed off (DCO)
+- [ ] I agree that my contributions to Barbacane in this pull request may also be distributed under the Barbacane Commercial License, including later versions of it, in addition to the GNU AGPLv3 ([why](https://github.com/barbacane-dev/barbacane/blob/main/CONTRIBUTING.md#commercial-license-consent))
 
 ## Additional Notes
 
