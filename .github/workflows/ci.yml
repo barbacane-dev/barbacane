@@ -67,6 +67,8 @@ jobs:
             docs:
               - 'docs/**'
               - 'book.toml'
+              - 'scripts/docs-agent-files.py'
+              - 'plugins/*/config-schema.json'
               - '**/*.rs'
               - '.github/workflows/ci.yml'
             plugins:
@@ -1099,8 +1101,12 @@ jobs:
       - name: Build the book
         run: mdbook build
 
+      - name: Add the files AI agents read
+        run: python3 scripts/docs-agent-files.py
+
       # The links between the book's pages and their anchors. External links
-      # are not fetched.
+      # are not fetched. llms-full.txt is read as plain text, so the example
+      # URLs in its code blocks would count as links.
       - name: Check the book's links
         env:
           LYCHEE_VERSION: 0.24.2
@@ -1112,7 +1118,8 @@ jobs:
             "https://github.com/lycheeverse/lychee/releases/download/lychee-v${LYCHEE_VERSION}/${archive}.tar.gz"
           echo "${LYCHEE_SHA256}  lychee.tar.gz" | sha256sum --check --strict
           tar -xzf lychee.tar.gz "${archive}/lychee"
-          "./${archive}/lychee" --offline --include-fragments --no-progress book/
+          "./${archive}/lychee" --offline --include-fragments --no-progress \
+            --exclude-path 'llms-full\.txt$' book/
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master

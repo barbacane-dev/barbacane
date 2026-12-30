@@ -226,11 +226,12 @@ if $have_vacuum && ($full || touches '^crates/barbacane-control/openapi'); then
     --ruleset crates/barbacane-control/openapi-ruleset.yaml crates/barbacane-control/openapi.yaml
 fi
 
-if $full || touches '^docs/|^book\.toml$'; then
+if $full || touches '^docs/|^book\.toml$|^scripts/docs-agent-files\.py$|^plugins/[^/]+/config-schema\.json$'; then
   if command -v mdbook >/dev/null && command -v lychee >/dev/null; then
     book_links() {
       mdbook build >/dev/null
-      lychee --offline --include-fragments --no-progress book/
+      python3 scripts/docs-agent-files.py >/dev/null
+      lychee --offline --include-fragments --no-progress --exclude-path 'llms-full\.txt$' book/
     }
     step "book and its links" book_links
   else

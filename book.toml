@@ -1,6 +1,6 @@
 [book]
 title = "Barbacane Documentation"
-description = "Documentation for Barbacane, the spec-driven API gateway"
+description = "Documentation for Barbacane, the light, zero-trust API gateway"
 authors = ["Barbacane Contributors"]
 language = "en"
 src = "docs"
