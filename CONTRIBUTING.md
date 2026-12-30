@@ -129,6 +129,16 @@ By making a contribution to this project, I certify that:
     this project or the open source license(s) involved.
 ```
 
+## Commercial License consent
+
+Barbacane is dual-licensed: the GNU AGPLv3, and the [Barbacane Commercial License](COMMERCIAL-LICENSE) for organisations that cannot meet the AGPLv3 terms ([LICENSING.md](LICENSING.md)). The DCO covers the AGPLv3 only, so a contribution also needs your agreement that it may be offered under the Commercial License. Tick the consent box in the pull request template, or write in the pull request:
+
+> I agree that my contributions to Barbacane in this pull request may also be distributed under the Barbacane Commercial License, including later versions of it, in addition to the GNU AGPLv3.
+
+You keep the copyright in your contribution, it stays available under the AGPLv3, and your authorship stays in the history. A pull request without this agreement is not merged.
+
+Contributions that touch only `barbacane-plugin-sdk`, `barbacane-plugin-macros` or `barbacane-sigv4`, which are under MIT or Apache-2.0, need no consent.
+
 ## Project Structure
 
 ```

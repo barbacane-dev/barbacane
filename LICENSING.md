@@ -98,6 +98,12 @@ versions of it, and to distribute the combined work. See the end of
 
 ---
 
+## Contributions
+
+A contribution is accepted when its author agrees that it may be distributed under the Commercial License as well as the AGPLv3: see [Commercial License consent](CONTRIBUTING.md#commercial-license-consent). Contributions to the MIT or Apache-2.0 crates need no such agreement.
+
+---
+
 ## Questions?
 
 If you are unsure which license applies to your use case, reach out at
