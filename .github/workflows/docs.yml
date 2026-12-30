@@ -7,6 +7,7 @@ on:
       - 'docs/**'
       - 'plugins/*/config-schema.json'
       - 'book.toml'
+      - 'scripts/docs-agent-files.py'
       - '.github/workflows/docs.yml'
   workflow_dispatch:
 
@@ -51,6 +52,10 @@ jobs:
             name=$(basename "$(dirname "$schema")")
             cp "$schema" "book/rulesets/schemas/${name}.json"
           done
+
+      # Each page in Markdown, llms.txt and llms-full.txt.
+      - name: Add the files AI agents read
+        run: python3 scripts/docs-agent-files.py
 
       - name: Generate sitemap.xml and robots.txt
         run: |

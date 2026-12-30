@@ -1,6 +1,6 @@
 # Barbacane Documentation
 
-**Barbacane** is a spec-driven API gateway. Define your API using OpenAPI, add Barbacane extensions for routing and middleware, compile to an artifact, and deploy.
+**Barbacane** is the light, zero-trust API gateway. Define your API in OpenAPI or AsyncAPI, add Barbacane extensions for routing and middleware, compile it to an artifact, and deploy it.
 
 ## Why Barbacane?
 

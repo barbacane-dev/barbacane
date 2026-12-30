@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **docs**: every page of docs.barbacane.dev is also served as Markdown at the same path ending in `.md` (`guide/getting-started.md`), and the site root has `llms.txt` (each page and each plugin's configuration schema, with a one-line description) and `llms-full.txt` (every page in one file), for AI agents and coding assistants. Each HTML page has its own description, a canonical link, and links to its Markdown and to `llms.txt`. The docs call Barbacane the light, zero-trust API gateway, as the website does.
+
 ## [1.0.1] - 2026-12-28
 
 A patch release of 1.0. It carries the fixes of 1.0.1-rc.2 (see its section, including its upgrade notes), the ones below, and the fixes of two advisories: [GHSA-cv55-5hgx-x42f](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-cv55-5hgx-x42f) (medium) and [GHSA-5wmp-97wx-gxpg](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-5wmp-97wx-gxpg) (low). One weakness of GHSA-5wmp stays: the Kafka egress relay accepts connections from any local process without authentication, until the Kafka client can send SOCKS5 credentials. Run nothing but the gateway on its host or in its container.

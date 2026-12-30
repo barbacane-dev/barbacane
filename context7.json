@@ -1,0 +1,17 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "Barbacane",
+  "description": "Barbacane is an open-source API gateway written in Rust. It compiles OpenAPI and AsyncAPI specs, extended with x-barbacane-* extensions, into signed artifacts and enforces them on every request: routing, request validation, authentication, authorization, rate limiting, transformation, caching and a WAF, with WebAssembly plugins.",
+  "folders": ["docs"],
+  "excludeFolders": ["docs/theme", "docs/rulesets"],
+  "excludeFiles": ["SUMMARY.md"],
+  "rules": [
+    "The gateway's configuration is the OpenAPI or AsyncAPI spec itself: routing, middlewares and dispatchers are x-barbacane-* extensions in the spec, not a separate configuration file.",
+    "Every operation needs an x-barbacane-dispatch extension. Compile the spec with `barbacane compile` and serve the artifact with `barbacane serve`.",
+    "A plugin's config is checked at compile time against the plugin's JSON Schema, published at https://docs.barbacane.dev/rulesets/schemas/<plugin>.json.",
+    "Reference secrets as env://NAME or file://path instead of writing their values in the spec.",
+    "Plaintext upstream URLs (http://, ws://, nats://) fail compilation with E1031 unless the spec is compiled with --allow-plaintext.",
+    "`barbacane serve` requires a signed artifact and BARBACANE_TRUSTED_PUBKEY; --allow-unsigned is for a first try only.",
+    "Barbacane 1.0 has no AI gateway, MCP server or web UI: they were removed after 0.12."
+  ]
+}
