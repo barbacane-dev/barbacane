@@ -1,5 +1,7 @@
 {
   "$schema": "https://context7.com/schema/context7.json",
+  "url": "https://context7.com/barbacane-dev/barbacane",
+  "public_key": "pk_VB6TbAoDVmA4jlR63Dg19",
   "projectTitle": "Barbacane",
   "description": "Barbacane is an open-source API gateway written in Rust. It compiles OpenAPI and AsyncAPI specs, extended with x-barbacane-* extensions, into signed artifacts and enforces them on every request: routing, request validation, authentication, authorization, rate limiting, transformation, caching and a WAF, with WebAssembly plugins.",
   "folders": ["docs"],
