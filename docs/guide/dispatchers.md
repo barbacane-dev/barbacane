@@ -626,7 +626,7 @@ x-barbacane-dispatch:
 | `bucket` | string | No | - | Hard-coded bucket name. When set, `bucket_param` is ignored. Use for single-bucket routes like `/assets/{key+}` |
 | `bucket_param` | string | No | `"bucket"` | Name of the path parameter that holds the bucket. The client then chooses the bucket among all those the credentials reach (see below) |
 | `key_param` | string | No | `"key"` | Name of the path parameter that holds the object key |
-| `fallback_key` | string | No | - | Fallback object key for SPA routing. When set, a 404 on a GET or HEAD request triggers a second S3 request, with the same method, for this key (e.g. `index.html`). Query parameters are stripped from the S3 request to avoid SigV4 signature errors |
+| `fallback_key` | string | No | - | Fallback object key for SPA routing. When set, a 403 or 404 on a GET or HEAD request triggers a second S3 request, with the same method, for this key (e.g. `index.html`). Query parameters are stripped from the S3 request to avoid SigV4 signature errors |
 | `query_params` | array | No | `[]` | Query parameters forwarded to S3, by name as the client writes them (e.g. `[versionId]`). They are signed with the gateway's credentials; other query parameters are dropped. Ignored when `fallback_key` is set |
 | `timeout` | number | No | `30` | Request timeout in seconds, at most 60 |
 | `tls` | object | No | - | Client certificate and CA for the endpoint connection, as for [`http-upstream`](#tls-configuration-mtls) (see below) |
@@ -690,7 +690,7 @@ With `S3_CA_FILE=ca.pem`, the endpoint is verified against `$BARBACANE_SECRETS_D
 
 #### SPA Fallback
 
-Set `fallback_key` to serve a default object (typically `index.html`) when S3 returns a 404 on a GET or HEAD request. This enables client-side routing for single-page applications:
+Set `fallback_key` to serve a default object (typically `index.html`) when S3 returns a 403 or 404 on a GET or HEAD request. S3 answers 403 for a missing key when the credentials lack `s3:ListBucket`. This enables client-side routing for single-page applications:
 
 ```yaml
 x-barbacane-dispatch:
@@ -801,14 +801,16 @@ paths:
 |--------|-----------|
 | 400 Bad Request | Missing bucket or key path parameter, a bucket name outside S3's naming rules, or a key with a `.` or `..` segment |
 | 502 Bad Gateway | `host_http_call` failed (network error, endpoint unreachable) |
-| 403 / 404 / 5xx | Passed through transparently from S3 |
+| 206 / 304 / 412 | Passed through from S3, for a request with `Range` or a conditional header |
+| 403 / 404 / 5xx | Passed through transparently from S3, except a 403 or 404 a `fallback_key` answers |
 
 #### Security
 
 - **Credentials**: Use `env://` references so secrets are never baked into spec files or compiled artifacts
 - **Session tokens**: `session_token` takes the token of temporary credentials, read once when the gateway loads the artifact. It is not refreshed: reload the gateway with new credentials before they expire
 - **Query parameters**: only those listed in `query_params` reach S3, signed with the gateway's credentials. By default none does, so a client cannot add `response-content-type` or `response-content-disposition` overrides, a `versionId`, or a subresource such as `acl` to a request the gateway signs
-- **Signing**: All requests are signed with AWS Signature Version 4. The signed headers are `host`, `x-amz-content-sha256`, `x-amz-date`, and `x-amz-security-token` (when a session token is present)
+- **Request headers**: a GET or HEAD forwards the client's `Range`, `If-Match`, `If-None-Match`, `If-Modified-Since` and `If-Unmodified-Since`, so a client can resume a download or revalidate a cached object; an upload forwards `Content-Type`. No other request header reaches S3
+- **Signing**: All requests are signed with AWS Signature Version 4. The signed headers are `host`, `x-amz-content-sha256`, `x-amz-date`, `x-amz-security-token` (when a session token is present), and the forwarded `Range` and conditional headers
 - **Binary objects**: bodies travel as bytes, so images, archives and other binary objects are served as stored
 
 ### ws-upstream
