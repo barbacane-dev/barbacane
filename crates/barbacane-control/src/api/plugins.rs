@@ -71,9 +71,12 @@ pub async fn register_plugin(
                 let text = field.text().await.map_err(|e| {
                     ProblemDetails::bad_request(format!("Invalid capabilities: {}", e))
                 })?;
-                capabilities = Some(serde_json::from_str(&text).map_err(|e| {
-                    ProblemDetails::bad_request(format!("Invalid capabilities JSON: {}", e))
-                })?);
+                let names: Vec<String> = serde_json::from_str(&text).map_err(|e| {
+                    ProblemDetails::bad_request(format!(
+                        "Invalid capabilities: a JSON array of strings is expected ({e})"
+                    ))
+                })?;
+                capabilities = Some(serde_json::Value::from(names));
             }
             "config_schema" => {
                 let text = field.text().await.map_err(|e| {
