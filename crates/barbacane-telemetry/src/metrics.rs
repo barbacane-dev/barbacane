@@ -113,6 +113,33 @@ pub struct WafInspectionLabels {
     pub path: String,
 }
 
+/// Labels for the WAF counters and timings recorded once per inspection phase.
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+pub struct WafPhaseLabels {
+    pub method: String,
+    pub path: String,
+    /// `request` (phases 1 and 2) or `response` (phases 3 and 4).
+    pub phase: String,
+}
+
+/// The WAF inspection a sample belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WafPhase {
+    /// Phases 1 and 2: request headers and body.
+    Request,
+    /// Phases 3 and 4: response headers and body.
+    Response,
+}
+
+impl WafPhase {
+    fn as_label(self) -> &'static str {
+        match self {
+            WafPhase::Request => "request",
+            WafPhase::Response => "response",
+        }
+    }
+}
+
 /// Middleware labels.
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 pub struct MiddlewareLabels {
@@ -207,13 +234,13 @@ pub struct MetricsRegistry {
     /// stays at zero when nothing is interrupted, so tuning a rule set before
     /// switching to blocking requires counting matches rather than blocks.
     pub waf_matched_total: Family<WafLabels, Counter>,
-    /// Requests the WAF inspected without interrupting. With
+    /// Inspections the WAF ended without interrupting, by phase. With
     /// `waf_blocked_total` this gives the block rate, which is the number an
     /// operator watches when tuning a rule set.
-    pub waf_allowed_total: Family<WafInspectionLabels, Counter>,
-    /// Time spent inspecting, so the WAF's share of request latency is
-    /// visible rather than inferred.
-    pub waf_duration_seconds: Family<WafInspectionLabels, Histogram>,
+    pub waf_allowed_total: Family<WafPhaseLabels, Counter>,
+    /// Time spent inspecting, by phase, so the WAF's share of request latency
+    /// is visible rather than inferred.
+    pub waf_duration_seconds: Family<WafPhaseLabels, Histogram>,
     /// Responses whose body phase-4 rules did not inspect, because the response
     /// was streamed or its body exceeded `max_response_body`. Response headers
     /// (phase 3) were still inspected; the body was not.
@@ -358,15 +385,15 @@ impl MetricsRegistry {
             waf_blocked_total.clone(),
         );
 
-        let waf_allowed_total = Family::<WafInspectionLabels, Counter>::default();
+        let waf_allowed_total = Family::<WafPhaseLabels, Counter>::default();
         registry.register(
             "barbacane_waf_allowed",
-            "Requests inspected by the web application firewall and allowed",
+            "Requests or responses inspected by the web application firewall and allowed",
             waf_allowed_total.clone(),
         );
 
         let waf_duration_seconds =
-            Family::<WafInspectionLabels, Histogram>::new_with_constructor(|| {
+            Family::<WafPhaseLabels, Histogram>::new_with_constructor(|| {
                 // Inspection with a full rule set runs in hundreds of
                 // microseconds, so the buckets straddle that rather than the
                 // millisecond range a request-level histogram would use.
@@ -379,7 +406,7 @@ impl MetricsRegistry {
             });
         registry.register(
             "barbacane_waf_duration_seconds",
-            "Time spent inspecting a request with the web application firewall",
+            "Time spent inspecting a request or a response with the web application firewall",
             waf_duration_seconds.clone(),
         );
 
@@ -613,18 +640,21 @@ impl MetricsRegistry {
             .inc();
     }
 
-    /// Record a request the WAF inspected and allowed, and how long inspection
-    /// took. Called for blocked requests too, since the time was still spent.
+    /// Record how long one WAF inspection phase took, and count it when it
+    /// allowed the request or response. Called for blocks too, since the time
+    /// was still spent.
     pub fn record_waf_inspection(
         &self,
         method: &str,
         path: &str,
+        phase: WafPhase,
         duration_secs: f64,
         allowed: bool,
     ) {
-        let labels = WafInspectionLabels {
+        let labels = WafPhaseLabels {
             method: method_label(method),
             path: path.to_string(),
+            phase: phase.as_label().to_string(),
         };
         self.waf_duration_seconds
             .get_or_create(&labels)
@@ -944,7 +974,7 @@ mod tests {
             registry.record_request(&method, "/api/users", 404, "users-api", 0.01, 0, 0);
             registry.record_validation_failure(&method, "/api/users", "invalid_body");
             registry.record_waf_match(&method, "/api/users", 942100);
-            registry.record_waf_inspection(&method, "/api/users", 0.001, true);
+            registry.record_waf_inspection(&method, "/api/users", WafPhase::Request, 0.001, true);
             registry.record_deprecated_route(&method, "/api/users", "users-api");
         }
         registry.record_request("QUERY", "/api/users", 200, "users-api", 0.01, 0, 0);

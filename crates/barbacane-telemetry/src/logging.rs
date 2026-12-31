@@ -17,6 +17,9 @@ use tracing_subscriber::{
     EnvFilter, Layer,
 };
 
+/// The tracing target of the WAF's per-transaction audit records.
+pub const WAF_AUDIT_TARGET: &str = "waf.audit";
+
 /// Initialize the logging subsystem.
 ///
 /// Sets up tracing-subscriber with either JSON or pretty format, respecting
@@ -26,13 +29,26 @@ pub fn init_logging(
     config: &TelemetryConfig,
     provider: &SdkTracerProvider,
 ) -> Result<(), TelemetryError> {
-    // Build the env filter from config or RUST_LOG
-    let filter =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(&config.log_level));
+    let directives = std::env::var("RUST_LOG")
+        .ok()
+        .filter(|directives| EnvFilter::try_new(directives).is_ok())
+        .unwrap_or_else(|| config.log_level.clone());
+    let filter = log_filter(&directives);
 
     match config.log_format {
         LogFormat::Json => init_json_logging(filter, provider),
         LogFormat::Pretty => init_pretty_logging(filter, provider),
+    }
+}
+
+/// The filter for `directives` (`RUST_LOG`, else the configured log level),
+/// with the WAF audit target at INFO unless the directives name it: the WAF's
+/// `audit` setting decides which records are written, not the log level.
+fn log_filter(directives: &str) -> EnvFilter {
+    if directives.contains(WAF_AUDIT_TARGET) {
+        EnvFilter::new(directives)
+    } else {
+        EnvFilter::new(format!("{directives},{WAF_AUDIT_TARGET}=info"))
     }
 }
 
@@ -173,6 +189,16 @@ where
         line.insert("level".into(), event.metadata().level().as_str().into());
         line.insert("target".into(), event.metadata().target().into());
         event.record(&mut EventFields(&mut line));
+        if event.metadata().target() == WAF_AUDIT_TARGET {
+            // The audit record's `matches` is a JSON array, written as one.
+            let matches = match line.get("matches") {
+                Some(serde_json::Value::String(text)) => serde_json::from_str(text).ok(),
+                _ => None,
+            };
+            if let Some(matches) = matches {
+                line.insert("matches".into(), matches);
+            }
+        }
         if let Some(scope) = ctx.event_scope() {
             for span in scope {
                 if let Some(fields) = span.extensions().get::<RequestFields>() {
@@ -351,6 +377,68 @@ macro_rules! log_wasm_trap {
 
 #[cfg(test)]
 mod tests {
+
+    /// Lines a JSON subscriber with [`super::log_filter`] writes while `f` runs.
+    fn json_lines(directives: &str, f: impl FnOnce()) -> Vec<serde_json::Value> {
+        use std::sync::{Arc, Mutex};
+        use tracing_subscriber::layer::SubscriberExt;
+        use tracing_subscriber::Layer;
+
+        #[derive(Clone, Default)]
+        struct Buffer(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Buffer {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().expect("buffer").extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let buffer = Buffer::default();
+        let writer = buffer.clone();
+        let layer = tracing_subscriber::fmt::layer()
+            .event_format(super::RequestJson)
+            .with_writer(move || writer.clone())
+            .with_filter(super::log_filter(directives));
+        let subscriber = tracing_subscriber::registry().with(layer);
+        tracing::subscriber::with_default(subscriber, f);
+        let text = String::from_utf8(buffer.0.lock().expect("buffer").clone()).expect("utf-8");
+        text.lines()
+            .map(|line| serde_json::from_str(line).expect("a JSON line"))
+            .collect()
+    }
+
+    /// A WAF audit record is written at the `warn` log level, which drops
+    /// every other INFO event, and its `matches` is a JSON array.
+    #[test]
+    fn a_waf_audit_record_is_written_at_every_log_level_with_its_matches_as_json() {
+        let lines = json_lines("warn", || {
+            tracing::info!(target: "barbacane", "dropped at warn");
+            tracing::info!(
+                target: super::WAF_AUDIT_TARGET,
+                response_status = 403u64,
+                blocked = true,
+                matches = r#"[{"rule_id":942100}]"#,
+                "WAF audit record"
+            );
+        });
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["target"], "waf.audit");
+        assert_eq!(lines[0]["response_status"], 403);
+        assert_eq!(lines[0]["blocked"], true);
+        assert_eq!(lines[0]["matches"][0]["rule_id"], 942100, "{}", lines[0]);
+    }
+
+    /// Directives that name the audit target decide its level.
+    #[test]
+    fn directives_naming_the_waf_audit_target_decide_its_level() {
+        let lines = json_lines("info,waf.audit=off", || {
+            tracing::info!(target: super::WAF_AUDIT_TARGET, "WAF audit record");
+        });
+        assert!(lines.is_empty(), "{lines:?}");
+    }
 
     /// A span exports the attributes the observability guide lists, and not
     /// the tracing layer's defaults: no source file or line, no thread, no
