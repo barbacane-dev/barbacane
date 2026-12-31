@@ -239,13 +239,14 @@ thread_local! {
 /// the key type must match the algorithm family, the key's declared `alg` (if
 /// present) must equal the token's `alg` (RFC 8725), and the key's `use` (if
 /// present) must be `sig` (never an encryption key). An AKP key must declare
-/// its `alg` (RFC 9964).
+/// its `alg` (RFC 9964); an OKP key must be an Ed25519 key (RFC 8037).
 fn key_is_compatible(key: &Jwk, expected_kty: &str, alg: &str) -> bool {
     key.kty == expected_kty
         && match key.alg.as_deref() {
             Some(key_alg) => key_alg == alg,
             None => key.kty != "AKP",
         }
+        && (key.kty != "OKP" || key.crv.as_deref() == Some("Ed25519"))
         && key.use_.as_deref().is_none_or(|u| u == "sig")
 }
 
@@ -636,7 +637,7 @@ impl OidcAuth {
     fn validate_algorithm(&self, alg: &str) -> Result<(), OidcError> {
         match alg {
             "RS256" | "RS384" | "RS512" | "ES256" | "ES384" | "ML-DSA-44" | "ML-DSA-65"
-            | "ML-DSA-87" => Ok(()),
+            | "ML-DSA-87" | "Ed25519" | "EdDSA" => Ok(()),
             "none" | "HS256" | "HS384" | "HS512" => {
                 Err(OidcError::UnsupportedAlgorithm(alg.to_string()))
             }
@@ -871,6 +872,7 @@ impl OidcAuth {
             "RS256" | "RS384" | "RS512" => "RSA",
             "ES256" | "ES384" => "EC",
             "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87" => "AKP",
+            "Ed25519" | "EdDSA" => "OKP",
             _ => return Err(OidcError::UnsupportedAlgorithm(alg.to_string())),
         };
 
@@ -1576,6 +1578,48 @@ mod tests {
             y: None,
             crv: None,
             public: Some("AAAA".to_string()),
+        }
+    }
+
+    fn create_test_jwk_okp(kid: &str, crv: &str) -> Jwk {
+        Jwk {
+            kty: "OKP".to_string(),
+            kid: Some(kid.to_string()),
+            alg: None,
+            use_: Some("sig".to_string()),
+            n: None,
+            e: None,
+            x: Some("11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo".to_string()),
+            y: None,
+            crv: Some(crv.to_string()),
+            public: None,
+        }
+    }
+
+    /// An Ed25519 or EdDSA token selects an OKP key whose `crv` is Ed25519,
+    /// never an Ed448 or X25519 key, nor another key type.
+    #[test]
+    fn find_key_selects_only_an_ed25519_okp_key() {
+        let mut config = create_test_config();
+        config.jwks_cache = Some(JwksCache {
+            keys: vec![
+                create_test_jwk_rsa(),
+                create_test_jwk_okp("ed448", "Ed448"),
+                create_test_jwk_okp("x25519", "X25519"),
+                create_test_jwk_okp("ed25519", "Ed25519"),
+            ],
+            fetched_at: 1000,
+        });
+        for alg in ["Ed25519", "EdDSA"] {
+            assert!(config.validate_algorithm(alg).is_ok(), "{alg}");
+            assert_eq!(
+                config.find_key(None, alg).unwrap().kid.as_deref(),
+                Some("ed25519"),
+                "{alg}"
+            );
+            for kid in ["ed448", "x25519", "test-key-1"] {
+                assert!(config.find_key(Some(kid), alg).is_err(), "{alg} {kid}");
+            }
         }
     }
 
