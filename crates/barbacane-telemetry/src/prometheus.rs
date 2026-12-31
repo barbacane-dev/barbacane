@@ -107,10 +107,15 @@ mod tests {
             method: s(),
             path: s(),
         };
-        registry.waf_allowed_total.get_or_create(&inspection).inc();
+        let phase = WafPhaseLabels {
+            method: s(),
+            path: s(),
+            phase: s(),
+        };
+        registry.waf_allowed_total.get_or_create(&phase).inc();
         registry
             .waf_duration_seconds
-            .get_or_create(&inspection)
+            .get_or_create(&phase)
             .observe(1.0);
         registry
             .waf_response_body_skipped_total

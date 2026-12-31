@@ -64,7 +64,7 @@ const SERVER_HEADER: &str = "barbacane";
 /// bounded — a scanner hitting random URLs cannot create unbounded time-series.
 const UNMATCHED_ROUTE_LABEL: &str = "<unmatched>";
 
-use barbacane_telemetry::MetricsRegistry;
+use barbacane_telemetry::{MetricsRegistry, WafPhase};
 use std::collections::{HashMap, HashSet};
 
 use barbacane_compiler::{
@@ -2283,6 +2283,7 @@ impl Gateway {
                     self.metrics.record_waf_inspection(
                         &method_str,
                         &route_path,
+                        WafPhase::Request,
                         waf_start.elapsed().as_secs_f64(),
                         matches!(decision, waf::WafDecision::Allow),
                     );
@@ -2311,11 +2312,6 @@ impl Gateway {
                         );
                         self.metrics
                             .record_waf_blocked(&method_str, &route_path, rule_id);
-                        self.metrics.record_validation_failure(
-                            &method_str,
-                            &route_path,
-                            "waf_blocked",
-                        );
                         // Run phase 5 so a request-phase block is logged and
                         // correlated the same as one that reached the response.
                         inspection.run_logging();
@@ -3863,24 +3859,34 @@ impl Gateway {
                 .upper()
                 .is_some_and(|n| n as usize <= cap);
 
-        let (decision, response) = if within_cap {
+        let (decision, response, inspection_secs) = if within_cap {
             let (parts, body) = response.into_parts();
             let bytes = body
                 .collect()
                 .await
                 .expect("AnyBody error type is Infallible")
                 .to_bytes();
+            let started = Instant::now();
             let decision = tokio::task::block_in_place(|| {
                 inspection.inspect_response(status, &headers, Some(&bytes))
             });
+            let inspection_secs = started.elapsed().as_secs_f64();
             let rebuilt = Response::from_parts(parts, full_body(bytes));
-            (decision, rebuilt)
+            (decision, rebuilt, inspection_secs)
         } else {
             self.metrics.record_waf_response_body_skipped(method, path);
+            let started = Instant::now();
             let decision =
                 tokio::task::block_in_place(|| inspection.inspect_response(status, &headers, None));
-            (decision, response)
+            (decision, response, started.elapsed().as_secs_f64())
         };
+        self.metrics.record_waf_inspection(
+            method,
+            path,
+            WafPhase::Response,
+            inspection_secs,
+            matches!(decision, waf::WafDecision::Allow),
+        );
 
         // Count only the rules the response phase newly matched; the request
         // phase already counted its own.
@@ -3921,8 +3927,6 @@ impl Gateway {
                 "WAF blocked response"
             );
             self.metrics.record_waf_blocked(method, path, rule_id);
-            self.metrics
-                .record_validation_failure(method, path, "waf_blocked");
             return box_full(self.waf_blocked_response(status, rule_id, &message));
         }
 
@@ -3930,8 +3934,9 @@ impl Gateway {
     }
 
     /// Write a per-transaction WAF audit record, governed by the audit engine
-    /// policy. The record is a structured line on the `waf.audit` tracing
-    /// target so it can be routed to its own sink.
+    /// policy. The record is an INFO event with one field per part on the
+    /// `waf.audit` target, which the log filter keeps at every log level, so it
+    /// can be routed to its own sink.
     #[allow(clippy::too_many_arguments)]
     fn emit_waf_audit(
         &self,
@@ -3955,19 +3960,21 @@ impl Gateway {
             return;
         }
         self.metrics.record_waf_audit(method, path);
-        let record = serde_json::json!({
-            "request_id": request_id,
-            "client_ip": client_ip,
-            "method": method,
-            "path": path,
-            "response_status": response_status,
-            "blocked": blocked_rule_id.is_some(),
-            "blocking_rule_id": blocked_rule_id,
-            "inbound_score": inspection.inbound_score(),
-            "outbound_score": inspection.outbound_score(),
-            "matches": matches,
-        });
-        tracing::info!(target: "waf.audit", audit = %record, "WAF audit record");
+        let matches = serde_json::to_string(&matches).unwrap_or_else(|_| String::from("[]"));
+        tracing::info!(
+            target: barbacane_telemetry::WAF_AUDIT_TARGET,
+            request_id,
+            client_ip,
+            method,
+            path,
+            response_status,
+            blocked = blocked_rule_id.is_some(),
+            blocking_rule_id = blocked_rule_id,
+            inbound_score = inspection.inbound_score(),
+            outbound_score = inspection.outbound_score(),
+            matches = matches.as_str(),
+            "WAF audit record"
+        );
     }
 
     /// Build a 413 Payload Too Large response (RFC 9457). Used when the request

@@ -127,11 +127,24 @@ Phase 4 reads a body uncompressed, or gzip- or deflate-compressed, which the gat
 
 ## Audit logging
 
-The WAF writes one structured record per transaction on the `waf.audit` tracing
-target, carrying the request id, client address, method, path, the rules that
-matched (id, message, logdata, tags, matched variable), the inbound and outbound
-anomaly scores, the verdict, and the response status. Route that target to its
-own sink to feed a SIEM.
+The WAF writes one record per transaction: an INFO event on the `waf.audit`
+tracing target, `"message": "WAF audit record"`, with these fields:
+
+| Field | Value |
+|---|---|
+| `request_id` | The request's id. |
+| `client_ip` | The client address, when known. |
+| `method`, `path` | The request method and the operation's path template. |
+| `response_status` | The status sent: the block's status, or the upstream's. |
+| `blocked` | `true` when the WAF interrupted the transaction. |
+| `blocking_rule_id` | The rule that interrupted it, when `blocked`. |
+| `inbound_score`, `outbound_score` | The anomaly scores. |
+| `matches` | The rules that matched and log, each with `rule_id`, `message`, `data`, `tags` and `matched_var`. A JSON array with `--log-format json`. |
+
+The record is written at every log level, `--log-level warn` and `error`
+included: the `audit` setting below decides which transactions are recorded.
+A `RUST_LOG` directive that names `waf.audit` (`waf.audit=off`) decides its
+level instead. Route that target to its own sink to feed a SIEM.
 
 `audit` controls when a record is written:
 
@@ -186,8 +199,8 @@ Six metrics on the admin endpoint:
 |---|---|
 | `barbacane_waf_matched_total{method,path,rule_id}` | Rules that matched, whether or not the request was blocked. **This is the tuning signal**: a single noisy rule is usually the whole false-positive problem, and this is the only metric that identifies which rule. |
 | `barbacane_waf_blocked_total{method,path,rule_id}` | Requests actually interrupted, by the rule that did it. Zero in detection-only mode. |
-| `barbacane_waf_allowed_total{method,path}` | Requests inspected and allowed. With the above, the block rate. |
-| `barbacane_waf_duration_seconds{method,path}` | Time spent inspecting, so the WAF's share of latency is visible rather than inferred. |
+| `barbacane_waf_allowed_total{method,path,phase}` | Inspections that ended without a block, by `phase`: `request` (phases 1 and 2) or `response` (phases 3 and 4). With the above, the block rate. |
+| `barbacane_waf_duration_seconds{method,path,phase}` | Time spent inspecting, by `phase`, so the WAF's share of latency is visible rather than inferred. |
 | `barbacane_waf_response_body_skipped_total{method,path}` | Responses whose body phase-4 rules did not inspect, because it was streamed or over `max_response_body`. Response headers were still inspected. |
 | `barbacane_waf_audit_total{method,path}` | Per-transaction audit records written, governed by the `audit` policy. |
 

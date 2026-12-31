@@ -344,6 +344,43 @@ async fn a_blocked_request_writes_an_audit_record() {
     );
 }
 
+/// The audit record is written at `--log-level warn`, one JSON field per part,
+/// with `matches` as an array.
+#[tokio::test]
+async fn the_audit_record_is_written_at_the_warn_log_level_with_structured_fields() {
+    let gateway = TestGateway::from_spec_with_args(
+        &fixture("waf.yaml"),
+        &["--log-format", "json", "--log-level", "warn"],
+    )
+    .await
+    .expect("failed to start gateway");
+    let resp = gateway
+        .get("/waf/search?q=1'%20or%20'1'%3D'1")
+        .await
+        .unwrap();
+    assert_eq!(assert_blocked(resp, 403).await, ANOMALY_RULE);
+
+    let line = gateway
+        .log()
+        .wait_for_line("\"WAF audit record\"", std::time::Duration::from_secs(5))
+        .unwrap_or_else(|| panic!("no audit record:\n{}", gateway.log().text()));
+    let json: serde_json::Value =
+        serde_json::from_str(&line[line.find('{').expect("a JSON line")..]).expect("JSON");
+    assert_eq!(json["target"], "waf.audit", "{json}");
+    assert_eq!(json["level"], "INFO", "{json}");
+    assert_eq!(json["path"], "/waf/search", "{json}");
+    assert_eq!(json["response_status"], 403, "{json}");
+    assert_eq!(json["blocked"], true, "{json}");
+    assert_eq!(json["blocking_rule_id"], ANOMALY_RULE, "{json}");
+    assert!(
+        json["inbound_score"].as_i64().is_some_and(|s| s > 0),
+        "{json}"
+    );
+    assert!(json["request_id"].is_string(), "{json}");
+    let matches = json["matches"].as_array().expect("matches is an array");
+    assert!(matches.iter().any(|m| m["rule_id"].is_u64()), "{json}");
+}
+
 #[tokio::test]
 async fn a_clean_request_writes_no_audit_record_by_default() {
     let gateway = blocking_gateway().await;
@@ -602,7 +639,11 @@ async fn an_allowed_request_is_counted_and_timed() {
         sample(
             &body,
             "barbacane_waf_allowed_total",
-            &["path=\"/waf/search\"", "method=\"GET\""]
+            &[
+                "path=\"/waf/search\"",
+                "method=\"GET\"",
+                "phase=\"request\""
+            ]
         ),
         Some(1.0)
     );
@@ -610,10 +651,97 @@ async fn an_allowed_request_is_counted_and_timed() {
         sample(
             &body,
             "barbacane_waf_duration_seconds_count",
-            &["path=\"/waf/search\""]
+            &["path=\"/waf/search\"", "phase=\"request\""]
         ),
         Some(1.0),
         "inspection latency must be observed for every inspected request"
+    );
+}
+
+/// The response phases are counted and timed under `phase="response"`.
+#[tokio::test]
+async fn an_allowed_response_is_counted_and_timed() {
+    let gateway = blocking_gateway().await;
+    assert_eq!(
+        gateway.get("/waf/clean-response").await.unwrap().status(),
+        200
+    );
+
+    let body = metrics(&gateway).await;
+    let path = "path=\"/waf/clean-response\"";
+    assert_eq!(
+        sample(
+            &body,
+            "barbacane_waf_allowed_total",
+            &[path, "phase=\"response\""]
+        ),
+        Some(1.0),
+        "{body}"
+    );
+    assert_eq!(
+        sample(
+            &body,
+            "barbacane_waf_duration_seconds_count",
+            &[path, "phase=\"response\""]
+        ),
+        Some(1.0),
+        "{body}"
+    );
+}
+
+/// A blocked response is timed but not counted as allowed.
+#[tokio::test]
+async fn a_blocked_response_is_timed_and_not_counted_as_allowed() {
+    let gateway = blocking_gateway().await;
+    let resp = gateway.get("/waf/leak-body").await.unwrap();
+    assert_eq!(resp.status(), 403);
+
+    let body = metrics(&gateway).await;
+    let path = "path=\"/waf/leak-body\"";
+    assert_eq!(
+        sample(
+            &body,
+            "barbacane_waf_duration_seconds_count",
+            &[path, "phase=\"response\""]
+        ),
+        Some(1.0),
+        "{body}"
+    );
+    assert!(
+        sample(
+            &body,
+            "barbacane_waf_allowed_total",
+            &[path, "phase=\"response\""]
+        )
+        .is_none(),
+        "{body}"
+    );
+}
+
+/// A WAF block is counted in the WAF's metric only, not as a validation
+/// failure.
+#[tokio::test]
+async fn a_blocked_request_is_not_counted_as_a_validation_failure() {
+    let gateway = blocking_gateway().await;
+    let resp = gateway
+        .get("/waf/search?q=1'%20or%20'1'%3D'1")
+        .await
+        .unwrap();
+    assert_eq!(assert_blocked(resp, 403).await, ANOMALY_RULE);
+
+    let body = metrics(&gateway).await;
+    assert!(
+        sample(
+            &body,
+            "barbacane_waf_blocked_total",
+            &["path=\"/waf/search\""]
+        )
+        .is_some(),
+        "{body}"
+    );
+    assert!(
+        !body.contains("reason=\"waf_blocked\""),
+        "a WAF block is not a validation failure:\n{body}"
     );
 }
 
