@@ -103,6 +103,9 @@ pub fn check_registration(
     if name.is_some_and(|name| name.chars().count() > MAX_NAME_CHARS) {
         return Err("name is too long");
     }
+    if !(metadata.is_object() || metadata.is_null()) {
+        return Err("metadata is not an object");
+    }
     if metadata.to_string().len() > MAX_METADATA_BYTES {
         return Err("metadata is too large");
     }
@@ -314,6 +317,23 @@ mod limit_tests {
         assert!(check_registration("bbk_abc", Some(&"n".repeat(MAX_NAME_CHARS + 1)), &ok).is_err());
         let big = serde_json::json!({ "pad": "x".repeat(MAX_METADATA_BYTES) });
         assert!(check_registration("bbk_abc", None, &big).is_err());
+    }
+
+    /// `metadata` is stored as an object: any other JSON value is refused.
+    #[test]
+    fn registration_metadata_that_is_not_an_object_is_refused() {
+        for metadata in [
+            serde_json::json!([1, 2]),
+            serde_json::json!("text"),
+            serde_json::json!(7),
+            serde_json::json!(true),
+        ] {
+            assert_eq!(
+                check_registration("bbk_abc", None, &metadata),
+                Err("metadata is not an object"),
+                "{metadata}"
+            );
+        }
     }
 
     #[test]
