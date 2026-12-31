@@ -22,17 +22,28 @@ use crate::circuit_breaker::CircuitState;
 use barbacane_plugin_sdk::types::base64_body;
 
 /// TLS configuration for upstream mTLS connections.
+///
+/// An empty path, such as an `env://` reference to an empty variable, is no
+/// path, so one artifact can leave a setting to the deployment.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TlsConfig {
     /// Path to PEM-encoded client certificate.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "non_empty_path")]
     pub client_cert: Option<PathBuf>,
     /// Path to PEM-encoded client private key.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "non_empty_path")]
     pub client_key: Option<PathBuf>,
     /// Path to PEM-encoded CA certificate for server verification.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "non_empty_path")]
     pub ca: Option<PathBuf>,
+}
+
+fn non_empty_path<'de, D>(deserializer: D) -> Result<Option<PathBuf>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let path = Option::<PathBuf>::deserialize(deserializer)?;
+    Ok(path.filter(|p| !p.as_os_str().is_empty()))
 }
 
 impl TlsConfig {
@@ -1546,6 +1557,26 @@ mod tests {
         );
         assert_eq!(tls.client_key, Some(PathBuf::from("/etc/certs/client.key")));
         assert_eq!(tls.ca, Some(PathBuf::from("/etc/certs/ca.crt")));
+    }
+
+    #[test]
+    fn an_empty_tls_path_is_no_setting() {
+        let json = r#"{"client_cert": "", "client_key": "", "ca": ""}"#;
+        let tls: TlsConfig = serde_json::from_str(json).unwrap();
+        assert!(tls.client_cert.is_none());
+        assert!(tls.client_key.is_none());
+        assert!(tls.ca.is_none());
+        assert!(!tls.is_configured());
+    }
+
+    #[test]
+    fn a_client_certificate_with_an_empty_key_is_refused() {
+        let json = r#"{"client_cert": "client.pem", "client_key": ""}"#;
+        let tls: TlsConfig = serde_json::from_str(json).unwrap();
+        assert!(matches!(
+            tls.validate(),
+            Err(TlsConfigError::MissingClientKey)
+        ));
     }
 
     #[test]

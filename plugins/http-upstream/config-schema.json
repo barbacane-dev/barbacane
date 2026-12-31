@@ -55,7 +55,7 @@
     },
     "tls": {
       "type": "object",
-      "description": "TLS settings for the upstream connection. Paths are PEM files under BARBACANE_SECRETS_DIR.",
+      "description": "TLS settings for the upstream connection. Paths are PEM files under BARBACANE_SECRETS_DIR; an empty path, such as an env:// reference to an empty variable, is no setting.",
       "properties": {
         "client_cert": {
           "type": "string",

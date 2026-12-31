@@ -170,6 +170,7 @@ x-barbacane-dispatch:
 - Files are read as `file://` secrets are: from under `BARBACANE_SECRETS_DIR`, with relative paths resolved against it, and never from outside it (after symlinks and `..` are resolved). Without `BARBACANE_SECRETS_DIR`, an upstream with `tls` is unreachable and each request answers 502.
 - `client_cert` and `client_key` go together; the config schema refuses one without the other.
 - With `ca`, the upstream's certificate is verified against that CA only: the built-in roots are not trusted alongside it.
+- A path that resolves to an empty string is no setting. With `ca: env://UPSTREAM_CA` and `UPSTREAM_CA` set to an empty string, the upstream is verified against the built-in roots, so one artifact serves deployments with and without a private CA. An unset variable still stops the gateway at startup, as every `env://` reference does, and an empty path written in the spec fails compilation (`E1023`).
 - Clients are built once per distinct `tls` setting and reused across requests.
 
 ##### Load balancing across endpoints
@@ -628,6 +629,7 @@ x-barbacane-dispatch:
 | `fallback_key` | string | No | - | Fallback object key for SPA routing. When set, a 404 on a GET or HEAD request triggers a second S3 request, with the same method, for this key (e.g. `index.html`). Query parameters are stripped from the S3 request to avoid SigV4 signature errors |
 | `query_params` | array | No | `[]` | Query parameters forwarded to S3, by name as the client writes them (e.g. `[versionId]`). They are signed with the gateway's credentials; other query parameters are dropped. Ignored when `fallback_key` is set |
 | `timeout` | number | No | `30` | Request timeout in seconds, at most 60 |
+| `tls` | object | No | - | Client certificate and CA for the endpoint connection, as for [`http-upstream`](#tls-configuration-mtls) (see below) |
 
 #### URL Styles
 
@@ -666,6 +668,25 @@ Use `{key+}` (greedy wildcard) to capture multi-segment S3 keys containing slash
 ```
 
 `GET /files/uploads/2024/01/report.pdf` → S3 key `2024/01/report.pdf` in bucket `uploads`.
+
+#### Private CA and mutual TLS
+
+An endpoint whose certificate a private CA issued, such as an on-premises MinIO, RustFS or StorageGRID, is verified against that CA with `tls.ca`. `tls` takes the settings of [`http-upstream`](#tls-configuration-mtls) and follows its rules: PEM files under `BARBACANE_SECRETS_DIR`, `client_cert` with `client_key`, and a CA that replaces the built-in roots.
+
+```yaml
+x-barbacane-dispatch:
+  name: s3
+  config:
+    region: us-east-1
+    endpoint: https://grid.internal:10443
+    bucket: uploads
+    access_key_id: env://S3_ACCESS_KEY_ID
+    secret_access_key: env://S3_SECRET_ACCESS_KEY
+    tls:
+      ca: env://S3_CA_FILE
+```
+
+With `S3_CA_FILE=ca.pem`, the endpoint is verified against `$BARBACANE_SECRETS_DIR/ca.pem`. With `S3_CA_FILE` set to an empty string, against the built-in roots, as for an endpoint with a public certificate.
 
 #### SPA Fallback
 
