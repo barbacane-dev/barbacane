@@ -1019,9 +1019,22 @@ fn parse_specs(spec_paths: &[&Path]) -> Result<Vec<(ApiSpec, String, String)>, C
 fn resolve_middlewares(
     global: &[MiddlewareConfig],
     operation: &Option<Vec<MiddlewareConfig>>,
+    operation_id: &str,
 ) -> Vec<MiddlewareConfig> {
+    let root = |m: &MiddlewareConfig| MiddlewareConfig {
+        rate_limit_operation: None,
+        ..m.clone()
+    };
+    let own = |m: &MiddlewareConfig| MiddlewareConfig {
+        rate_limit_operation: m
+            .config
+            .get("policy_name")
+            .is_none()
+            .then(|| operation_id.to_string()),
+        ..m.clone()
+    };
     match operation {
-        None => global.to_vec(),
+        None => global.iter().map(root).collect(),
         Some(op_mw) if op_mw.is_empty() => Vec::new(),
         Some(op_mw) => {
             let op_keys: HashSet<String> = op_mw
@@ -1031,9 +1044,9 @@ fn resolve_middlewares(
             let mut merged: Vec<_> = global
                 .iter()
                 .filter(|m| !op_keys.contains(&crate::manifest::normalize_plugin_name(&m.name)))
-                .cloned()
+                .map(root)
                 .collect();
-            merged.extend(op_mw.iter().filter(|m| m.enabled).cloned());
+            merged.extend(op_mw.iter().filter(|m| m.enabled).map(own));
             merged
         }
     }
@@ -1346,7 +1359,11 @@ fn compile_inner(
                 ))
             })?;
 
-            let mut middlewares = resolve_middlewares(&spec.global_middlewares, &op.middlewares);
+            let mut middlewares = resolve_middlewares(
+                &spec.global_middlewares,
+                &op.middlewares,
+                &format!("{} {}", op.method, op.path),
+            );
 
             // Plaintext HTTP, WebSocket and NATS URLs the dispatcher or a
             // middleware calls, and Kafka brokers without TLS (E1031)
@@ -4354,6 +4371,54 @@ fn rule_id_of(error: &parapet::CompileError) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn entry(name: &str, config: serde_json::Value) -> MiddlewareConfig {
+        MiddlewareConfig {
+            name: name.to_string(),
+            config,
+            enabled: true,
+            rate_limit_operation: None,
+        }
+    }
+
+    /// An operation's own entry keeps its rate-limit counts for that
+    /// operation unless it names a `policy_name`; a root-level entry, and a
+    /// value written in the spec, keep none.
+    #[test]
+    fn an_operation_entry_keeps_its_rate_limit_counts_for_its_operation() {
+        let mut written = entry("cors", serde_json::json!({}));
+        written.rate_limit_operation = Some("GET /elsewhere".to_string());
+        let global = vec![
+            entry("rate-limit", serde_json::json!({"quota": 9})),
+            written,
+        ];
+
+        let inherited = resolve_middlewares(&global, &None, "GET /a");
+        assert!(inherited.iter().all(|m| m.rate_limit_operation.is_none()));
+
+        let own = Some(vec![
+            entry("rate-limit", serde_json::json!({"quota": 1})),
+            entry("ip-restriction", serde_json::json!({})),
+            entry(
+                "rate-limit",
+                serde_json::json!({"quota": 1, "policy_name": "shared"}),
+            ),
+        ]);
+        let chain = resolve_middlewares(&global, &own, "GET /a");
+        let scopes: Vec<(&str, Option<&str>)> = chain
+            .iter()
+            .map(|m| (m.name.as_str(), m.rate_limit_operation.as_deref()))
+            .collect();
+        assert_eq!(
+            scopes,
+            [
+                ("cors", None),
+                ("rate-limit", Some("GET /a")),
+                ("ip-restriction", Some("GET /a")),
+                ("rate-limit", None),
+            ]
+        );
+    }
 
     mod configured_headers {
         use super::*;

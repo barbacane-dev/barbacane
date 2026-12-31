@@ -284,6 +284,14 @@ pub struct MiddlewareConfig {
     /// only `name` and `config`.
     #[serde(default = "enabled_default", skip_serializing_if = "is_enabled")]
     pub enabled: bool,
+    /// In a resolved chain, the operation (`GET /path`) an entry of the
+    /// operation's own `x-barbacane-middlewares` keeps its rate-limit counts
+    /// for. `None` for a root-level entry, which counts every operation it
+    /// covers, and for an entry whose config names a `policy_name`, which
+    /// shares its counts with the entries of the same configuration. The
+    /// compiler sets it; a value in a spec is ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit_operation: Option<String>,
 }
 
 fn enabled_default() -> bool {

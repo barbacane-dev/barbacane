@@ -2763,7 +2763,10 @@ impl Gateway {
             let instance_key = barbacane_wasm::InstanceKey::new(&mw.name, &mw.config);
 
             match self.plugin_pool.get_instance(&instance_key) {
-                Ok(instance) => instances.push(instance),
+                Ok(mut instance) => {
+                    instance.set_rate_limit_operation(mw.rate_limit_operation.as_deref());
+                    instances.push(instance);
+                }
                 Err(e) => {
                     tracing::error!(middleware = %mw.name, error = %e, "failed to get middleware instance");
                     return Err(self.dev_error_response(format_args!(
