@@ -170,7 +170,7 @@ x-barbacane-dispatch:
 - Files are read as `file://` secrets are: from under `BARBACANE_SECRETS_DIR`, with relative paths resolved against it, and never from outside it (after symlinks and `..` are resolved). Without `BARBACANE_SECRETS_DIR`, an upstream with `tls` is unreachable and each request answers 502.
 - `client_cert` and `client_key` go together; the config schema refuses one without the other.
 - With `ca`, the upstream's certificate is verified against that CA only: the built-in roots are not trusted alongside it.
-- An empty path is no setting. With `ca: env://UPSTREAM_CA` and `UPSTREAM_CA` set to an empty string, the upstream is verified against the built-in roots, so one artifact serves deployments with and without a private CA. An unset variable still stops the gateway at startup, as every `env://` reference does.
+- A path that resolves to an empty string is no setting. With `ca: env://UPSTREAM_CA` and `UPSTREAM_CA` set to an empty string, the upstream is verified against the built-in roots, so one artifact serves deployments with and without a private CA. An unset variable still stops the gateway at startup, as every `env://` reference does, and an empty path written in the spec fails compilation (`E1023`).
 - Clients are built once per distinct `tls` setting and reused across requests.
 
 ##### Load balancing across endpoints
