@@ -86,6 +86,7 @@ const schemas = {
       fallback_key: { type: "string" },
       query_params: { type: "array" },
       timeout: { type: "number", maximum: 60 },
+      tls: { type: "object" },
     },
     additionalProperties: false,
   },

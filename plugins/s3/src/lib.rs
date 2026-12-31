@@ -12,7 +12,7 @@
 //! The plugin SDK's `Response` type uses `Option<Vec<u8>>`, so binary
 //! objects (images, PDFs, etc.) are passed through without data loss.
 
-use barbacane_plugin_sdk::http::{HttpError, HttpRequest, HttpResponse};
+use barbacane_plugin_sdk::http::{HttpError, HttpRequest, HttpResponse, TlsSettings};
 use barbacane_plugin_sdk::prelude::*;
 use barbacane_sigv4 as sigv4;
 use serde::Deserialize;
@@ -82,6 +82,10 @@ pub struct S3Dispatcher {
     /// Request timeout in seconds (default: 30).
     #[serde(default = "default_timeout")]
     timeout: f64,
+
+    /// TLS settings: a client certificate for mutual TLS, a CA for the endpoint.
+    #[serde(default)]
+    tls: Option<TlsSettings>,
 }
 
 /// Whether `name` is a valid S3 bucket name: 3 to 63 characters among
@@ -231,6 +235,7 @@ impl S3Dispatcher {
         let mut request =
             HttpRequest::new(method, full_url).timeout_ms((self.timeout * 1000.0) as u64);
         request.headers = headers;
+        request.tls = self.tls.clone();
         request
     }
 
@@ -533,6 +538,7 @@ mod tests {
             fallback_key: None,
             query_params: Vec::new(),
             timeout: 30.0,
+            tls: None,
         }
     }
 
@@ -591,6 +597,48 @@ mod tests {
         assert_eq!(cfg.key_param, "obj");
         assert_eq!(cfg.fallback_key, Some("index.html".to_string()));
         assert_eq!(cfg.timeout, 60.0);
+    }
+
+    #[test]
+    fn tls_settings_travel_with_every_request() {
+        let json = r#"{
+            "access_key_id": "AKIA...",
+            "secret_access_key": "secret",
+            "region": "us-east-1",
+            "endpoint": "https://grid.internal:10443",
+            "bucket": "my-spa",
+            "fallback_key": "index.html",
+            "tls": {"client_cert": "client.pem", "client_key": "client.key", "ca": "ca.pem"}
+        }"#;
+        let mut d: S3Dispatcher = serde_json::from_str(json).expect("deserialize");
+        transport::answer(&[404, 200]);
+        let mut params = BTreeMap::new();
+        params.insert("key".to_string(), "channels/123".to_string());
+        d.dispatch(make_get_request(params));
+        let sent = transport::sent();
+        assert_eq!(sent.len(), 2, "the request and its fallback");
+        for request in sent {
+            let tls = request.tls.expect("tls");
+            assert_eq!(tls.ca.as_deref(), Some("ca.pem"));
+            assert_eq!(tls.client_cert.as_deref(), Some("client.pem"));
+            assert_eq!(tls.client_key.as_deref(), Some("client.key"));
+        }
+    }
+
+    #[test]
+    fn a_request_without_tls_sends_no_tls_field() {
+        let d = make_dispatcher(Some("b"), None);
+        let request = put(&d, None);
+        assert!(request.tls.is_none());
+        let sent = serde_json::to_value(&request).expect("serialize");
+        assert!(sent.get("tls").is_none(), "{sent}");
+    }
+
+    #[test]
+    fn an_unknown_tls_key_is_refused() {
+        let json = r#"{"access_key_id": "a", "secret_access_key": "s", "region": "r",
+            "tls": {"client_crt": "x"}}"#;
+        assert!(serde_json::from_str::<S3Dispatcher>(json).is_err());
     }
 
     #[test]

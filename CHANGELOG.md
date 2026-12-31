@@ -7,7 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **s3**: `tls` sets a CA the endpoint's certificate is verified against, and a client certificate for mutual TLS, with the settings and rules of `http-upstream`'s `tls`. An S3-compatible store whose certificate a private CA issued (MinIO, RustFS, StorageGRID) was unreachable.
+
 ### Changed
+
+- **plugin runtime**: an empty TLS path (`client_cert`, `client_key`, `ca`) is no setting, for `http-upstream`, `s3` and any plugin whose HTTP calls carry `tls`. With `ca: env://UPSTREAM_CA` and `UPSTREAM_CA` set to an empty string, the upstream is verified against the built-in roots, so one artifact serves deployments with and without a private CA. Such a call failed with `502`, the gateway reading the secrets directory as the CA file.
 
 - **docs**: every page of docs.barbacane.dev is also served as Markdown at the same path ending in `.md` (`guide/getting-started.md`), and the site root has `llms.txt` (each page and each plugin's configuration schema, with a one-line description) and `llms-full.txt` (every page in one file), for AI agents and coding assistants. Each HTML page has its own description, a canonical link, and links to its Markdown and to `llms.txt`. The docs call Barbacane the light, zero-trust API gateway, as the website does.
 
