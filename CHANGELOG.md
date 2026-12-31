@@ -7,10 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-31
+
+A minor release of 1.x: certificates from an ACME CA, Ed25519 tokens, `s3` behind a private CA, the behaviour changes held from 1.0.1 ([#599](https://github.com/barbacane-dev/barbacane/issues/599)), each with its upgrade note, and the fixes of one advisory: [GHSA-96mm-mq4h-434g](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-96mm-mq4h-434g) (low). Security fixes are released for the latest minor release only, so 1.0.x users upgrade to 1.1.0.
+
 ### Security
 
-- **opa-authz**: the OPA input's `headers` leave out `Authorization`, `Proxy-Authorization`, `Cookie` and `X-Api-Key` by default; `exclude_headers` sets the list. Every admitted header was sent, so client credentials reached OPA's decision logs and policy bundles.
+- **jwt-auth**, **oidc-auth**: a token whose `typ` is a `<use>+jwt` type other than `at+jwt` is refused with `401` `invalid_token`; a token typed `JWT` or `at+jwt`, or without `typ`, is not refused for its type. A JWT the issuer signed for another use (a back-channel logout token, a security event token, a DPoP proof) passed as an access token ([GHSA-96mm-mq4h-434g](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-96mm-mq4h-434g)).
+- **opa-authz**: the OPA input's `headers` leave out `Authorization`, `Proxy-Authorization`, `Cookie` and `X-Api-Key` by default; `exclude_headers` sets the list. Every admitted header was sent, so client credentials reached OPA's decision logs and policy bundles ([GHSA-96mm-mq4h-434g](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-96mm-mq4h-434g)).
   > **Upgrade note:** a policy reads the caller's identity from `claims`. Set `exclude_headers` to send a header the default leaves out, `[]` for every header.
+- **oidc-auth**: query escapes are decoded by bytes. With `allow_query_token`, a `%` followed by one ASCII byte and a multi-byte character made the plugin trap, and the request answered `500` ([GHSA-96mm-mq4h-434g](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-96mm-mq4h-434g)).
+- **request-transformer**: `querystring.remove` and `add` also take `name[]`, `name[0]` and `name[key]`, which Express (qs) and PHP read as the parameter the rule removes or overwrites. They stayed in the forwarded query ([GHSA-96mm-mq4h-434g](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-96mm-mq4h-434g)).
+- **plugin runtime**: `env://` refuses `OTEL_*`, the data plane's OpenTelemetry settings, as it refuses `BARBACANE_*`. A spec could send the collector's credentials in `OTEL_EXPORTER_OTLP_HEADERS` to an upstream it names ([GHSA-96mm-mq4h-434g](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-96mm-mq4h-434g)).
+  > **Upgrade note:** a configuration that reads an `OTEL_*` variable through `env://` reads a variable of its own instead.
+- **compiler**: a spec the manifest's `specs` folder holds is read only when it resolves inside that folder; a link out of it fails compilation unread. A link to a file outside the project was compiled into the artifact, or had its lines quoted by the parse error ([GHSA-96mm-mq4h-434g](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-96mm-mq4h-434g)).
+  > **Upgrade note:** copy a spec kept elsewhere into the specs folder, or name it with `--spec`.
+- **control plane**: reads of a spec's source, an artifact, a deployment and a project's API keys are logged with the credential that made them, a data-plane key by its id (`data-plane-key:<id>`). Only mutations were logged ([GHSA-96mm-mq4h-434g](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-96mm-mq4h-434g)).
+- **images**: `/tmp` and `/var/tmp` are mode 1777 in the `barbacane` and `barbacane-control` images. `/var/tmp` was 0777, without the sticky bit ([GHSA-96mm-mq4h-434g](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-96mm-mq4h-434g)).
+- **docs**: the CLI reference and the plugin guides give the memory the requests in flight may take, plugin limits included, and how to size `--max-requests-in-flight` and the container for it ([GHSA-96mm-mq4h-434g](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-96mm-mq4h-434g)).
 
 ### Added
 
