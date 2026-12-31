@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **jwt-auth**, **oidc-auth**: tokens signed with Ed25519 verify, under the `alg` `Ed25519` (RFC 9864) or `EdDSA` (RFC 8037), against an `OKP` key whose `crv` is `Ed25519`; `oidc-auth` selects only such keys from a JWKS, and `jwt-auth`'s `public_key_jwk` takes `kty: OKP` with `crv` and `x` ([#618](https://github.com/barbacane-dev/barbacane/issues/618)).
 - **s3**: `tls` sets a CA the endpoint's certificate is verified against, and a client certificate for mutual TLS, with the settings and rules of `http-upstream`'s `tls`. An S3-compatible store whose certificate a private CA issued (MinIO, RustFS, StorageGRID) was unreachable.
 
 ### Changed

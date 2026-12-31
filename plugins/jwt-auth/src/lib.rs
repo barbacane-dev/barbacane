@@ -47,8 +47,9 @@ pub struct JwtAuth {
 
     /// Inline public key as a JWK, used to verify the token signature via the
     /// host `verify_signature` capability. Supports RSA (`RS256/384/512`), EC
-    /// (`ES256/384`) and AKP (`ML-DSA-44/65/87`, RFC 9964) keys. An AKP key
-    /// names its algorithm in `alg`. When set, every token must carry a valid
+    /// (`ES256/384`), AKP (`ML-DSA-44/65/87`, RFC 9964) and OKP (`Ed25519`,
+    /// `EdDSA`, RFC 8037) keys. An AKP key names its algorithm in `alg`; an
+    /// OKP key's `crv` is `Ed25519`. When set, every token must carry a valid
     /// signature under this key.
     #[serde(default)]
     public_key_jwk: Option<Jwk>,
@@ -341,7 +342,7 @@ impl JwtAuth {
         }
         match header.alg.as_str() {
             "RS256" | "RS384" | "RS512" | "ES256" | "ES384" | "ML-DSA-44" | "ML-DSA-65"
-            | "ML-DSA-87" => Ok(()),
+            | "ML-DSA-87" | "Ed25519" | "EdDSA" => Ok(()),
             "none" => Err(JwtError::UnsupportedAlgorithm("none".to_string())),
             "HS256" | "HS384" | "HS512" => {
                 // HMAC algorithms are not recommended for distributed systems
@@ -382,6 +383,7 @@ impl JwtAuth {
             "RS256" | "RS384" | "RS512" => "RSA",
             "ES256" | "ES384" => "EC",
             "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87" => "AKP",
+            "Ed25519" | "EdDSA" => "OKP",
             other => return Err(JwtError::UnsupportedAlgorithm(other.to_string())),
         };
         if jwk.kty != expected_kty {
@@ -1581,5 +1583,62 @@ mod ml_dsa_tests {
         ] {
             assert!(!reaches_the_host(jwk, "ML-DSA-65"), "{why}");
         }
+    }
+}
+
+#[cfg(test)]
+mod ed25519_tests {
+    use super::{JwtAuth, JwtError, JwtHeader, HOST_VERIFY_CALLS};
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+
+    fn header(alg: &str) -> JwtHeader {
+        serde_json::from_str(&format!(r#"{{"alg": "{alg}"}}"#)).unwrap()
+    }
+
+    #[test]
+    fn ed25519_and_eddsa_are_accepted() {
+        let plugin: JwtAuth = serde_json::from_str("{}").unwrap();
+        for alg in ["Ed25519", "EdDSA"] {
+            assert!(plugin.validate_algorithm(&header(alg)).is_ok(), "{alg}");
+        }
+        for alg in ["Ed448", "eddsa", "ED25519"] {
+            assert!(plugin.validate_algorithm(&header(alg)).is_err(), "{alg}");
+        }
+    }
+
+    /// Whether `jwk` lets a token signed with `alg` reach the host, which
+    /// verifies the signature and the key's curve.
+    fn reaches_the_host(jwk: &str, alg: &str) -> bool {
+        let plugin: JwtAuth =
+            serde_json::from_str(&format!(r#"{{"public_key_jwk": {jwk}}}"#)).unwrap();
+        let token = format!(
+            "{}.{}.{}",
+            URL_SAFE_NO_PAD.encode(format!(r#"{{"alg":"{alg}","typ":"JWT"}}"#)),
+            URL_SAFE_NO_PAD.encode(r#"{"sub":"alice"}"#),
+            URL_SAFE_NO_PAD.encode([0u8; 64]),
+        );
+        let parsed = plugin.parse_jwt(&token).unwrap();
+        let before = HOST_VERIFY_CALLS.with(|count| count.get());
+        assert!(matches!(
+            plugin.validate_signature(&parsed),
+            Err(JwtError::SignatureInvalid)
+        ));
+        HOST_VERIFY_CALLS.with(|count| count.get()) > before
+    }
+
+    #[test]
+    fn an_okp_key_verifies_ed25519_and_eddsa_tokens_only() {
+        let okp = r#"{"kty": "OKP", "crv": "Ed25519", "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}"#;
+        assert!(reaches_the_host(okp, "Ed25519"));
+        assert!(reaches_the_host(okp, "EdDSA"));
+        assert!(!reaches_the_host(okp, "ES256"), "an OKP key for ES256");
+        assert!(!reaches_the_host(
+            r#"{"kty": "OKP", "crv": "Ed25519", "alg": "Ed25519", "x": "AAAA"}"#,
+            "EdDSA"
+        ));
+        assert!(!reaches_the_host(
+            r#"{"kty": "EC", "crv": "P-256", "x": "AAAA", "y": "AAAA"}"#,
+            "EdDSA"
+        ));
     }
 }
