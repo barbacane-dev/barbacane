@@ -110,6 +110,7 @@ x-barbacane-middlewares:
 | `timeout` | number | `5` | HTTP request timeout in seconds for OPA calls, at most 60 |
 | `include_body` | boolean | `false` | Include the request body in the OPA input payload |
 | `include_claims` | boolean | `true` | Include parsed `x-auth-claims` header (set by upstream auth plugins) in the OPA input |
+| `exclude_headers` | array | `["authorization", "proxy-authorization", "cookie", "x-api-key"]` | Request headers left out of the OPA input's `headers`, by name in any case. The default keeps credentials out of OPA's decision logs and policy bundles; `[]` sends every header. Add the header of an API key scheme named otherwise |
 | `deny_message` | string | `Authorization denied by policy` | Custom message returned in the 403 response body |
 
 ### OPA input payload
@@ -132,6 +133,7 @@ The plugin POSTs the following JSON to your OPA endpoint:
 
 - `claims` is included only when `include_claims` is `true` and the `x-auth-claims` header contains valid JSON (set by auth plugins like `jwt-auth`, `oauth2-auth`)
 - `body` is included only when `include_body` is `true`
+- `headers` leaves out the headers `exclude_headers` names: by default `Authorization`, `Proxy-Authorization`, `Cookie` and `X-Api-Key`. A policy reads the caller's identity from `claims`, which the authentication middleware verified
 
 ### Decision logic
 

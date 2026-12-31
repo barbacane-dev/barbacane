@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **opa-authz**: the OPA input's `headers` leave out `Authorization`, `Proxy-Authorization`, `Cookie` and `X-Api-Key` by default; `exclude_headers` sets the list. Every admitted header was sent, so client credentials reached OPA's decision logs and policy bundles.
+  > **Upgrade note:** a policy reads the caller's identity from `claims`. Set `exclude_headers` to send a header the default leaves out, `[]` for every header.
+
 ### Added
 
 - **s3**: `tls` sets a CA the endpoint's certificate is verified against, and a client certificate for mutual TLS, with the settings and rules of `http-upstream`'s `tls`. An S3-compatible store whose certificate a private CA issued (MinIO, RustFS, StorageGRID) was unreachable.
