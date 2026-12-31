@@ -157,7 +157,7 @@ plugins:
     path: ./plugins/mock.wasm
 ```
 
-All `*.yaml`, `*.yml`, and `*.json` files in the specified folder are compiled. New files added to the folder are picked up on the next reload.
+All `*.yaml`, `*.yml`, and `*.json` files in the specified folder are compiled. New files added to the folder are picked up on the next reload. A file that is a link must resolve inside the folder; one that resolves outside it fails compilation, without being read. `barbacane compile` discovers specs the same way.
 
 Use `--spec` to override the manifest's specs folder with explicit files.
 
@@ -883,7 +883,7 @@ A WebSocket connection keeps its place while its relay is open. Each connection 
 
 The gateway handles at most `--max-requests-in-flight` requests at once (default 1024), counted across every connection and every HTTP/2 stream, so one client multiplexing streams on few connections cannot exceed it. A request is counted from when its body has been read until its response is sent, a streamed response until the stream ends; a request whose body is still arriving takes no place, and `--keepalive-timeout` bounds how long its body may take. A request past the cap is answered at once with `503`, `Retry-After: 1` and the problem type `urn:barbacane:error:overloaded`, and `barbacane_requests_shed_total` counts it. The gateway keeps a thread for the dispatch of each request it admits, so a request does not wait behind slower upstreams while the cap is not reached.
 
-Each request holds its body, up to `--max-body-size`, and one plugin instance per middleware and dispatcher of its route. Size the cap to the memory those take under your heaviest routes; when the counter climbs under normal load, raise it, or add data planes.
+Each request holds its body, up to `--max-body-size`, and one plugin instance per middleware and dispatcher of its route, whose memory may grow to that plugin's `memory_mib` (16 MiB by default, at most 1 GiB). The gateway bounds no total beyond the cap: requests in flight may take up to `--max-requests-in-flight` times the body size plus the `memory_mib` of every plugin on the heaviest route (a route of three plugins at the default limit: 48 MiB a request). Size the cap and the gateway's memory together, so that the cap's worth of requests to that route fits; a plugin given a higher `memory_mib` raises that bound for every request to its routes. When the counter climbs under normal load, raise the cap, or add data planes.
 
 ### Plugin instance pool
 

@@ -29,7 +29,7 @@ pub enum SecretsError {
     #[error("invalid secret reference: {0}")]
     InvalidReference(String),
 
-    #[error("env://{0} names a setting of the data plane itself (BARBACANE_*), which a configuration may not read")]
+    #[error("env://{0} names a setting of the data plane itself (BARBACANE_*, OTEL_*), which a configuration may not read")]
     OwnSetting(String),
 }
 
@@ -135,15 +135,16 @@ pub fn is_secret_reference(value: &str) -> bool {
 ///
 /// Currently supports:
 /// - `env://VAR_NAME` - Environment variable, other than the data plane's
-///   own settings (`BARBACANE_*`), such as its control-plane key
+///   own settings: `BARBACANE_*`, such as its control-plane key, and
+///   `OTEL_*`, the OpenTelemetry exporter's, such as the collector's
+///   credentials
 /// - `file:///path/to/secret` - File content (trimmed), confined to the
 ///   directory named by `BARBACANE_SECRETS_DIR`
 pub fn resolve_secret(reference: &str) -> Result<String, SecretsError> {
     if let Some(var_name) = reference.strip_prefix("env://") {
-        if var_name
-            .split_once('_')
-            .is_some_and(|(head, _)| head.eq_ignore_ascii_case("BARBACANE"))
-        {
+        if var_name.split_once('_').is_some_and(|(head, _)| {
+            head.eq_ignore_ascii_case("BARBACANE") || head.eq_ignore_ascii_case("OTEL")
+        }) {
             return Err(SecretsError::OwnSetting(var_name.to_string()));
         }
         std::env::var(var_name).map_err(|_| SecretsError::EnvNotFound(var_name.to_string()))
@@ -316,10 +317,17 @@ mod tests {
     #[test]
     fn a_reference_cannot_read_the_data_planes_own_settings() {
         std::env::set_var("BARBACANE_CONTROL_API_KEY", "dp-key");
+        std::env::set_var(
+            "OTEL_EXPORTER_OTLP_HEADERS",
+            "authorization=Bearer%20collector",
+        );
         for name in [
             "BARBACANE_CONTROL_API_KEY",
             "barbacane_control_api_key",
             "BARBACANE_TRUSTED_PROXIES",
+            "OTEL_EXPORTER_OTLP_HEADERS",
+            "OTEL_EXPORTER_OTLP_ENDPOINT",
+            "otel_bsp_schedule_delay",
         ] {
             assert!(
                 matches!(
@@ -330,6 +338,7 @@ mod tests {
             );
         }
         std::env::remove_var("BARBACANE_CONTROL_API_KEY");
+        std::env::remove_var("OTEL_EXPORTER_OTLP_HEADERS");
     }
 
     #[test]

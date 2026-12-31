@@ -426,7 +426,7 @@ fn transform_query(
     let mut params = parse_query_params(query);
 
     for param_name in &config.remove {
-        params.retain(|(k, _)| k != param_name);
+        params.retain(|(k, _)| !names_param(k, param_name));
     }
 
     // Every copy of a repeated parameter is renamed, where it stands.
@@ -440,11 +440,19 @@ fn transform_query(
         let Some(value) = interpolate_unless_empty(value_template, original, skip_if_empty) else {
             continue;
         };
-        params.retain(|(k, _)| k != param_name);
+        params.retain(|(k, _)| !names_param(k, param_name));
         params.push((param_name.clone(), value));
     }
 
     build_query_string(params)
+}
+
+/// Whether the query key `key` is the parameter `name` or one of its bracket
+/// spellings (`name[]`, `name[0]`, `name[key]`), which frameworks such as
+/// Express (qs) and PHP read as the same parameter.
+fn names_param(key: &str, name: &str) -> bool {
+    key.strip_prefix(name)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('['))
 }
 
 fn parse_query_params(query: &Option<String>) -> Vec<(String, String)> {
@@ -1084,6 +1092,33 @@ mod tests {
         assert!(result_str.contains("page=2"));
         assert!(result_str.contains("limit=10"));
         assert!(!result_str.contains("filter"));
+    }
+
+    #[test]
+    fn a_removed_query_parameter_goes_in_every_bracket_spelling() {
+        let req = create_test_request();
+        let query = Some(
+            "internal_token[]=a&internal_token[0]=b&internal_token[k]=c&internal_token=d&internal_tokens=e&keep=1"
+                .to_string(),
+        );
+
+        let mut config = QueryConfig::default();
+        config.remove.push("internal_token".to_string());
+
+        let result = transform_query(&query, &config, &req, false);
+        assert_eq!(result.as_deref(), Some("internal_tokens=e&keep=1"));
+    }
+
+    #[test]
+    fn an_added_query_parameter_replaces_every_bracket_spelling() {
+        let req = create_test_request();
+        let query = Some("tenant[]=other&tenant[0]=other&page=1".to_string());
+
+        let mut config = QueryConfig::default();
+        config.add.insert("tenant".to_string(), "mine".to_string());
+
+        let result = transform_query(&query, &config, &req, false);
+        assert_eq!(result.as_deref(), Some("page=1&tenant=mine"));
     }
 
     #[test]

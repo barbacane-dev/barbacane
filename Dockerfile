@@ -5,7 +5,7 @@
 
 # Runtime base - apko installs the Wolfi packages docker/runtime.apko.lock.json
 # pins, for the target architecture, into an image of one layer; its files
-# become /rootfs.
+# become /rootfs. /tmp and /var/tmp are sticky: only an entry's owner removes it.
 FROM --platform=$BUILDPLATFORM golang:1.27-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS runtime
 ARG TARGETARCH
 RUN go install chainguard.dev/apko@v1.4.15
@@ -16,7 +16,8 @@ RUN apko build --arch "$TARGETARCH" --lockfile runtime.apko.lock.json --sbom=fal
     layer=$(tar -tf runtime.tar | grep '\.tar\.gz$') && \
     test "$(printf '%s\n' "$layer" | wc -l)" -eq 1 && \
     mkdir /rootfs && \
-    tar -xOf runtime.tar "$layer" | tar -xzp --same-owner -C /rootfs
+    tar -xOf runtime.tar "$layer" | tar -xzp --same-owner -C /rootfs && \
+    chmod 1777 /rootfs/tmp /rootfs/var/tmp
 
 # Third-party licenses - the licenses of the crates in the binary, written by
 # scripts/third-party-licenses.sh.

@@ -624,6 +624,81 @@ async fn revoking_an_api_key_refuses_it_at_once() {
     assert_eq!(status, StatusCode::UNAUTHORIZED, "a revoked key is refused");
 }
 
+/// A data-plane key's reads of its project's deployment and artifacts are
+/// logged under the key, also when nothing is found; another credential's are
+/// not attributed to it.
+#[tokio::test]
+async fn a_data_plane_keys_reads_name_the_key() {
+    use crate::api::auth::Actor;
+    let Some(pool) = crate::api::test_pool().await else {
+        eprintln!("skip: database not available");
+        return;
+    };
+    let app = crate::api::create_router(
+        pool.clone(),
+        None,
+        Arc::new(crate::api::ConnectionManager::new()),
+        crate::api::AdminAuth::from_tokens(ADMIN_TOKEN, None),
+    );
+    let project_id = crate::db::ProjectsRepository::new(pool)
+        .create(crate::db::NewProject {
+            name: unique_project_name(),
+            description: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let (status, key_body) = send(
+        app.clone(),
+        bearer_req(
+            Method::POST,
+            &format!("/projects/{project_id}/api-keys"),
+            ADMIN_TOKEN,
+            Some(json!({"name": "audited-reader"})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let created = json_body(&key_body);
+    let key_id: uuid::Uuid = created["id"].as_str().unwrap().parse().unwrap();
+    let key = created["key"].as_str().unwrap().to_string();
+
+    let reads = [
+        format!("/projects/{project_id}/deployment"),
+        format!("/artifacts/{}/download", uuid::Uuid::new_v4()),
+    ];
+    for path in &reads {
+        let response = app
+            .clone()
+            .oneshot(bearer_req(Method::GET, path, &key, None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(
+            response.extensions().get::<Actor>().copied(),
+            Some(Actor::DataPlaneKey(key_id)),
+            "{path}"
+        );
+        let response = app
+            .clone()
+            .oneshot(bearer_req(Method::GET, path, ADMIN_TOKEN, None))
+            .await
+            .unwrap();
+        assert_eq!(
+            response.extensions().get::<Actor>().copied(),
+            Some(Actor::Admin),
+            "{path}"
+        );
+        let response = app
+            .clone()
+            .oneshot(bearer_req(Method::GET, path, "not-a-key", None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+        assert_eq!(response.extensions().get::<Actor>(), None, "{path}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Read-only list endpoints
 // ---------------------------------------------------------------------------

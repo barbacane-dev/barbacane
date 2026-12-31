@@ -145,7 +145,7 @@ An entry has `path` or `url`, not both, and `sha256` and `plugin_toml_sha256` on
 
 ### `limits` (optional)
 
-Resource limits for the plugin's instances, each replacing the value the plugin declares in its `plugin.toml` (or the default): `memory_mib`, `fuel` and `timeout_ms`, as the [plugin guide](../contributing/plugins.md#resource-limits) describes them. A key left out keeps the plugin's value. Raise a limit when your configuration needs more than the plugin's author planned for, such as a long `ip-restriction` list; lower one to confine a plugin further. A `fuel` or `timeout_ms` set here is the call's budget whatever its payload, as a declared one is. A value below 1 or above the gateway's ceiling fails compilation with `E1044`. The control plane takes the same `limits` on a project's plugin.
+Resource limits for the plugin's instances, each replacing the value the plugin declares in its `plugin.toml` (or the default): `memory_mib`, `fuel` and `timeout_ms`, as the [plugin guide](../contributing/plugins.md#resource-limits) describes them. A key left out keeps the plugin's value. Raise a limit when your configuration needs more than the plugin's author planned for, such as a long `ip-restriction` list; lower one to confine a plugin further. A `memory_mib` holds for each request to the operation, so raising it raises what requests in flight may take together: see [Requests in flight](../reference/cli.md#requests-in-flight). A `fuel` or `timeout_ms` set here is the call's budget whatever its payload, as a declared one is. A value below 1 or above the gateway's ceiling fails compilation with `E1044`. The control plane takes the same `limits` on a project's plugin.
 
 ---
 

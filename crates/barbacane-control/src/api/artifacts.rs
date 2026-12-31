@@ -6,14 +6,14 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    Json,
+    Extension, Json,
 };
 use uuid::Uuid;
 
 use crate::db::{ApiKey, ApiKeysRepository, Artifact, ArtifactsRepository, ProjectsRepository};
 use crate::error::ProblemDetails;
 
-use super::auth::{bearer_token, key_has_scope, scopes, unauthorized, AdminAuth};
+use super::auth::{bearer_token, key_has_scope, scopes, unauthorized, Actor, AdminAuth};
 use super::router::AppState;
 
 /// Whether `key` may download an artifact of `artifact_project`: the key
@@ -49,53 +49,42 @@ pub async fn get_deployment(
     State(state): State<AppState>,
     Path(project_id): Path<Uuid>,
     headers: HeaderMap,
-) -> Result<Json<Deployment>, Response> {
+) -> Result<(Extension<Actor>, Json<Deployment>), Response> {
     let none = || {
         ProblemDetails::not_found(format!("Project {project_id} has no deployment")).into_response()
     };
-    if !matches!(state.admin_auth, AdminAuth::Disabled) {
-        let Some(token) = bearer_token(&headers) else {
-            return Err(unauthorized(
-                "an admin bearer token or a data-plane API key is required",
-            ));
-        };
-        if !state.admin_auth.accepts(token) {
-            let key = ApiKeysRepository::new(state.pool.clone())
-                .validate_and_touch(token)
-                .await
-                .map_err(|e| ProblemDetails::from(e).into_response())?;
-            let Some(key) = key else {
-                return Err(unauthorized("the API key is invalid, expired or revoked"));
-            };
-            if !key_may_download(&key, Some(project_id)) {
-                return Err(none());
-            }
-        }
+    let (actor, key) = authenticate_reader(&state, &headers).await?;
+    let fail = |response: Response| with_actor(actor, response);
+    if key.is_some_and(|key| !key_may_download(&key, Some(project_id))) {
+        return Err(fail(none()));
     }
 
     let project = crate::db::ProjectsRepository::new(state.pool.clone())
         .get_by_id(project_id)
         .await
-        .map_err(|e| ProblemDetails::from(e).into_response())?
-        .ok_or_else(none)?;
+        .map_err(|e| fail(ProblemDetails::from(e).into_response()))?
+        .ok_or_else(|| fail(none()))?;
     let (Some(artifact_id), Some(deployed_at)) =
         (project.deployed_artifact_id, project.deployed_at)
     else {
-        return Err(none());
+        return Err(fail(none()));
     };
     let artifact = ArtifactsRepository::new(state.pool.clone())
         .get(artifact_id)
         .await
-        .map_err(|e| ProblemDetails::from(e).into_response())?
-        .ok_or_else(none)?;
-    Ok(Json(Deployment {
-        artifact_id,
-        sha256: artifact.sha256,
-        deployed_at,
-        download_url: format!("/artifacts/{artifact_id}/download"),
-        sequence: u64::try_from(project.deployment_sequence).unwrap_or(0),
-        signature: project.deployment_signature,
-    }))
+        .map_err(|e| fail(ProblemDetails::from(e).into_response()))?
+        .ok_or_else(|| fail(none()))?;
+    Ok((
+        Extension(actor),
+        Json(Deployment {
+            artifact_id,
+            sha256: artifact.sha256,
+            deployed_at,
+            download_url: format!("/artifacts/{artifact_id}/download"),
+            sequence: u64::try_from(project.deployment_sequence).unwrap_or(0),
+            signature: project.deployment_signature,
+        }),
+    ))
 }
 
 /// GET /artifacts - List all artifacts
@@ -134,6 +123,7 @@ pub async fn download_artifact(
 ) -> Result<
     (
         StatusCode,
+        Extension<Actor>,
         [(axum::http::header::HeaderName, String); 2],
         Vec<u8>,
     ),
@@ -143,38 +133,27 @@ pub async fn download_artifact(
     let not_found =
         || ProblemDetails::not_found(format!("Artifact {} not found", id)).into_response();
 
-    if !matches!(state.admin_auth, AdminAuth::Disabled) {
-        let Some(token) = bearer_token(&headers) else {
-            return Err(unauthorized(
-                "an admin bearer token or a data-plane API key is required",
-            ));
-        };
-        if !state.admin_auth.accepts(token) {
-            let key = ApiKeysRepository::new(state.pool.clone())
-                .validate_and_touch(token)
-                .await
-                .map_err(|e| ProblemDetails::from(e).into_response())?;
-            let Some(key) = key else {
-                return Err(unauthorized("the API key is invalid, expired or revoked"));
-            };
-            let artifact = repo
-                .get(id)
-                .await
-                .map_err(|e| ProblemDetails::from(e).into_response())?;
-            if !artifact.is_some_and(|artifact| key_may_download(&key, artifact.project_id)) {
-                return Err(not_found());
-            }
+    let (actor, key) = authenticate_reader(&state, &headers).await?;
+    let fail = |response: Response| with_actor(actor, response);
+    if let Some(key) = key {
+        let artifact = repo
+            .get(id)
+            .await
+            .map_err(|e| fail(ProblemDetails::from(e).into_response()))?;
+        if !artifact.is_some_and(|artifact| key_may_download(&key, artifact.project_id)) {
+            return Err(fail(not_found()));
         }
     }
 
     let data = repo
         .get_data(id)
         .await
-        .map_err(|e| ProblemDetails::from(e).into_response())?
-        .ok_or_else(not_found)?;
+        .map_err(|e| fail(ProblemDetails::from(e).into_response()))?
+        .ok_or_else(|| fail(not_found()))?;
 
     Ok((
         StatusCode::OK,
+        Extension(actor),
         [
             (
                 axum::http::header::CONTENT_TYPE,
@@ -187,6 +166,39 @@ pub async fn download_artifact(
         ],
         data,
     ))
+}
+
+/// Who reads a project's deployment or artifact: the admin token, or a
+/// data-plane API key, which the caller still checks against the project.
+async fn authenticate_reader(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(Actor, Option<ApiKey>), Response> {
+    if matches!(state.admin_auth, AdminAuth::Disabled) {
+        return Ok((Actor::Admin, None));
+    }
+    let Some(token) = bearer_token(headers) else {
+        return Err(unauthorized(
+            "an admin bearer token or a data-plane API key is required",
+        ));
+    };
+    if let Some(admin) = state.admin_auth.identify(token) {
+        return Ok((admin, None));
+    }
+    let key = ApiKeysRepository::new(state.pool.clone())
+        .validate_and_touch(token)
+        .await
+        .map_err(|e| ProblemDetails::from(e).into_response())?;
+    let Some(key) = key else {
+        return Err(unauthorized("the API key is invalid, expired or revoked"));
+    };
+    Ok((Actor::DataPlaneKey(key.id), Some(key)))
+}
+
+/// `response`, naming `actor` for the request log.
+fn with_actor(actor: Actor, mut response: Response) -> Response {
+    response.extensions_mut().insert(actor);
+    response
 }
 
 /// DELETE /artifacts/:id - Delete an artifact

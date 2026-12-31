@@ -54,7 +54,7 @@ x-barbacane-middlewares:
         e: AQAB
 ```
 
-Every token must carry a valid signature under `public_key_jwk`: without the key, tokens are rejected with `401` at the signature step. A token must carry an `exp` claim, and a token whose header lists `crit` extensions is rejected (RFC 7515 section 4.1.11): the plugin supports none. RSA keys verify `RS256`, `RS384` and `RS512`; EC keys (`crv`, `x`, `y`) verify `ES256` and `ES384`; AKP keys (`pub`) verify `ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87` (RFC 9964), and must name their parameter set in `alg`; OKP keys (`crv: Ed25519`, `x`) verify `Ed25519` and `EdDSA` (RFC 8037, RFC 9864). `HS256`/`HS384`/`HS512` and `none` are rejected. When the key sets `alg` or `use`, the token must match them. The key's `kid` is accepted and not matched: the one key verifies every token.
+Every token must carry a valid signature under `public_key_jwk`: without the key, tokens are rejected with `401` at the signature step. A token must carry an `exp` claim, and a token whose header lists `crit` extensions is rejected (RFC 7515 section 4.1.11): the plugin supports none. So is a token whose `typ` header names another use than an access token: any `<use>+jwt` type but `at+jwt`, such as a back-channel logout token (`logout+jwt`), a security event (`secevent+jwt`) or a DPoP proof (`dpop+jwt`), in any case and with or without `application/`. A token typed `JWT` or `at+jwt`, or without `typ`, is not refused for its type. RSA keys verify `RS256`, `RS384` and `RS512`; EC keys (`crv`, `x`, `y`) verify `ES256` and `ES384`; AKP keys (`pub`) verify `ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87` (RFC 9964), and must name their parameter set in `alg`; OKP keys (`crv: Ed25519`, `x`) verify `Ed25519` and `EdDSA` (RFC 8037, RFC 9864). `HS256`/`HS384`/`HS512` and `none` are rejected. When the key sets `alg` or `use`, the token must match them. The key's `kid` is accepted and not matched: the one key verifies every token.
 
 A post-quantum key, for tokens signed with ML-DSA:
 
@@ -226,7 +226,7 @@ x-barbacane-middlewares:
 2. Parses the JWT header to determine the signing algorithm and key ID (`kid`)
 3. Fetches `{issuer_url}/.well-known/openid-configuration` (cached for `jwks_refresh_seconds`)
 4. Fetches the JWKS endpoint from the discovery document (cached for `jwks_refresh_seconds`); a token whose `kid` the JWKS lacks fetches it again, at most once every 10 seconds
-5. Finds the matching public key by `kid` (or `kty`/`use` fallback); a token whose header lists `crit` extensions is rejected (RFC 7515 section 4.1.11)
+5. Finds the matching public key by `kid` (or `kty`/`use` fallback); a token whose header lists `crit` extensions is rejected (RFC 7515 section 4.1.11), and so is one whose `typ` names another use than an access token (any `<use>+jwt` type but `at+jwt`, as `jwt-auth` does)
 6. Verifies the signature using `host_verify_signature` (RS256/RS384/RS512, ES256/ES384, ML-DSA-44/65/87, Ed25519 and EdDSA). A JWKS key of type `AKP` (RFC 9964) verifies only the ML-DSA parameter set its `alg` names; one without `alg` verifies no token. A key of type `OKP` verifies `Ed25519` and `EdDSA` tokens when its `crv` is `Ed25519`; an Ed448 or X25519 key verifies none
 7. Validates claims: `iss`, `aud`, `exp` (required), `nbf`
 8. Checks required scopes (if configured)
