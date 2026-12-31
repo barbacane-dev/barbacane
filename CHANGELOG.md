@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **opa-authz**: the OPA input's `headers` leave out `Authorization`, `Proxy-Authorization`, `Cookie` and `X-Api-Key` by default; `exclude_headers` sets the list. Every admitted header was sent, so client credentials reached OPA's decision logs and policy bundles.
+  > **Upgrade note:** a policy reads the caller's identity from `claims`. Set `exclude_headers` to send a header the default leaves out, `[]` for every header.
+
 ### Added
 
 - **data plane**: `serve --acme-domain` obtains the listener's certificate from an ACME CA (RFC 8555), Let's Encrypt by default, validated with TLS-ALPN-01 (RFC 8737) on the listener itself, keeps it under `--acme-dir` and renews it, in the window the CA suggests (RFC 9773) or two thirds into its lifetime. Until the first certificate is issued, the admin API's `/health` answers `503` with `awaiting_certificate`. `barbacane_tls_certificate_expiry_timestamp_seconds` and `barbacane_acme_orders_total` report on it ([#623](https://github.com/barbacane-dev/barbacane/issues/623)).

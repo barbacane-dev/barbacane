@@ -209,6 +209,7 @@ const schemas = {
       timeout: { type: "number", maximum: 60 },
       include_body: { type: "boolean" },
       include_claims: { type: "boolean" },
+      exclude_headers: { type: "array" },
       deny_message: { type: "string", clientVisible: true },
     },
     additionalProperties: false,
