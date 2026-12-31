@@ -81,8 +81,10 @@ struct ServerCert {
 }
 
 fn server_cert() -> ServerCert {
-    let CertifiedKey { cert, key_pair } =
-        rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).expect("server cert");
+    let CertifiedKey {
+        cert,
+        signing_key: key_pair,
+    } = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).expect("server cert");
     ServerCert {
         cert: cert.pem(),
         key: key_pair.serialize_pem(),
@@ -126,13 +128,11 @@ impl Ca {
     }
 
     fn client(&self, name: &str) -> Client {
-        let issuer = self.params.clone().self_signed(&self.key).expect("issuer");
+        let issuer = rcgen::Issuer::from_params(&self.params, &self.key);
         let mut params = CertificateParams::new(vec![name.to_string()]).expect("params");
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
         let key = KeyPair::generate().expect("client key");
-        let cert = params
-            .signed_by(&key, &issuer, &self.key)
-            .expect("client cert");
+        let cert = params.signed_by(&key, &issuer).expect("client cert");
         Client {
             cert: cert.der().clone(),
             key: PrivateKeyDer::try_from(key.serialize_der()).expect("key der"),
@@ -895,4 +895,305 @@ fn a_post_quantum_policy_does_not_start_with_tls_1_2() {
         assert_eq!(code, Some(1), "{log}");
         assert!(log.contains("needs TLS 1.3"), "{log}");
     }
+}
+
+/// An ACME directory nothing answers on.
+const UNREACHABLE_DIRECTORY: &str = "https://127.0.0.1:9/directory";
+
+/// The store directory the gateway keeps `directory`'s certificate in under
+/// `acme_dir`: its SHA-256, in hex.
+fn acme_store(acme_dir: &Path, directory: &str) -> PathBuf {
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, directory.as_bytes());
+    let hex: String = digest
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    acme_dir.join(hex)
+}
+
+/// A gateway that takes its certificate from the ACME directory
+/// `directory` for `localhost`, keeping it under `acme_dir`; returns the
+/// process, its port and the admin port.
+fn spawn_acme(artifact: &Path, acme_dir: &Path, directory: &str) -> (LoggedChild, u16, u16) {
+    let mut cmd = Command::new(binary());
+    cmd.arg("serve")
+        .arg("--artifact")
+        .arg(artifact)
+        .args([
+            "--listen",
+            LISTEN_ANY_PORT,
+            "--admin-bind",
+            LISTEN_ANY_PORT,
+            "--allow-unsigned",
+            "--acme-domain",
+            "localhost",
+            "--acme-accept-terms",
+            "--acme-directory",
+            directory,
+        ])
+        .arg("--acme-dir")
+        .arg(acme_dir)
+        .env_remove("BARBACANE_TRUSTED_PUBKEY");
+    let mut process = LoggedChild::spawn(&mut cmd).expect("spawn the gateway");
+    let port = process
+        .announced_port("barbacane: listening on", STARTUP_TIMEOUT)
+        .unwrap_or_else(|| panic!("the gateway did not start:\n{}", process.log().text()));
+    let admin = process
+        .announced_port("barbacane: admin API on", STARTUP_TIMEOUT)
+        .unwrap_or_else(|| panic!("no admin API:\n{}", process.log().text()));
+    (process, port, admin)
+}
+
+/// The status line and body of the admin API's `/health` on `admin`.
+fn admin_health(admin: u16) -> String {
+    let mut socket = std::net::TcpStream::connect(("127.0.0.1", admin)).expect("connect admin");
+    socket
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("timeout");
+    socket
+        .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .expect("send");
+    let mut response = String::new();
+    socket.read_to_string(&mut response).expect("read");
+    response
+}
+
+/// Until the CA issues the first certificate, the admin API reports the
+/// gateway not ready, and the failed order is counted.
+#[test]
+fn without_its_first_acme_certificate_the_gateway_is_not_ready() {
+    let dir = tempfile::TempDir::new().expect("dir");
+    let artifact = artifact(dir.path());
+    let acme_dir = dir.path().join("acme");
+    let (mut process, _, admin) = spawn_acme(&artifact, &acme_dir, UNREACHABLE_DIRECTORY);
+
+    let health = admin_health(admin);
+    assert!(health.starts_with("HTTP/1.1 503"), "{health}");
+    assert!(
+        health.contains(r#""status":"awaiting_certificate""#),
+        "{health}"
+    );
+    let failed = settled_metric_lines(
+        admin,
+        "barbacane_acme_orders_total",
+        &[r#"barbacane_acme_orders_total{result="failed"} 1"#],
+    );
+    assert_eq!(
+        failed,
+        [r#"barbacane_acme_orders_total{result="failed"} 1"#],
+        "{}",
+        process.log().text()
+    );
+    process.kill_and_reap();
+}
+
+/// A certificate the store holds for the names is served at once, without
+/// an order, and its expiry is exported.
+#[test]
+fn a_stored_acme_certificate_is_served_at_once() {
+    let dir = tempfile::TempDir::new().expect("dir");
+    let artifact = artifact(dir.path());
+    let acme_dir = dir.path().join("acme");
+    let store = acme_store(&acme_dir, UNREACHABLE_DIRECTORY);
+    std::fs::create_dir_all(&store).expect("store");
+    let key = KeyPair::generate().expect("key");
+    let mut params = CertificateParams::new(vec!["localhost".to_string()]).expect("params");
+    let now = time::OffsetDateTime::now_utc();
+    let not_after = now + time::Duration::days(60);
+    params.not_before = now - time::Duration::minutes(1);
+    params.not_after = not_after;
+    let cert = params.self_signed(&key).expect("cert");
+    std::fs::write(
+        store.join("certificate.pem"),
+        format!("{}\n{}", cert.pem(), key.serialize_pem()),
+    )
+    .expect("stored certificate");
+
+    let (mut process, port, admin) = spawn_acme(&artifact, &acme_dir, UNREACHABLE_DIRECTORY);
+    assert!(
+        handshake(port, cert.der(), &[&rustls::version::TLS13]).is_ok(),
+        "{}",
+        process.log().text()
+    );
+    let health = admin_health(admin);
+    assert!(health.starts_with("HTTP/1.1 200"), "{health}");
+    let expiry = format!(
+        "barbacane_tls_certificate_expiry_timestamp_seconds {}",
+        not_after.unix_timestamp()
+    );
+    assert_eq!(
+        metric_lines(admin, "barbacane_tls_certificate_expiry_timestamp_seconds"),
+        [expiry]
+    );
+    assert!(
+        metric_lines(admin, "barbacane_acme_orders_total").is_empty(),
+        "no order for a stored certificate: {:?}",
+        metric_lines(admin, "barbacane_acme_orders_total")
+    );
+    process.kill_and_reap();
+}
+
+/// `--acme-domain` does not start with a policy whose key exchanges a CA's
+/// validation may not offer, nor with an `--acme-dir` it cannot write.
+#[test]
+fn acme_does_not_start_with_a_strict_policy_or_an_unwritable_store() {
+    let dir = tempfile::TempDir::new().expect("dir");
+    let artifact = artifact(dir.path());
+    let acme = [
+        "--acme-domain",
+        "localhost",
+        "--acme-accept-terms",
+        "--acme-directory",
+        UNREACHABLE_DIRECTORY,
+    ];
+    let store = dir.path().join("acme");
+    let store = store.to_str().expect("utf-8");
+    for policy in ["post-quantum", "cnsa2"] {
+        let args = [&acme[..], &["--acme-dir", store, "--tls-policy", policy]].concat();
+        let (code, log) = run_to_exit(&artifact, &args);
+        assert_eq!(code, Some(1), "{policy}: {log}");
+        assert!(
+            log.contains("--acme-domain cannot be used with --tls-policy"),
+            "{log}"
+        );
+    }
+    let file = dir.path().join("a-file");
+    std::fs::write(&file, b"").expect("file");
+    let args = [&acme[..], &["--acme-dir", file.to_str().expect("utf-8")]].concat();
+    let (code, log) = run_to_exit(&artifact, &args);
+    assert_eq!(code, Some(1), "{log}");
+    assert!(log.contains("--acme-dir"), "{log}");
+}
+
+/// The port an ACME test CA validates on: Pebble's `tlsPort`.
+const ACME_VALIDATION_PORT: u16 = 5001;
+
+/// A gateway on [`ACME_VALIDATION_PORT`], on every address so the CA's
+/// container reaches it, taking its certificate for `domain` from the ACME
+/// test CA `directory`; returns the process and the admin port.
+fn spawn_acme_validated(
+    artifact: &Path,
+    acme_dir: &Path,
+    directory: &str,
+    domain: &str,
+) -> (LoggedChild, u16) {
+    let ca =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/acme/pebble.minica.pem");
+    let mut cmd = Command::new(binary());
+    cmd.arg("serve")
+        .arg("--artifact")
+        .arg(artifact)
+        .args(["--listen", &format!("0.0.0.0:{ACME_VALIDATION_PORT}")])
+        .args(["--admin-bind", LISTEN_ANY_PORT, "--allow-unsigned"])
+        .args(["--acme-domain", domain, "--acme-accept-terms"])
+        .args(["--acme-directory", directory])
+        .arg("--acme-directory-ca")
+        .arg(ca)
+        .arg("--acme-dir")
+        .arg(acme_dir)
+        .env_remove("BARBACANE_TRUSTED_PUBKEY");
+    let mut process = LoggedChild::spawn(&mut cmd).expect("spawn the gateway");
+    let admin = process
+        .announced_port("barbacane: admin API on", STARTUP_TIMEOUT)
+        .unwrap_or_else(|| panic!("no admin API:\n{}", process.log().text()));
+    (process, admin)
+}
+
+/// Whether the admin API on `admin` reports the gateway ready within `limit`.
+fn ready_within(admin: u16, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        if admin_health(admin).starts_with("HTTP/1.1 200") {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    false
+}
+
+/// Against an ACME test CA (Pebble): the gateway orders a certificate for its
+/// name, answers the CA's TLS-ALPN-01 validation on its own listener, serves
+/// the certificate the CA issued, and after a restart serves it again
+/// without a new order.
+#[test]
+fn the_gateway_obtains_its_certificate_from_an_acme_ca_and_reuses_it() {
+    let Some(directory) = barbacane_test::required(
+        std::env::var("BARBACANE_TEST_ACME_DIRECTORY").ok(),
+        "an ACME test CA (BARBACANE_TEST_ACME_DIRECTORY)",
+    ) else {
+        return;
+    };
+    let roots = std::env::var("BARBACANE_TEST_ACME_ROOTS")
+        .unwrap_or_else(|_| "https://localhost:15000/roots/0".to_string());
+    let domain =
+        std::env::var("BARBACANE_TEST_ACME_DOMAIN").unwrap_or_else(|_| "acme.test".to_string());
+    let dir = tempfile::TempDir::new().expect("dir");
+    let artifact = artifact(dir.path());
+    let acme_dir = dir.path().join("acme");
+
+    let (mut process, admin) = spawn_acme_validated(&artifact, &acme_dir, &directory, &domain);
+    assert!(
+        ready_within(admin, Duration::from_secs(60)),
+        "no certificate:\n{}",
+        process.log().text()
+    );
+    assert_eq!(
+        metric_lines(admin, "barbacane_acme_orders_total"),
+        [r#"barbacane_acme_orders_total{result="issued"} 1"#]
+    );
+
+    // The served chain verifies against the CA's issuing root, for `domain`.
+    let minica = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/acme/pebble.minica.pem"),
+    )
+    .expect("minica");
+    let root_pem = reqwest::blocking::Client::builder()
+        .add_root_certificate(reqwest::Certificate::from_pem(&minica).expect("minica pem"))
+        .build()
+        .expect("client")
+        .get(&roots)
+        .send()
+        .and_then(|response| response.text())
+        .expect("the CA's issuing root");
+    let root = {
+        use rustls::pki_types::pem::PemObject;
+        CertificateDer::from_pem_slice(root_pem.as_bytes()).expect("a PEM root")
+    };
+    let mut store = rustls::RootCertStore::empty();
+    store.add(root).expect("root");
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("versions")
+    .with_root_certificates(store)
+    .with_no_client_auth();
+    let mut conn = rustls::ClientConnection::new(
+        Arc::new(config),
+        domain.clone().try_into().expect("server name"),
+    )
+    .expect("client");
+    let mut socket =
+        std::net::TcpStream::connect(("127.0.0.1", ACME_VALIDATION_PORT)).expect("connect");
+    socket
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("timeout");
+    while conn.is_handshaking() {
+        conn.complete_io(&mut socket)
+            .unwrap_or_else(|e| panic!("the issued certificate does not verify: {e}"));
+    }
+    process.kill_and_reap();
+
+    let (mut process, admin) = spawn_acme_validated(&artifact, &acme_dir, &directory, &domain);
+    assert!(
+        ready_within(admin, Duration::from_secs(10)),
+        "the stored certificate is not served:\n{}",
+        process.log().text()
+    );
+    assert!(
+        metric_lines(admin, "barbacane_acme_orders_total").is_empty(),
+        "a restart orders nothing"
+    );
+    process.kill_and_reap();
 }

@@ -75,6 +75,8 @@ mod tests {
         registry.requests_total.get_or_create(&request).inc();
         registry.tls_handshake("1.3", "X25519MLKEM768");
         registry.tls_handshake_failed("incompatible");
+        registry.set_tls_certificate_expiry(1);
+        registry.record_acme_order("issued");
         registry
             .request_duration_seconds
             .get_or_create(&request)

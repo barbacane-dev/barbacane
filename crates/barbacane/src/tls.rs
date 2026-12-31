@@ -14,8 +14,10 @@ use arc_swap::ArcSwap;
 use rustls::crypto::aws_lc_rs::{self, cipher_suite, kx_group};
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use rustls::server::WebPkiClientVerifier;
-use rustls::{RootCertStore, ServerConfig};
+use rustls::server::WantsServerCert;
+use rustls::server::{ResolvesServerCert, WebPkiClientVerifier};
+use rustls::{ConfigBuilder, RootCertStore, ServerConfig};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
 /// The files and settings a listener's TLS configuration is built from.
 #[derive(Debug, Clone)]
@@ -132,6 +134,11 @@ pub type SharedServerConfig = Arc<ArcSwap<ServerConfig>>;
 
 /// Build the server configuration `settings` describe.
 pub fn server_config(settings: &TlsSettings) -> Result<Arc<ServerConfig>, String> {
+    let builder = config_builder(
+        &settings.min_version,
+        settings.policy,
+        settings.client_ca_path.as_deref(),
+    )?;
     let certs = read_certs(&settings.cert_path, "certificate")?;
     let key_file = File::open(&settings.key_path).map_err(|e| {
         format!(
@@ -148,22 +155,68 @@ pub fn server_config(settings: &TlsSettings) -> Result<Arc<ServerConfig>, String
         })?
         .ok_or_else(|| format!("no private key found in '{}'", settings.key_path.display()))?;
 
-    let versions: Vec<&'static rustls::SupportedProtocolVersion> =
-        match settings.min_version.as_str() {
-            "1.3" => vec![&rustls::version::TLS13],
-            _ if settings.policy.requires_tls13() => {
-                return Err(format!(
-                    "--tls-policy {} needs TLS 1.3: remove --tls-min-version 1.2",
-                    settings.policy.name()
-                ))
-            }
-            _ => vec![&rustls::version::TLS13, &rustls::version::TLS12],
-        };
-    let provider = Arc::new(settings.policy.provider());
+    let mut config = builder
+        .with_single_cert(certs, key)
+        .map_err(|e| format!("failed to build TLS config: {e}"))?;
+    config.alpn_protocols = http_alpn();
+    Ok(Arc::new(config))
+}
+
+/// The listener's configuration with the certificate `resolver` serves, which
+/// an ACME client keeps.
+pub fn resolver_config(
+    min_version: &str,
+    policy: TlsPolicy,
+    client_ca_path: Option<&Path>,
+    resolver: Arc<dyn ResolvesServerCert>,
+) -> Result<Arc<ServerConfig>, String> {
+    let mut config =
+        config_builder(min_version, policy, client_ca_path)?.with_cert_resolver(resolver);
+    config.alpn_protocols = http_alpn();
+    Ok(Arc::new(config))
+}
+
+/// The configuration a TLS-ALPN-01 validation handshake completes with
+/// (RFC 8737): the challenge certificates `challenges` serve, ALPN
+/// `acme-tls/1` only, and no client certificate, whatever the listener
+/// requires of other clients.
+pub fn challenge_config(
+    min_version: &str,
+    policy: TlsPolicy,
+    challenges: Arc<dyn ResolvesServerCert>,
+) -> Result<Arc<ServerConfig>, String> {
+    let mut config = config_builder(min_version, policy, None)?.with_cert_resolver(challenges);
+    config.alpn_protocols = vec![crate::acme::ACME_TLS_ALPN.to_vec()];
+    Ok(Arc::new(config))
+}
+
+/// HTTP/2 preferred, HTTP/1.1 as the fallback.
+fn http_alpn() -> Vec<Vec<u8>> {
+    vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+}
+
+/// The protocol versions, crypto provider and client authentication shared by
+/// every configuration of the listener.
+fn config_builder(
+    min_version: &str,
+    policy: TlsPolicy,
+    client_ca_path: Option<&Path>,
+) -> Result<ConfigBuilder<ServerConfig, WantsServerCert>, String> {
+    let versions: Vec<&'static rustls::SupportedProtocolVersion> = match min_version {
+        "1.3" => vec![&rustls::version::TLS13],
+        _ if policy.requires_tls13() => {
+            return Err(format!(
+                "--tls-policy {} needs TLS 1.3: remove --tls-min-version 1.2",
+                policy.name()
+            ))
+        }
+        _ => vec![&rustls::version::TLS13, &rustls::version::TLS12],
+    };
+    let provider = Arc::new(policy.provider());
     let builder = ServerConfig::builder_with_provider(Arc::clone(&provider))
         .with_protocol_versions(&versions)
         .map_err(|e| format!("failed to build TLS config: {e}"))?;
-    let builder = match &settings.client_ca_path {
+    Ok(match client_ca_path {
         Some(path) => {
             let mut roots = RootCertStore::empty();
             for cert in read_certs(path, "client CA")? {
@@ -177,13 +230,36 @@ pub fn server_config(settings: &TlsSettings) -> Result<Arc<ServerConfig>, String
             builder.with_client_cert_verifier(verifier)
         }
         None => builder.with_no_client_auth(),
-    };
-    let mut config = builder
-        .with_single_cert(certs, key)
-        .map_err(|e| format!("failed to build TLS config: {e}"))?;
-    // Prefer HTTP/2, fall back to HTTP/1.1.
-    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    Ok(Arc::new(config))
+    })
+}
+
+/// The server side of a connection's TLS handshake. A ClientHello offering
+/// ALPN `acme-tls/1` is an ACME CA validating the listener (RFC 8737): with a
+/// `challenge` configuration it completes with that one and the connection is
+/// closed, `None`, so it never reaches the gateway. Every other handshake
+/// completes with `config`.
+pub async fn accept<IO>(
+    stream: IO,
+    config: Arc<ServerConfig>,
+    challenge: Option<Arc<ServerConfig>>,
+) -> std::io::Result<Option<tokio_rustls::server::TlsStream<IO>>>
+where
+    IO: AsyncRead + AsyncWrite + Unpin,
+{
+    let start =
+        tokio_rustls::LazyConfigAcceptor::new(rustls::server::Acceptor::default(), stream).await?;
+    if let Some(challenge) = challenge {
+        let validation = start
+            .client_hello()
+            .alpn()
+            .is_some_and(|mut protocols| protocols.any(|p| p == crate::acme::ACME_TLS_ALPN));
+        if validation {
+            let mut tls = start.into_stream(challenge).await?;
+            let _ = tls.shutdown().await;
+            return Ok(None);
+        }
+    }
+    start.into_stream(config).await.map(Some)
 }
 
 fn read_certs(path: &Path, what: &str) -> Result<Vec<CertificateDer<'static>>, String> {
@@ -405,6 +481,120 @@ impl<T: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for PrefaceGate<T> 
 mod tests {
     use super::*;
 
+    /// Accepts any server certificate and keeps the leaf it was shown.
+    #[derive(Debug, Default)]
+    struct RecordingVerifier(parking_lot::Mutex<Option<CertificateDer<'static>>>);
+
+    impl rustls::client::danger::ServerCertVerifier for RecordingVerifier {
+        fn verify_server_cert(
+            &self,
+            end_entity: &CertificateDer<'_>,
+            _intermediates: &[CertificateDer<'_>],
+            _server_name: &rustls::pki_types::ServerName<'_>,
+            _ocsp_response: &[u8],
+            _now: rustls::pki_types::UnixTime,
+        ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+            *self.0.lock() = Some(end_entity.clone().into_owned());
+            Ok(rustls::client::danger::ServerCertVerified::assertion())
+        }
+        fn verify_tls12_signature(
+            &self,
+            _message: &[u8],
+            _cert: &CertificateDer<'_>,
+            _dss: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        }
+        fn verify_tls13_signature(
+            &self,
+            _message: &[u8],
+            _cert: &CertificateDer<'_>,
+            _dss: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            Ok(rustls::client::danger::HandshakeSignatureValid::assertion())
+        }
+        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+            aws_lc_rs::default_provider()
+                .signature_verification_algorithms
+                .supported_schemes()
+        }
+    }
+
+    /// A handshake to `config` and `challenge` through [`accept`] from a client
+    /// offering `alpn` for `acme.test`: whether `accept` handed the connection
+    /// on, and the certificate the client was shown.
+    async fn handshake(
+        config: Arc<ServerConfig>,
+        challenge: Option<Arc<ServerConfig>>,
+        alpn: &[u8],
+    ) -> (std::io::Result<bool>, Option<CertificateDer<'static>>) {
+        let verifier = Arc::new(RecordingVerifier::default());
+        let mut client =
+            rustls::ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+                .with_safe_default_protocol_versions()
+                .expect("versions")
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::clone(&verifier) as _)
+                .with_no_client_auth();
+        client.alpn_protocols = vec![alpn.to_vec()];
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(client));
+        let name = rustls::pki_types::ServerName::try_from("acme.test").expect("name");
+        let (server, _client) = tokio::join!(
+            accept(server_io, config, challenge),
+            connector.connect(name, client_io)
+        );
+        let handed_on = server.map(|stream| stream.is_some());
+        let shown = verifier.0.lock().clone();
+        (handed_on, shown)
+    }
+
+    /// A ClientHello offering `acme-tls/1` completes with the challenge
+    /// certificate and stops there, without a client certificate even when
+    /// the listener requires one; any other completes with the listener's.
+    #[tokio::test]
+    async fn a_validation_handshake_completes_with_the_challenge_certificate() {
+        let dir = tempfile::TempDir::new().expect("dir");
+        let listener = server_config(&settings(dir.path(), false)).expect("config");
+        let mtls = server_config(&settings(dir.path(), true)).expect("mtls config");
+        let provider = TlsPolicy::PreferPostQuantum.provider();
+        let challenges = Arc::new(crate::acme::Challenges::default());
+        let challenge_cert =
+            crate::acme::challenge_certificate("acme.test", &[7u8; 32], &provider).expect("cert");
+        challenges.insert_for_test("acme.test", Arc::clone(&challenge_cert));
+        let challenge = challenge_config(
+            "1.3",
+            TlsPolicy::PreferPostQuantum,
+            challenges as Arc<dyn ResolvesServerCert>,
+        )
+        .expect("challenge config");
+
+        for config in [&listener, &mtls] {
+            let (handed_on, shown) = handshake(
+                Arc::clone(config),
+                Some(Arc::clone(&challenge)),
+                crate::acme::ACME_TLS_ALPN,
+            )
+            .await;
+            assert!(
+                !handed_on.expect("handshake"),
+                "a validation never reaches the gateway"
+            );
+            assert_eq!(shown.as_ref(), challenge_cert.cert.first());
+        }
+
+        let (handed_on, shown) =
+            handshake(Arc::clone(&listener), Some(Arc::clone(&challenge)), b"h2").await;
+        assert!(handed_on.expect("handshake"));
+        assert_ne!(shown.as_ref(), challenge_cert.cert.first());
+
+        let (handed_on, _) = handshake(listener, None, crate::acme::ACME_TLS_ALPN).await;
+        assert!(
+            handed_on.is_err(),
+            "without ACME, acme-tls/1 matches no protocol of the listener"
+        );
+    }
+
     async fn through_gate(h2: bool, sent: &[u8]) -> std::io::Result<Vec<u8>> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let (mut client, server) = tokio::io::duplex(256);
@@ -432,8 +622,10 @@ mod tests {
     }
 
     fn settings(dir: &Path, client_ca: bool) -> TlsSettings {
-        let rcgen::CertifiedKey { cert, key_pair } =
-            rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let rcgen::CertifiedKey {
+            cert,
+            signing_key: key_pair,
+        } = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
         std::fs::write(dir.join("server.crt"), cert.pem()).unwrap();
         std::fs::write(dir.join("server.key"), key_pair.serialize_pem()).unwrap();
         if client_ca {

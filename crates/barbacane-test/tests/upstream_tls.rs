@@ -19,6 +19,7 @@ use rcgen::{BasicConstraints, Certificate, CertificateParams, IsCa, KeyPair};
 
 /// A certificate authority that issues the test's certificates.
 struct Authority {
+    params: CertificateParams,
     cert: Certificate,
     key: KeyPair,
 }
@@ -29,7 +30,7 @@ impl Authority {
         let mut params = CertificateParams::new(Vec::<String>::new()).expect("CA params");
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         let cert = params.self_signed(&key).expect("CA certificate");
-        Self { cert, key }
+        Self { params, cert, key }
     }
 
     fn issue(&self, names: &[&str]) -> (Certificate, KeyPair) {
@@ -37,7 +38,7 @@ impl Authority {
         let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
         let cert = CertificateParams::new(names)
             .expect("params")
-            .signed_by(&key, &self.cert, &self.key)
+            .signed_by(&key, &rcgen::Issuer::from_params(&self.params, &self.key))
             .expect("certificate");
         (cert, key)
     }

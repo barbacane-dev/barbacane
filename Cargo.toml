@@ -97,7 +97,9 @@ rustls = { version = "0.23", features = ["aws-lc-rs"] }
 tokio-rustls = "0.26"
 rustls-pemfile = "2"
 webpki-roots = "1"
-rcgen = "0.13"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+instant-acme = { version = "0.8", default-features = false, features = ["aws-lc-rs", "time", "x509-parser"] }
+x509-parser = "0.18"
 
 # Sync primitives
 parking_lot = "0.12"

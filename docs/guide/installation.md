@@ -72,6 +72,15 @@ docker run --rm -p 8080:8080 -v ./api.bca:/config/api.bca \
   ghcr.io/barbacane-dev/barbacane serve --artifact /config/api.bca --listen 0.0.0.0:8080
 ```
 
+To serve HTTPS with a certificate from Let's Encrypt, publish port 443, which the CA's validation connects to, and keep `/var/lib/barbacane` in a named volume so a restart reuses the certificate ([ACME certificates](../reference/cli.md#acme-certificates)):
+
+```bash
+docker run -d -p 443:8443 -v barbacane-data:/var/lib/barbacane \
+  -v ./api.bca:/config/api.bca -e BARBACANE_TRUSTED_PUBKEY=<public key> \
+  ghcr.io/barbacane-dev/barbacane serve --artifact /config/api.bca \
+  --listen 0.0.0.0:8443 --acme-domain api.example.com --acme-accept-terms
+```
+
 ## crates.io
 
 With a Rust toolchain (the minimum supported version is 1.95):
