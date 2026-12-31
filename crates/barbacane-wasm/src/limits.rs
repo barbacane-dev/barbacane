@@ -29,6 +29,14 @@ pub struct PluginLimits {
     /// Fuel amount that approximates the execution time limit.
     /// This is calibrated to roughly correspond to max_execution_ms.
     pub max_fuel: u64,
+
+    /// Whether `max_fuel` was declared (in `plugin.toml` or the spec): a
+    /// declared value is the call's fuel whatever its payload.
+    pub fuel_declared: bool,
+
+    /// Whether `max_execution_ms` was declared: a declared value is the call's
+    /// deadline whatever its payload.
+    pub timeout_declared: bool,
 }
 
 impl Default for PluginLimits {
@@ -40,6 +48,8 @@ impl Default for PluginLimits {
             // Fuel is calibrated experimentally. This value gives roughly 100ms
             // on typical hardware. May need adjustment based on benchmarks.
             max_fuel: 100_000_000,
+            fuel_declared: false,
+            timeout_declared: false,
         }
     }
 }
@@ -47,21 +57,30 @@ impl Default for PluginLimits {
 impl PluginLimits {
     /// The fuel and wall-clock budget (ms) of one call with a `payload_len`
     /// byte payload. A large payload needs more instructions to deserialize,
-    /// so fuel grows with it, 100 per byte, and the deadline by the same
-    /// factor; neither passes its ceiling, nor drops below the plugin's limit.
+    /// so a default fuel grows with it, 100 per byte, and a default deadline
+    /// by the same factor; neither passes its ceiling, nor drops below the
+    /// plugin's limit. A declared value stays as declared.
     pub fn call_budget(&self, payload_len: usize) -> (u64, u64) {
         let fuel_ceiling = MAX_CALL_FUEL.max(self.max_fuel);
-        let fuel = self
+        let grown_fuel = self
             .max_fuel
             .max((payload_len as u64).saturating_mul(100))
             .min(fuel_ceiling);
-        let ratio = (fuel / self.max_fuel.max(1)).max(1);
-        let deadline_ceiling = MAX_CALL_TIMEOUT_MS.max(self.max_execution_ms);
-        let deadline = self
-            .max_execution_ms
-            .max(1)
-            .saturating_mul(ratio)
-            .min(deadline_ceiling);
+        let ratio = (grown_fuel / self.max_fuel.max(1)).max(1);
+        let fuel = if self.fuel_declared {
+            self.max_fuel
+        } else {
+            grown_fuel
+        };
+        let deadline = if self.timeout_declared {
+            self.max_execution_ms.max(1)
+        } else {
+            let deadline_ceiling = MAX_CALL_TIMEOUT_MS.max(self.max_execution_ms);
+            self.max_execution_ms
+                .max(1)
+                .saturating_mul(ratio)
+                .min(deadline_ceiling)
+        };
         (fuel, deadline)
     }
 
@@ -103,6 +122,32 @@ mod tests {
             limits.call_budget(usize::MAX),
             (MAX_CALL_FUEL, MAX_CALL_TIMEOUT_MS)
         );
+    }
+
+    #[test]
+    fn a_declared_fuel_or_timeout_is_a_cap_whatever_the_payload() {
+        let fuel_only = PluginLimits {
+            max_fuel: 20_000_000,
+            fuel_declared: true,
+            ..PluginLimits::default()
+        };
+        assert_eq!(fuel_only.call_budget(10_000_000), (20_000_000, 5_000));
+
+        let timeout_only = PluginLimits {
+            max_execution_ms: 50,
+            timeout_declared: true,
+            ..PluginLimits::default()
+        };
+        assert_eq!(timeout_only.call_budget(10_000_000), (1_000_000_000, 50));
+
+        let both = PluginLimits {
+            max_fuel: 20_000_000,
+            max_execution_ms: 50,
+            fuel_declared: true,
+            timeout_declared: true,
+            ..PluginLimits::default()
+        };
+        assert_eq!(both.call_budget(500_000_000), (20_000_000, 50));
     }
 
     #[test]

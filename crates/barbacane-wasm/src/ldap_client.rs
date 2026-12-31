@@ -112,25 +112,40 @@ impl LdapClient {
         })
     }
 
-    /// Blocking bind for use from sync WASM host functions.
+    /// Blocking bind for use from sync WASM host functions, given up after
+    /// `limit`.
     ///
     /// Must be called from a thread that is NOT inside a tokio runtime context
     /// (e.g. from within `std::thread::scope`).
-    pub fn bind_blocking(&self, req: &LdapBindRequest) -> Result<LdapResult, LdapError> {
-        self.runtime().block_on(self.bind(req))
+    pub fn bind_blocking(
+        &self,
+        limit: Duration,
+        req: &LdapBindRequest,
+    ) -> Result<LdapResult, LdapError> {
+        self.runtime().block_on(async {
+            tokio::time::timeout(limit, self.bind(req))
+                .await
+                .map_err(|_| LdapError::Timeout)?
+        })
     }
 
-    /// Blocking search for use from sync WASM host functions. `plugin` names the
-    /// calling plugin and partitions the connection cache.
+    /// Blocking search for use from sync WASM host functions, given up after
+    /// `limit`. `plugin` names the calling plugin and partitions the
+    /// connection cache.
     ///
     /// Must be called from a thread that is NOT inside a tokio runtime context
     /// (e.g. from within `std::thread::scope`).
     pub fn search_blocking(
         &self,
+        limit: Duration,
         plugin: &str,
         req: &LdapSearchRequest,
     ) -> Result<LdapResult, LdapError> {
-        self.runtime().block_on(self.search(plugin, req))
+        self.runtime().block_on(async {
+            tokio::time::timeout(limit, self.search(plugin, req))
+                .await
+                .map_err(|_| LdapError::Timeout)?
+        })
     }
 
     /// Verify credentials with a simple bind on a fresh connection.
@@ -630,21 +645,53 @@ mod tests {
     #[test]
     fn blocks_internal_directory_when_egress_disallowed() {
         let client = LdapClient::new(false).expect("ldap client");
-        let result = client.bind_blocking(&bind("ldap://169.254.169.254:389"));
+        let result = client.bind_blocking(Duration::MAX, &bind("ldap://169.254.169.254:389"));
         assert!(matches!(result, Err(LdapError::Blocked(_))));
+    }
+
+    /// A TCP listener that accepts connections and never answers.
+    fn silent_server() -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("local addr").port();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming().flatten() {
+                held.push(stream);
+            }
+        });
+        port
+    }
+
+    /// A bind to a directory that never answers gives up at its limit, not
+    /// at the operation timeout.
+    #[test]
+    fn a_bind_gives_up_at_its_limit() {
+        let port = silent_server();
+        let client = LdapClient::new(true).expect("ldap client");
+        let started = Instant::now();
+        let mut req = bind(&format!("ldap://127.0.0.1:{port}"));
+        req.conn.timeout_ms = Some(5_000);
+        let result = client.bind_blocking(Duration::from_millis(200), &req);
+        assert!(matches!(result, Err(LdapError::Timeout)), "{result:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "took {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
     fn bind_connection_refused() {
         let client = LdapClient::new(true).expect("ldap client");
-        let result = client.bind_blocking(&bind("ldap://127.0.0.1:13389"));
+        let result = client.bind_blocking(Duration::MAX, &bind("ldap://127.0.0.1:13389"));
         assert!(matches!(result, Err(LdapError::ConnectionFailed(_))));
     }
 
     #[test]
     fn search_connection_refused_leaves_cache_empty() {
         let client = LdapClient::new(true).expect("ldap client");
-        let result = client.search_blocking(PLUGIN, &search("ldap://127.0.0.1:13389"));
+        let result =
+            client.search_blocking(Duration::MAX, PLUGIN, &search("ldap://127.0.0.1:13389"));
         assert!(matches!(result, Err(LdapError::ConnectionFailed(_))));
         assert!(client.connections.lock().is_empty());
     }
@@ -652,7 +699,7 @@ mod tests {
     #[test]
     fn rejects_unknown_scheme() {
         let client = LdapClient::new(true).expect("ldap client");
-        let result = client.bind_blocking(&bind("http://127.0.0.1:389"));
+        let result = client.bind_blocking(Duration::MAX, &bind("http://127.0.0.1:389"));
         assert!(matches!(result, Err(LdapError::InvalidRequest(_))));
     }
 
@@ -686,21 +733,21 @@ mod tests {
         let mut anonymous = bind("ldap://127.0.0.1:13389");
         anonymous.conn.bind_dn.clear();
         assert!(matches!(
-            client.bind_blocking(&anonymous),
+            client.bind_blocking(Duration::MAX, &anonymous),
             Err(LdapError::InvalidRequest(_))
         ));
 
         let mut no_filter = search("ldap://127.0.0.1:13389");
         no_filter.filter.clear();
         assert!(matches!(
-            client.search_blocking(PLUGIN, &no_filter),
+            client.search_blocking(Duration::MAX, PLUGIN, &no_filter),
             Err(LdapError::InvalidRequest(_))
         ));
 
         let mut no_base = search("ldap://127.0.0.1:13389");
         no_base.base_dn.clear();
         assert!(matches!(
-            client.search_blocking(PLUGIN, &no_base),
+            client.search_blocking(Duration::MAX, PLUGIN, &no_base),
             Err(LdapError::InvalidRequest(_))
         ));
     }
@@ -712,14 +759,14 @@ mod tests {
         let mut req = bind("ldap://127.0.0.1:13389");
         req.conn.allow_plaintext = false;
         assert!(matches!(
-            client.bind_blocking(&req),
+            client.bind_blocking(Duration::MAX, &req),
             Err(LdapError::PlaintextRefused)
         ));
 
         let mut req = search("ldap://127.0.0.1:13389");
         req.conn.allow_plaintext = false;
         assert!(matches!(
-            client.search_blocking(PLUGIN, &req),
+            client.search_blocking(Duration::MAX, PLUGIN, &req),
             Err(LdapError::PlaintextRefused)
         ));
     }
@@ -753,7 +800,7 @@ mod tests {
         let client = LdapClient::new(true).expect("ldap client");
         let mut req = bind("ldaps://127.0.0.1:13636");
         req.conn.allow_plaintext = false;
-        let result = client.bind_blocking(&req);
+        let result = client.bind_blocking(Duration::MAX, &req);
         assert!(matches!(
             result,
             Err(LdapError::ConnectionFailed(_)) | Err(LdapError::Timeout)
@@ -764,7 +811,7 @@ mod tests {
     fn bind_blocking_from_thread_scope() {
         let client = LdapClient::new(true).expect("ldap client");
         let result = std::thread::scope(|s| {
-            s.spawn(|| client.bind_blocking(&bind("ldap://127.0.0.1:13389")))
+            s.spawn(|| client.bind_blocking(Duration::MAX, &bind("ldap://127.0.0.1:13389")))
                 .join()
                 .unwrap()
         });

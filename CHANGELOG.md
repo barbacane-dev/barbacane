@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   > **Upgrade note:** add `phase="request"` to a query that should keep counting requests only.
 - **waf**: a request or response the WAF blocks is counted in `barbacane_waf_blocked_total` only. It was also counted in `barbacane_validation_failures_total` with reason `waf_blocked` ([#599](https://github.com/barbacane-dev/barbacane/issues/599)).
   > **Upgrade note:** count WAF blocks with `barbacane_waf_blocked_total`.
+- **plugin runtime**: a `fuel` or `timeout_ms` a plugin declares in `plugin.toml`, or a spec sets in its `limits`, is the call's budget whatever its payload; the defaults still grow with a large payload. A declared value grew with the payload up to the gateway's ceilings, so a plugin could run longer than it declared ([#599](https://github.com/barbacane-dev/barbacane/issues/599)).
+  > **Upgrade note:** a plugin that declares `fuel` or `timeout_ms` and handles large bodies may now run out of it: raise the value, or remove it to get the default that grows with the payload.
+- **plugin runtime**: each network wait of a host function (HTTP, LDAP, Kafka, NATS) lasts no longer than the plugin call has left of its 120 seconds; an HTTP call cut short answers `504`. A wait that began near the end could run up to 60 seconds past it ([#599](https://github.com/barbacane-dev/barbacane/issues/599)).
 - **docs**: every page of docs.barbacane.dev is also served as Markdown at the same path ending in `.md` (`guide/getting-started.md`), and the site root has `llms.txt` (each page and each plugin's configuration schema, with a one-line description) and `llms-full.txt` (every page in one file), for AI agents and coding assistants. Each HTML page has its own description, a canonical link, and links to its Markdown and to `llms.txt`. The docs call Barbacane the light, zero-trust API gateway, as the website does.
 
 ## [1.0.1] - 2026-12-28

@@ -90,12 +90,15 @@ impl KafkaPublisher {
         })
     }
 
-    /// Blocking publish for use from sync WASM host functions.
+    /// Blocking publish for use from sync WASM host functions, given up after
+    /// `limit` or the publisher's own deadline, whichever comes first.
     ///
     /// Must be called from a thread that is NOT inside a tokio runtime context
     /// (e.g. from within `std::thread::scope`).
+    #[allow(clippy::too_many_arguments)]
     pub fn publish_blocking(
         &self,
+        limit: Duration,
         brokers: &str,
         tls: bool,
         topic: &str,
@@ -105,7 +108,7 @@ impl KafkaPublisher {
     ) -> Result<PublishResult, BrokerError> {
         self.runtime().block_on(async {
             tokio::time::timeout(
-                self.deadline,
+                self.deadline.min(limit),
                 self.publish(brokers, tls, topic, key, payload, headers),
             )
             .await
@@ -525,6 +528,7 @@ mod tests {
     fn blocks_internal_broker_when_egress_disallowed() {
         let publisher = KafkaPublisher::new(false).expect("kafka publisher");
         let result = publisher.publish_blocking(
+            Duration::MAX,
             "169.254.169.254:9092",
             false,
             "test-topic",
@@ -539,6 +543,7 @@ mod tests {
     fn publish_blocking_connection_refused() {
         let publisher = KafkaPublisher::new(true).expect("kafka publisher");
         let result = publisher.publish_blocking(
+            Duration::MAX,
             "127.0.0.1:19092",
             false,
             "test-topic",
@@ -551,12 +556,50 @@ mod tests {
         assert!(matches!(err, BrokerError::ConnectionFailed(_)));
     }
 
+    /// A TCP listener that accepts connections and never answers.
+    fn silent_server() -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("local addr").port();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming().flatten() {
+                held.push(stream);
+            }
+        });
+        port
+    }
+
+    /// A publish to a broker that never answers gives up at its limit, not
+    /// at the publisher's deadline.
+    #[test]
+    fn a_publish_gives_up_at_its_limit() {
+        let port = silent_server();
+        let publisher = KafkaPublisher::new(true).expect("kafka publisher");
+        let started = Instant::now();
+        let result = publisher.publish_blocking(
+            Duration::from_millis(200),
+            &format!("127.0.0.1:{port}"),
+            false,
+            "test-topic",
+            None,
+            b"hello",
+            BTreeMap::new(),
+        );
+        assert!(matches!(result, Err(BrokerError::Timeout)), "{result:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "took {:?}",
+            started.elapsed()
+        );
+    }
+
     #[test]
     fn publish_blocking_from_thread_scope() {
         let publisher = KafkaPublisher::new(true).expect("kafka publisher");
         let result = std::thread::scope(|s| {
             s.spawn(|| {
                 publisher.publish_blocking(
+                    Duration::MAX,
                     "127.0.0.1:19092",
                     false,
                     "test-topic",
@@ -578,6 +621,7 @@ mod tests {
         headers.insert("x-request-id".to_string(), "req-123".to_string());
 
         let result = publisher.publish_blocking(
+            Duration::MAX,
             "127.0.0.1:19092",
             false,
             "test-topic",
@@ -683,6 +727,7 @@ mod tests {
             KafkaPublisher::with_permit(Some(Arc::new(move |addr: &SocketAddr| *addr == address)))
                 .expect("kafka publisher");
         let _ = publisher.publish_blocking(
+            Duration::MAX,
             &address.to_string(),
             true,
             "test-topic",
@@ -719,6 +764,7 @@ mod tests {
         let (sent, received) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let result = publisher.publish_blocking(
+                Duration::MAX,
                 &address.to_string(),
                 false,
                 "test-topic",
@@ -754,6 +800,7 @@ mod tests {
         })))
         .expect("kafka publisher");
         let result = publisher.publish_blocking(
+            Duration::MAX,
             &bootstrap.to_string(),
             false,
             "test-topic",
@@ -779,6 +826,7 @@ mod tests {
         let publisher =
             KafkaPublisher::with_permit(Some(Arc::new(|_: &SocketAddr| true))).expect("publisher");
         let result = publisher.publish_blocking(
+            Duration::MAX,
             "[::1]:9092",
             false,
             "test-topic",
@@ -796,6 +844,7 @@ mod tests {
     fn publish_blocking_comma_separated_brokers() {
         let publisher = KafkaPublisher::new(true).expect("kafka publisher");
         let result = publisher.publish_blocking(
+            Duration::MAX,
             "127.0.0.1:19092, 127.0.0.1:19093",
             false,
             "test-topic",

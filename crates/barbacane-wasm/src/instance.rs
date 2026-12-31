@@ -212,6 +212,15 @@ fn wall_clock_spent(caller: &Caller<'_, PluginState>) -> bool {
     state.call_started.elapsed() >= state.max_call_wall_clock
 }
 
+/// The wall-clock time the current call has left, which bounds each network
+/// wait of a host function.
+fn wall_clock_left(caller: &Caller<'_, PluginState>) -> Duration {
+    let state = caller.data();
+    state
+        .max_call_wall_clock
+        .saturating_sub(state.call_started.elapsed())
+}
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct PluginHttpRequest {
     pub(crate) method: String,
@@ -1007,6 +1016,7 @@ fn ldap_host_call<R>(
             &crate::ldap_client::LdapClient,
             &str,
             &R,
+            Duration,
         ) -> Result<crate::ldap::LdapResult, crate::ldap::LdapError>
         + Send,
 ) -> i32
@@ -1047,11 +1057,12 @@ where
     };
     // The plugin name partitions the client's connection cache.
     let plugin = caller.data().plugin_name.clone();
+    let limit = wall_clock_left(&caller);
 
     // Use thread::scope to escape the main tokio runtime context, then run the
     // operation on the client's own runtime.
     let result = std::thread::scope(|s| {
-        let handle = s.spawn(in_request_span(|| op(&client, &plugin, &request)));
+        let handle = s.spawn(in_request_span(|| op(&client, &plugin, &request, limit)));
 
         match handle.join() {
             Ok(result) => Some(result),
@@ -1203,26 +1214,34 @@ fn http_call(mut caller: Caller<'_, PluginState>, req_ptr: i32, req_len: i32, po
     // the gateway's runtime is blocked on this WASM call, and `block_on`
     // cannot run inside it. The connection the call opens stays on the
     // client's runtime for the next call.
+    let limit = wall_clock_left(&caller);
     let response_result = std::thread::scope(|s| {
         let handle = s.spawn(in_request_span(|| {
             let rt = http_client.runtime();
 
             rt.block_on(async {
-                let outcome = if pooled {
-                    let (outcome, endpoint) = http_client
-                        .pool_call(
-                            request,
-                            &endpoints,
-                            retries,
-                            tls.as_ref(),
-                            metrics.as_deref(),
-                        )
-                        .await;
-                    used_endpoint = endpoint;
-                    outcome
-                } else {
-                    http_client.call_with_tls(request, tls.as_ref()).await
+                let call = async {
+                    if pooled {
+                        let (outcome, endpoint) = http_client
+                            .pool_call(
+                                request,
+                                &endpoints,
+                                retries,
+                                tls.as_ref(),
+                                metrics.as_deref(),
+                            )
+                            .await;
+                        used_endpoint = endpoint;
+                        outcome
+                    } else {
+                        http_client.call_with_tls(request, tls.as_ref()).await
+                    }
                 };
+                // The call, retries included, waits no longer than the
+                // plugin call has left.
+                let outcome = tokio::time::timeout(limit, call)
+                    .await
+                    .unwrap_or(Err(crate::http_client::HttpClientError::Timeout));
                 match outcome {
                     Ok(mut response) => {
                         // Strip body into side-channel to avoid base64
@@ -2513,12 +2532,14 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                     }
                 };
                 let headers = message.headers.clone();
+                let limit = wall_clock_left(&caller);
 
                 // Use thread::scope to escape the main tokio runtime context,
                 // then call publish_blocking which uses the publisher's own runtime.
                 let result = std::thread::scope(|s| {
                     let handle = s.spawn(in_request_span(|| {
-                        publisher.publish_blocking(&brokers, tls, &topic, key, &payload, headers)
+                        publisher
+                            .publish_blocking(limit, &brokers, tls, &topic, key, &payload, headers)
                     }));
 
                     match handle.join() {
@@ -2635,12 +2656,13 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                     }
                 };
                 let headers = message.headers.clone();
+                let limit = wall_clock_left(&caller);
 
                 // Use thread::scope to escape the main tokio runtime context,
                 // then call publish_blocking which uses the publisher's own runtime.
                 let result = std::thread::scope(|s| {
                     let handle = s.spawn(in_request_span(|| {
-                        publisher.publish_blocking(&url, &subject, payload, headers)
+                        publisher.publish_blocking(limit, &url, &subject, payload, headers)
                     }));
 
                     match handle.join() {
@@ -2711,7 +2733,7 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                     req_ptr,
                     req_len,
                     "LDAP bind",
-                    |client, _plugin, req| client.bind_blocking(req),
+                    |client, _plugin, req, limit| client.bind_blocking(limit, req),
                 )
             },
         )
@@ -2728,7 +2750,7 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                     req_ptr,
                     req_len,
                     "LDAP search",
-                    |client, plugin, req| client.search_blocking(plugin, req),
+                    |client, plugin, req, limit| client.search_blocking(limit, plugin, req),
                 )
             },
         )
@@ -3848,5 +3870,59 @@ mod wall_clock_tests {
         // instead of waiting out its 40 calls.
         assert!(result.is_ok(), "{result:?}");
         assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
+    }
+
+    /// One HTTP call to an upstream slower than the time the plugin call has
+    /// left gives up when that time is spent, not when the upstream answers.
+    #[test]
+    fn an_http_call_waits_no_longer_than_the_call_has_left() {
+        let port = slow_server(Duration::from_secs(3));
+        let limits = PluginLimits {
+            max_fuel: 10_000_000,
+            max_execution_ms: 10_000,
+            ..PluginLimits::default()
+        };
+        let engine = crate::WasmEngine::with_limits(limits.clone()).expect("engine");
+        let wasm = wat::parse_str(
+            r#"(module
+                (import "barbacane" "host_http_call" (func $call (param i32 i32) (result i32)))
+                (memory (export "memory") 1)
+                (func (export "alloc") (param i32) (result i32) (i32.const 1024))
+                (func (export "init") (param i32 i32) (result i32) (i32.const 0))
+                (func (export "dispatch") (param i32 i32) (result i32)
+                    (drop (call $call (local.get 0) (local.get 1)))
+                    (i32.const 0)))"#,
+        )
+        .expect("valid wat");
+        let module = engine
+            .compile(&wasm, "waits".into(), "0.0.0".into(), false)
+            .expect("compiles");
+        let client = HttpClient::new(HttpClientConfig {
+            allow_plaintext: true,
+            allow_internal_egress: true,
+            ..HttpClientConfig::default()
+        })
+        .expect("client");
+        let mut instance = PluginInstance::new_with_all_options(
+            &module,
+            limits,
+            Some(Arc::new(client)),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("instance");
+        instance.store.data_mut().max_call_wall_clock = Duration::from_millis(300);
+
+        let request =
+            format!(r#"{{"method":"GET","url":"http://127.0.0.1:{port}/","headers":{{}}}}"#);
+        let started = Instant::now();
+        let result = instance.dispatch(request.as_bytes());
+        let elapsed = started.elapsed();
+        assert!(result.is_ok(), "{result:?}");
+        assert!(elapsed < Duration::from_millis(1500), "took {elapsed:?}");
     }
 }
