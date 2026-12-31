@@ -7760,7 +7760,8 @@ struct BodySizes {
 
 /// The limits one plugin runs with: those it declares, the defaults for the
 /// rest. A plugin that holds bodies gets at least room for its largest request
-/// and response body together plus 4 MiB of working memory.
+/// and response body together plus 4 MiB of working memory. A declared fuel or
+/// timeout is a cap; a default one grows with a call's payload.
 fn limits_for_plugin(declared: &DeclaredLimits, bodies: BodySizes) -> PluginLimits {
     const MIB: usize = 1024 * 1024;
     let defaults = PluginLimits::default();
@@ -7777,6 +7778,8 @@ fn limits_for_plugin(declared: &DeclaredLimits, bodies: BodySizes) -> PluginLimi
         max_memory_bytes,
         max_fuel: declared.fuel.unwrap_or(defaults.max_fuel),
         max_execution_ms: declared.timeout_ms.unwrap_or(defaults.max_execution_ms),
+        fuel_declared: declared.fuel.is_some(),
+        timeout_declared: declared.timeout_ms.is_some(),
         ..defaults
     }
 }
@@ -7880,6 +7883,16 @@ mod plugin_limits_tests {
         assert_eq!(limits.max_memory_bytes, 4 * MIB);
         assert_eq!(limits.max_fuel, 5_000);
         assert_eq!(limits.max_execution_ms, 20);
+        assert_eq!(
+            limits.call_budget(10_000_000),
+            (5_000, 20),
+            "a declared fuel and timeout are caps"
+        );
+        let defaults = limits_for_plugin(&DeclaredLimits::default(), bodies(0, 0));
+        assert!(
+            defaults.call_budget(10_000_000) > (defaults.max_fuel, defaults.max_execution_ms),
+            "a default fuel and timeout grow with the payload"
+        );
     }
 
     /// A plugin holding bodies gets room for its largest request and response
