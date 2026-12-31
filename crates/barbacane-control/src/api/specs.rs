@@ -604,11 +604,13 @@ mod tests {
                 name: "cors".to_string(),
                 config: serde_json::json!({"origins": ["*"]}),
                 enabled: true,
+                rate_limit_operation: None,
             },
             MiddlewareConfig {
                 name: "rate-limit@1.0.0".to_string(),
                 config: serde_json::json!({"quota": 60}),
                 enabled: true,
+                rate_limit_operation: None,
             },
         ];
 
@@ -645,6 +647,7 @@ mod tests {
             name: "auth".to_string(),
             config: serde_json::json!({}),
             enabled: true,
+            rate_limit_operation: None,
         }]);
         spec.operations.push(op);
 
@@ -662,12 +665,14 @@ mod tests {
             name: "auth".to_string(),
             config: serde_json::json!({"audience": "api"}),
             enabled: true,
+            rate_limit_operation: None,
         }];
         let mut op = test_operation("GET", "/health");
         op.middlewares = Some(vec![MiddlewareConfig {
             name: "auth".to_string(),
             config: serde_json::Value::Null,
             enabled: false,
+            rate_limit_operation: None,
         }]);
         spec.operations.push(op);
 
@@ -683,6 +688,7 @@ mod tests {
             name: "cors".to_string(),
             config: serde_json::json!({}),
             enabled: true,
+            rate_limit_operation: None,
         }];
 
         let mut op = test_operation("GET", "/stations");
@@ -694,6 +700,7 @@ mod tests {
             name: "cache".to_string(),
             config: serde_json::json!({"ttl": 300}),
             enabled: true,
+            rate_limit_operation: None,
         }]);
         spec.operations.push(op);
 

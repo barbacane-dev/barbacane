@@ -233,3 +233,50 @@ async fn test_rate_limit_auth_context_ignores_client_headers() {
         assert_eq!(resp.status(), expected, "request {}", i + 1);
     }
 }
+
+/// The status of a GET to `path` from one client.
+async fn status(gateway: &TestGateway, path: &str) -> u16 {
+    gateway
+        .request_builder(reqwest::Method::GET, path)
+        .header("x-client-id", "same-client")
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+/// Entries of one configuration in two operations keep a count for each
+/// operation, unless they name a `policy_name`, which shares the count.
+#[tokio::test]
+async fn an_operation_entry_counts_its_own_operation_only() {
+    let gateway = TestGateway::from_spec(&fixture("rate-limit.yaml"))
+        .await
+        .expect("failed to start gateway");
+
+    assert_eq!(status(&gateway, "/own-a").await, 200);
+    assert_eq!(status(&gateway, "/own-a").await, 429);
+    assert_eq!(
+        status(&gateway, "/own-b").await,
+        200,
+        "/own-a spent /own-b's quota"
+    );
+
+    assert_eq!(status(&gateway, "/shared-a").await, 200);
+    assert_eq!(
+        status(&gateway, "/shared-b").await,
+        429,
+        "entries naming one policy_name share their count"
+    );
+}
+
+/// A root-level entry counts every operation it covers.
+#[tokio::test]
+async fn a_root_entry_counts_every_operation_it_covers() {
+    let gateway = TestGateway::from_spec(&fixture("rate-limit-root.yaml"))
+        .await
+        .expect("failed to start gateway");
+
+    assert_eq!(status(&gateway, "/a").await, 200);
+    assert_eq!(status(&gateway, "/b").await, 429);
+}

@@ -1523,6 +1523,7 @@ plugins:
                 name: "rate-limit".to_string(),
                 config: serde_json::json!({}),
                 enabled: true,
+                rate_limit_operation: None,
             }],
             extensions: BTreeMap::new(),
             operations: vec![
@@ -1566,6 +1567,7 @@ plugins:
                         name: "jwt-auth@1.0.0".to_string(),
                         config: serde_json::json!({}),
                         enabled: true,
+                        rate_limit_operation: None,
                     }]),
                     deprecated: false,
                     sunset: None,

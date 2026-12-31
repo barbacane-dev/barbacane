@@ -254,10 +254,16 @@ fn namespace_key(plugin_name: &str, key: &str) -> String {
     format!("{plugin_name}\u{0}{key}")
 }
 
-/// The rate-limit scope of one configured plugin instance: plugin entries with
-/// different configurations never share a bucket or a partition table.
-fn rate_limit_scope(plugin_name: &str, config_hash: &str) -> String {
-    namespace_key(plugin_name, config_hash)
+/// The rate-limit scope of one configured plugin entry: entries with
+/// different configurations never share a bucket or a partition table, and an
+/// entry that keeps its counts for one `operation` shares them with no other
+/// operation.
+fn rate_limit_scope(plugin_name: &str, config_hash: &str, operation: Option<&str>) -> String {
+    let scope = namespace_key(plugin_name, config_hash);
+    match operation {
+        Some(operation) => format!("{scope}\u{0}{operation}"),
+        None => scope,
+    }
 }
 
 /// The cache scope of a configured plugin instance: it reads and writes only
@@ -336,6 +342,10 @@ pub struct PluginState {
     /// Hash of the configuration this instance was initialised with; it scopes
     /// the instance's rate-limit buckets.
     pub config_hash: String,
+
+    /// The operation the current call keeps its rate-limit counts for, which
+    /// scopes the buckets further; `None` shares them across operations.
+    pub rate_limit_operation: Option<String>,
 
     /// Output buffer for plugin results.
     pub output_buffer: Vec<u8>,
@@ -475,6 +485,7 @@ impl PluginState {
         Self {
             plugin_name,
             config_hash: String::new(),
+            rate_limit_operation: None,
             output_buffer: Vec::new(),
             context: RequestContext::default(),
             max_memory: limits.max_memory_bytes,
@@ -945,6 +956,12 @@ impl PluginInstance {
     }
 
     /// Set the hash of the configuration this instance runs with.
+    /// Set the operation the next calls keep their rate-limit counts for, or
+    /// `None` for counts shared by every operation of the entry.
+    pub fn set_rate_limit_operation(&mut self, operation: Option<&str>) {
+        self.store.data_mut().rate_limit_operation = operation.map(str::to_string);
+    }
+
     pub fn set_config_hash(&mut self, config_hash: &str) {
         self.store.data_mut().config_hash = config_hash.to_string();
     }
@@ -2122,7 +2139,11 @@ pub(crate) fn add_host_functions(linker: &mut Linker<PluginState>) -> Result<(),
                 };
 
                 let state = caller.data();
-                let scope = rate_limit_scope(&state.plugin_name, &state.config_hash);
+                let scope = rate_limit_scope(
+                    &state.plugin_name,
+                    &state.config_hash,
+                    state.rate_limit_operation.as_deref(),
+                );
 
                 // Check the rate limit
                 let result = rate_limiter.check(&scope, &key, quota, window_secs as u64);
