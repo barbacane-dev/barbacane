@@ -683,10 +683,16 @@ The examples below assume the key is set.
 | `--allow-unsigned` | No | `false` | Load artifacts no trusted key has signed, when `BARBACANE_TRUSTED_PUBKEY` is unset (development and testing only; every load logs a warning) |
 | `--tls-cert` | No | - | Path to TLS certificate file (PEM format) |
 | `--tls-key` | No | - | Path to TLS private key file (PEM format) |
-| `--tls-min-version` | No | `1.3` | Minimum TLS version (`1.2` or `1.3`). Post-quantum key exchange needs TLS 1.3. Requires `--tls-cert` |
-| `--tls-policy` | No | `prefer-post-quantum` | Key exchange and cipher suites the listener accepts: `prefer-post-quantum`, `post-quantum` or `cnsa2`. Requires `--tls-cert`. See [TLS policy](#tls-policy) |
-| `--tls-client-ca` | No | - | CA certificates (PEM) that client certificates must chain to; every client then presents one (mutual TLS). Requires `--tls-cert`. See [Client certificates](#client-certificates) |
+| `--tls-min-version` | No | `1.3` | Minimum TLS version (`1.2` or `1.3`). Post-quantum key exchange needs TLS 1.3. Requires `--tls-cert` or `--acme-domain` |
+| `--tls-policy` | No | `prefer-post-quantum` | Key exchange and cipher suites the listener accepts: `prefer-post-quantum`, `post-quantum` or `cnsa2`. Requires `--tls-cert` or `--acme-domain`, which takes `prefer-post-quantum` only. See [TLS policy](#tls-policy) |
+| `--tls-client-ca` | No | - | CA certificates (PEM) that client certificates must chain to; every client then presents one (mutual TLS). Requires `--tls-cert` or `--acme-domain`. See [Client certificates](#client-certificates) |
 | `--tls-reload-interval` | No | `60` | Seconds between checks of the certificate, key and client CA files; changed files are loaded without a restart. `0` turns the check off; `SIGHUP` reloads at any time. Requires `--tls-cert`. See [Reloading certificates](#reloading-certificates) |
+| `--acme-domain` | No | - | Names the listener's certificate covers, comma-separated, obtained and renewed from an ACME CA. Refused with `--tls-cert` and `--tls-key`; requires `--acme-accept-terms`. See [ACME certificates](#acme-certificates) |
+| `--acme-accept-terms` | No | - | Agree to the ACME CA's terms of service. Requires `--acme-domain` |
+| `--acme-directory` | No | Let's Encrypt | The ACME CA's directory URL. Requires `--acme-domain` |
+| `--acme-directory-ca` | No | - | CA certificates (PEM) the directory's HTTPS certificate may chain to, beside the built-in roots, for a private CA. Requires `--acme-domain` |
+| `--acme-contact` | No | - | A contact for the ACME account, an email address or a `mailto:` URL. Requires `--acme-domain` |
+| `--acme-dir` | No | `/var/lib/barbacane/acme` | Where the ACME account and certificate are kept (env: `BARBACANE_ACME_DIR`) |
 | `--keepalive-timeout` | No | `60` | How long a connection may go without a request, in seconds: a connection that sends nothing, an HTTP/1.1 connection between requests and an HTTP/2 connection with no request in flight are closed after it (an HTTP/2 one with `GOAWAY`, after the responses it is sending). Also the deadline for a request's headers (HTTP/1.1), after which the connection is closed, and for its body (both protocols), answered 408 when missed. On HTTP/2 the gateway pings the client every 20 seconds and closes the connection when a ping goes unanswered for this long |
 | `--shutdown-timeout` | No | `30` | Graceful shutdown timeout in seconds |
 | `--max-connections` | No | `10000` | Maximum number of concurrently served connections, from 1; a connection past it is closed at once. Also set by `BARBACANE_MAX_CONNECTIONS`, the flag taking precedence. See [Connection cap](#connection-cap) |
@@ -839,6 +845,29 @@ barbacane serve --artifact api.bca \
 The certificate, the key and the client CA are loaded again while the gateway serves: when their content changes (checked every `--tls-reload-interval` seconds, 60 by default), and on `SIGHUP`. New handshakes use the new files; established connections keep the configuration they started with. When the files do not load (a key that does not match the certificate, a file being written), the gateway logs `TLS configuration not reloaded` and keeps serving the previous configuration; it tries again when the files change or on the next `SIGHUP`. A successful reload logs `TLS configuration reloaded`.
 
 To replace a certificate and key, write both and then send `SIGHUP`, or let the next check pick them up. Mounted Kubernetes secrets and cert-manager renewals are picked up by the check.
+
+#### ACME certificates
+
+With `--acme-domain`, the gateway obtains the listener's certificate from an ACME CA (RFC 8555), Let's Encrypt by default, keeps it, and renews it:
+
+```bash
+barbacane serve --artifact api.bca \
+  --listen 0.0.0.0:443 \
+  --acme-domain api.example.com,www.example.com \
+  --acme-accept-terms \
+  --acme-contact ops@example.com \
+  --acme-dir /var/lib/barbacane/acme
+```
+
+- **Validation:** TLS-ALPN-01 (RFC 8737) on the listener itself. The CA connects to port 443 of each name and the gateway answers with a challenge certificate; that connection never reaches a route. The listener must be reachable on port 443, directly or through a port mapping. A wildcard name, which needs DNS-01, and an IP address are refused.
+- **Keys:** ECDSA P-256, for the account and the certificate.
+- **Storage:** the account and the certificate are kept under `--acme-dir`, one directory per CA, readable by the gateway's user only, so a restart serves the stored certificate instead of ordering again (CAs rate-limit orders). The gateway does not start when it cannot write there.
+- **First start:** until the first certificate is issued, the admin API's `/health` answers `503` with `{"status":"awaiting_certificate"}`, and every handshake but the CA's fails. Point a liveness probe elsewhere than `/health`, or give it enough time for the first order.
+- **Renewal:** in the window the CA suggests through ACME Renewal Information (RFC 9773), otherwise two thirds into the certificate's lifetime. New handshakes use the new certificate; established connections keep theirs. A failed order is logged, counted in `barbacane_acme_orders_total{result="failed"}`, and retried after 10 minutes, doubling up to 6 hours, while the current certificate is served. `barbacane_tls_certificate_expiry_timestamp_seconds` tells when it expires.
+- **TLS settings:** `--tls-min-version` and `--tls-client-ca` apply as with files; the CA's validation handshake needs no client certificate. `--tls-policy post-quantum` and `cnsa2` are refused, since a CA's validation may offer none of their key exchanges.
+- **Several data planes:** each would order its own certificate and answer only its own validations. Replicas keep certificate files, from cert-manager or a shared ACME client.
+
+For trials, use Let's Encrypt's staging directory, whose rate limits are higher and whose certificates browsers do not trust: `--acme-directory https://acme-staging-v02.api.letsencrypt.org/directory`.
 
 ### Connection cap
 

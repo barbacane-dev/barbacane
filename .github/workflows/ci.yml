@@ -592,6 +592,8 @@ jobs:
       BARBACANE_TEST_LDAP_URL: ldap://127.0.0.1:3893
       # Broker for the kafka dispatcher tests (tests/kafka.rs).
       BARBACANE_TEST_KAFKA_BROKERS: localhost:9092
+      # ACME CA for the ACME test (tests/listener_tls.rs).
+      BARBACANE_TEST_ACME_DIRECTORY: https://localhost:14000/dir
     services:
       # glauth with its built-in default directory (dc=glauth,dc=com, plain
       # LDAP on 3893, johndoe/dogood in superheros, serviceuser/mysecret in
@@ -606,6 +608,17 @@ jobs:
         image: apache/kafka-native:4.4.0
         ports:
           - 9092:9092
+      # Pebble, Let's Encrypt's test ACME CA, for the ACME test in
+      # tests/listener_tls.rs: it validates acme.test on port 5001 of the
+      # runner, where that test's gateway listens.
+      pebble:
+        image: ghcr.io/letsencrypt/pebble:2.10.3
+        env:
+          PEBBLE_VA_NOSLEEP: "1"
+        options: --add-host=acme.test:host-gateway
+        ports:
+          - 14000:14000
+          - 15000:15000
     steps:
       - uses: actions/checkout@v6
         with:
@@ -1226,6 +1239,18 @@ jobs:
     timeout-minutes: 60
     needs: [changes, build]
     if: needs.changes.outputs.code == 'true'
+    services:
+      # Pebble, Let's Encrypt's test ACME CA, for the ACME test in
+      # tests/listener_tls.rs: it validates acme.test on port 5001 of the
+      # runner, where that test's gateway listens.
+      pebble:
+        image: ghcr.io/letsencrypt/pebble:2.10.3
+        env:
+          PEBBLE_VA_NOSLEEP: "1"
+        options: --add-host=acme.test:host-gateway
+        ports:
+          - 14000:14000
+          - 15000:15000
     steps:
       - uses: actions/checkout@v6
         with:
@@ -1282,6 +1307,7 @@ jobs:
         env:
           BARBACANE_TEST_BINARY: ${{ runner.temp }}/barbacane-fips
           BARBACANE_TEST_FIPS: "1"
+          BARBACANE_TEST_ACME_DIRECTORY: https://localhost:14000/dir
         run: >-
           cargo test --locked -p barbacane-test
           --test listener_tls --test upstream_tls --test s3_dispatch

@@ -67,6 +67,12 @@ pub struct TlsHandshakeLabels {
     pub key_exchange: String,
 }
 
+/// An ACME order's outcome: `issued` or `failed`.
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+pub struct AcmeOrderLabels {
+    pub result: String,
+}
+
 /// A TLS handshake that did not complete: `incompatible` when client and
 /// listener share no version, key exchange or cipher suite, `timeout`, or
 /// `error` for anything else.
@@ -214,6 +220,11 @@ pub struct MetricsRegistry {
     pub connections_total: Counter,
     pub tls_handshakes_total: Family<TlsHandshakeLabels, Counter>,
     pub tls_handshake_failures_total: Family<TlsHandshakeFailureLabels, Counter>,
+    /// When the listener's ACME certificate expires, as a Unix timestamp; 0
+    /// without one.
+    pub tls_certificate_expiry_timestamp_seconds: Gauge,
+    /// ACME certificate orders, by outcome.
+    pub acme_orders_total: Family<AcmeOrderLabels, Counter>,
     /// Request headers dropped at ingress because the spec does not admit them.
     /// Unlabelled on purpose: a header name is attacker-controlled and would
     /// let a caller grow the series set without bound.
@@ -354,6 +365,19 @@ impl MetricsRegistry {
             "barbacane_tls_handshake_failures",
             "TLS handshakes that did not complete, by reason",
             tls_handshake_failures_total.clone(),
+        );
+
+        let tls_certificate_expiry_timestamp_seconds = Gauge::default();
+        registry.register(
+            "barbacane_tls_certificate_expiry_timestamp_seconds",
+            "When the listener's ACME certificate expires, as a Unix timestamp",
+            tls_certificate_expiry_timestamp_seconds.clone(),
+        );
+        let acme_orders_total = Family::<AcmeOrderLabels, Counter>::default();
+        registry.register(
+            "barbacane_acme_orders",
+            "ACME certificate orders, by result",
+            acme_orders_total.clone(),
         );
 
         let request_headers_dropped_total = Counter::default();
@@ -550,6 +574,8 @@ impl MetricsRegistry {
             connections_total,
             tls_handshakes_total,
             tls_handshake_failures_total,
+            tls_certificate_expiry_timestamp_seconds,
+            acme_orders_total,
             request_headers_dropped_total,
             requests_shed_total,
             validation_failures_total,
@@ -828,6 +854,21 @@ impl MetricsRegistry {
         self.tls_handshake_failures_total
             .get_or_create(&TlsHandshakeFailureLabels {
                 reason: reason.to_string(),
+            })
+            .inc();
+    }
+
+    /// Record when the listener's ACME certificate expires.
+    pub fn set_tls_certificate_expiry(&self, unix_secs: u64) {
+        self.tls_certificate_expiry_timestamp_seconds
+            .set(i64::try_from(unix_secs).unwrap_or(i64::MAX));
+    }
+
+    /// Count an ACME order, `issued` or `failed`.
+    pub fn record_acme_order(&self, result: &str) {
+        self.acme_orders_total
+            .get_or_create(&AcmeOrderLabels {
+                result: result.to_string(),
             })
             .inc();
     }

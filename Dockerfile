@@ -57,7 +57,7 @@ ENV CARGO_BUILD_JOBS=2
 # Build the data plane binary
 RUN cargo auditable build --locked --release --package barbacane && \
     cp target/release/barbacane /usr/local/bin/barbacane && \
-    mkdir /artifacts
+    mkdir -p /artifacts/acme
 
 FROM scratch
 
@@ -76,8 +76,9 @@ COPY --from=builder /usr/local/bin/barbacane /barbacane
 COPY LICENSE /usr/share/doc/barbacane/LICENSE
 COPY --from=licenses /THIRD-PARTY-LICENSES.txt /usr/share/doc/barbacane/THIRD-PARTY-LICENSES.txt
 
-# Where a data plane in connected mode keeps the artifacts it is deployed:
-# owned by the user it runs as, which a named volume mounted here inherits.
+# Where a data plane in connected mode keeps the artifacts it is deployed, and
+# acme/ the ACME account and certificate (--acme-dir): owned by the user it
+# runs as, which a named volume mounted here inherits.
 COPY --from=builder --chown=65532:65532 /artifacts/ /var/lib/barbacane/
 ENV BARBACANE_ARTIFACT_DIR=/var/lib/barbacane
 

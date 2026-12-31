@@ -46,6 +46,10 @@ reqwest = { workspace = true }
 tokio-tungstenite = { workspace = true }
 futures-util = { workspace = true }
 arc-swap = "1.7"
+instant-acme = { workspace = true }
+rcgen = { workspace = true }
+x509-parser = { workspace = true }
+sha2 = { workspace = true }
 aws-lc-rs = { workspace = true }
 hex = { workspace = true }
 notify = { workspace = true }
@@ -70,7 +74,7 @@ serde-saphyr = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }
-rcgen = { workspace = true }
+time = "0.3"
 
 [[bench]]
 name = "routing"

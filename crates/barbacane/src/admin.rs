@@ -213,6 +213,12 @@ fn health_response(state: &AdminState) -> Response<Full<Bytes>> {
     if DRAINING.load(Ordering::Relaxed) {
         return json_response(StatusCode::SERVICE_UNAVAILABLE, r#"{"status":"draining"}"#);
     }
+    if crate::acme::AWAITING_CERTIFICATE.load(Ordering::Relaxed) {
+        return json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            r#"{"status":"awaiting_certificate"}"#,
+        );
+    }
     let manifest = state.manifest.load();
     let uptime_secs = state.started_at.elapsed().as_secs();
 
