@@ -33,6 +33,7 @@
 - [Reserved Endpoints](reference/endpoints.md)
 - [Problem types](reference/problem-types.md)
 - [Stability policy](reference/stability.md)
+- [Penetration test](reference/penetration-test.md)
 
 # Contributing
 
