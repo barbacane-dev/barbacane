@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.1.0] - 2026-12-31
+## [1.1.0] - 2027-01-01
 
 A minor release of 1.x: certificates from an ACME CA, Ed25519 tokens, `s3` behind a private CA, the behaviour changes held from 1.0.1 ([#599](https://github.com/barbacane-dev/barbacane/issues/599)), each with its upgrade note, and the fixes of one advisory: [GHSA-96mm-mq4h-434g](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-96mm-mq4h-434g) (low). Security fixes are released for the latest minor release only, so 1.0.x users upgrade to 1.1.0.
 

@@ -119,7 +119,7 @@ Released on 2026-12-29.
 - [x] **The behaviour changes held from 1.0.1** ([#599](https://github.com/barbacane-dev/barbacane/issues/599)), each with an upgrade note: a structured WAF audit record at every log level, response-phase WAF metrics, declared plugin limits as caps, a rate-limit entry counted per operation, `s3` range and conditional requests and its fallback on a 403, typed control-plane input, the docs site deployed on release.
 - [x] **Security fixes**: one advisory, low severity.
 
-Released on 2026-12-31.
+Released on 2027-01-01.
 
 ---
 
