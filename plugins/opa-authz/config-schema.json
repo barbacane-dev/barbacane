@@ -28,6 +28,12 @@
       "description": "Include parsed x-auth-claims header (set by upstream auth plugins) in the OPA input payload.",
       "default": true
     },
+    "exclude_headers": {
+      "type": "array",
+      "description": "Request headers left out of the OPA input, by name in any case. Defaults to the credential headers, so OPA's decision logs and policy bundles do not receive them; [] sends every header.",
+      "items": { "type": "string", "minLength": 1 },
+      "default": ["authorization", "proxy-authorization", "cookie", "x-api-key"]
+    },
     "deny_message": {
       "x-barbacane-client-visible": true,
       "type": "string",

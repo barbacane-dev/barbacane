@@ -4,6 +4,7 @@
 
 mod waf;
 
+use barbacane_lib::acme::{self, AcmeSettings};
 use barbacane_lib::client_ip::{resolve_forwarded, Arrival, ClientIpHeader, TrustedProxies};
 use barbacane_lib::idle;
 use barbacane_lib::lifecycle::background;
@@ -50,7 +51,6 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
-use tokio_rustls::TlsAcceptor;
 use tracing::Instrument;
 use uuid::Uuid;
 
@@ -64,7 +64,7 @@ const SERVER_HEADER: &str = "barbacane";
 /// bounded — a scanner hitting random URLs cannot create unbounded time-series.
 const UNMATCHED_ROUTE_LABEL: &str = "<unmatched>";
 
-use barbacane_telemetry::MetricsRegistry;
+use barbacane_telemetry::{MetricsRegistry, WafPhase};
 use std::collections::{HashMap, HashSet};
 
 use barbacane_compiler::{
@@ -718,6 +718,7 @@ enum Commands {
     },
 
     /// Run the gateway server.
+    #[command(group(clap::ArgGroup::new("tls_source").args(["tls_cert", "acme_domain"])))]
     Serve {
         /// Path to the .bca artifact file. Required without --control-plane;
         /// in connected mode, the artifact served until the control plane
@@ -814,32 +815,79 @@ enum Commands {
         tls_key: Option<String>,
 
         /// Minimum TLS version (1.2 or 1.3). Post-quantum key exchange needs
-        /// TLS 1.3; 1.2 also admits clients that cannot use it. Requires --tls-cert.
-        #[arg(long, default_value = "1.3", requires = "tls_cert", value_parser = ["1.2", "1.3"])]
+        /// TLS 1.3; 1.2 also admits clients that cannot use it. Requires
+        /// --tls-cert or --acme-domain.
+        #[arg(long, default_value = "1.3", requires = "tls_source", value_parser = ["1.2", "1.3"])]
         tls_min_version: String,
 
         /// Key exchange and cipher suites the listener accepts:
         /// prefer-post-quantum (hybrid ML-KEM first, classical groups for
         /// clients without it), post-quantum (ML-KEM groups only) or cnsa2
-        /// (ML-KEM-1024 and AES-256-GCM only). Requires --tls-cert.
+        /// (ML-KEM-1024 and AES-256-GCM only). Requires --tls-cert or
+        /// --acme-domain; --acme-domain takes prefer-post-quantum only.
         #[arg(
             long,
             value_enum,
             default_value = "prefer-post-quantum",
-            requires = "tls_cert"
+            requires = "tls_source"
         )]
         tls_policy: tls::TlsPolicy,
 
         /// CA certificates (PEM) that client certificates must chain to.
-        /// Every client then presents one (mutual TLS). Requires --tls-cert.
-        #[arg(long, requires = "tls_cert")]
+        /// Every client then presents one (mutual TLS). Requires --tls-cert
+        /// or --acme-domain.
+        #[arg(long, requires = "tls_source")]
         tls_client_ca: Option<String>,
 
         /// Seconds between checks of the certificate, key and client CA files;
         /// changed files are loaded without a restart. 0 turns the check off.
         /// SIGHUP reloads them at any time. Requires --tls-cert.
-        #[arg(long, default_value = "60", requires = "tls_cert")]
+        #[arg(
+            long,
+            default_value = "60",
+            requires = "tls_cert",
+            conflicts_with = "acme_domain"
+        )]
         tls_reload_interval: u64,
+
+        /// Obtain and renew the listener's certificate from an ACME CA for
+        /// these names, comma-separated (api.example.com,www.example.com).
+        /// The CA validates over TLS-ALPN-01 on the listener: it connects to
+        /// port 443, which must reach it. Refused with --tls-cert and
+        /// --tls-key. Requires --acme-accept-terms.
+        #[arg(long, conflicts_with_all = ["tls_cert", "tls_key"], requires = "acme_accept_terms")]
+        acme_domain: Option<String>,
+
+        /// The ACME CA's directory URL: Let's Encrypt's by default, its
+        /// staging directory (`https://acme-staging-v02.api.letsencrypt.org/directory`)
+        /// for trials. Requires --acme-domain.
+        #[arg(long, default_value = acme::LETS_ENCRYPT_DIRECTORY, requires = "acme_domain")]
+        acme_directory: String,
+
+        /// CA certificates (PEM) the ACME directory's HTTPS certificate may
+        /// chain to, beside the built-in roots, for a private CA. Requires
+        /// --acme-domain.
+        #[arg(long, requires = "acme_domain")]
+        acme_directory_ca: Option<String>,
+
+        /// A contact for the ACME account, as an email address or a mailto:
+        /// URL. Requires --acme-domain.
+        #[arg(long, requires = "acme_domain")]
+        acme_contact: Option<String>,
+
+        /// Agree to the ACME CA's terms of service. Requires --acme-domain.
+        #[arg(long, requires = "acme_domain")]
+        acme_accept_terms: bool,
+
+        /// Where the ACME account and certificate are kept, so a restart
+        /// reuses them instead of ordering again; the gateway refuses to start
+        /// when it cannot write there.
+        #[arg(
+            long,
+            env = "BARBACANE_ACME_DIR",
+            default_value = "/var/lib/barbacane/acme"
+        )]
+        acme_dir: String,
 
         /// HTTP keep-alive idle timeout in seconds (default: 60).
         #[arg(long, default_value = "60")]
@@ -2283,6 +2331,7 @@ impl Gateway {
                     self.metrics.record_waf_inspection(
                         &method_str,
                         &route_path,
+                        WafPhase::Request,
                         waf_start.elapsed().as_secs_f64(),
                         matches!(decision, waf::WafDecision::Allow),
                     );
@@ -2311,11 +2360,6 @@ impl Gateway {
                         );
                         self.metrics
                             .record_waf_blocked(&method_str, &route_path, rule_id);
-                        self.metrics.record_validation_failure(
-                            &method_str,
-                            &route_path,
-                            "waf_blocked",
-                        );
                         // Run phase 5 so a request-phase block is logged and
                         // correlated the same as one that reached the response.
                         inspection.run_logging();
@@ -2767,7 +2811,10 @@ impl Gateway {
             let instance_key = barbacane_wasm::InstanceKey::new(&mw.name, &mw.config);
 
             match self.plugin_pool.get_instance(&instance_key) {
-                Ok(instance) => instances.push(instance),
+                Ok(mut instance) => {
+                    instance.set_rate_limit_operation(mw.rate_limit_operation.as_deref());
+                    instances.push(instance);
+                }
                 Err(e) => {
                     tracing::error!(middleware = %mw.name, error = %e, "failed to get middleware instance");
                     return Err(self.dev_error_response(format_args!(
@@ -3863,24 +3910,34 @@ impl Gateway {
                 .upper()
                 .is_some_and(|n| n as usize <= cap);
 
-        let (decision, response) = if within_cap {
+        let (decision, response, inspection_secs) = if within_cap {
             let (parts, body) = response.into_parts();
             let bytes = body
                 .collect()
                 .await
                 .expect("AnyBody error type is Infallible")
                 .to_bytes();
+            let started = Instant::now();
             let decision = tokio::task::block_in_place(|| {
                 inspection.inspect_response(status, &headers, Some(&bytes))
             });
+            let inspection_secs = started.elapsed().as_secs_f64();
             let rebuilt = Response::from_parts(parts, full_body(bytes));
-            (decision, rebuilt)
+            (decision, rebuilt, inspection_secs)
         } else {
             self.metrics.record_waf_response_body_skipped(method, path);
+            let started = Instant::now();
             let decision =
                 tokio::task::block_in_place(|| inspection.inspect_response(status, &headers, None));
-            (decision, response)
+            (decision, response, started.elapsed().as_secs_f64())
         };
+        self.metrics.record_waf_inspection(
+            method,
+            path,
+            WafPhase::Response,
+            inspection_secs,
+            matches!(decision, waf::WafDecision::Allow),
+        );
 
         // Count only the rules the response phase newly matched; the request
         // phase already counted its own.
@@ -3921,8 +3978,6 @@ impl Gateway {
                 "WAF blocked response"
             );
             self.metrics.record_waf_blocked(method, path, rule_id);
-            self.metrics
-                .record_validation_failure(method, path, "waf_blocked");
             return box_full(self.waf_blocked_response(status, rule_id, &message));
         }
 
@@ -3930,8 +3985,9 @@ impl Gateway {
     }
 
     /// Write a per-transaction WAF audit record, governed by the audit engine
-    /// policy. The record is a structured line on the `waf.audit` tracing
-    /// target so it can be routed to its own sink.
+    /// policy. The record is an INFO event with one field per part on the
+    /// `waf.audit` target, which the log filter keeps at every log level, so it
+    /// can be routed to its own sink.
     #[allow(clippy::too_many_arguments)]
     fn emit_waf_audit(
         &self,
@@ -3955,19 +4011,21 @@ impl Gateway {
             return;
         }
         self.metrics.record_waf_audit(method, path);
-        let record = serde_json::json!({
-            "request_id": request_id,
-            "client_ip": client_ip,
-            "method": method,
-            "path": path,
-            "response_status": response_status,
-            "blocked": blocked_rule_id.is_some(),
-            "blocking_rule_id": blocked_rule_id,
-            "inbound_score": inspection.inbound_score(),
-            "outbound_score": inspection.outbound_score(),
-            "matches": matches,
-        });
-        tracing::info!(target: "waf.audit", audit = %record, "WAF audit record");
+        let matches = serde_json::to_string(&matches).unwrap_or_else(|_| String::from("[]"));
+        tracing::info!(
+            target: barbacane_telemetry::WAF_AUDIT_TARGET,
+            request_id,
+            client_ip,
+            method,
+            path,
+            response_status,
+            blocked = blocked_rule_id.is_some(),
+            blocking_rule_id = blocked_rule_id,
+            inbound_score = inspection.inbound_score(),
+            outbound_score = inspection.outbound_score(),
+            matches = matches.as_str(),
+            "WAF audit record"
+        );
     }
 
     /// Build a 413 Payload Too Large response (RFC 9457). Used when the request
@@ -6322,6 +6380,19 @@ fn canonical_peer(addr: SocketAddr) -> SocketAddr {
     SocketAddr::new(addr.ip().to_canonical(), addr.port())
 }
 
+/// Where the listener's certificate comes from.
+enum ListenerTls {
+    /// Files, reloaded when they change.
+    Files(TlsSettings),
+    /// An ACME CA, which issues and renews it.
+    Acme {
+        settings: AcmeSettings,
+        min_version: String,
+        policy: tls::TlsPolicy,
+        client_ca_path: Option<std::path::PathBuf>,
+    },
+}
+
 /// Run the serve command.
 #[allow(clippy::too_many_arguments)]
 async fn run_serve(
@@ -6331,7 +6402,7 @@ async fn run_serve(
     dev: bool,
     limits: RequestLimits,
     allow_plaintext_upstream: bool,
-    tls_config: Option<TlsSettings>,
+    tls_config: Option<ListenerTls>,
     tls_reload_interval: u64,
     metrics: Arc<MetricsRegistry>,
     keepalive_timeout: u64,
@@ -6508,21 +6579,74 @@ async fn run_serve(
         }
     };
 
-    // Load TLS config if provided
-    let tls_server_config: Option<tls::SharedServerConfig> = match &tls_config {
-        Some(settings) => match tls::server_config(settings) {
-            Ok(config) => Some(Arc::new(ArcSwap::new(config))),
+    // The listener's TLS configuration, and with ACME the configuration a
+    // CA's validation handshake completes with.
+    let (tls_server_config, acme_challenge): (
+        Option<tls::SharedServerConfig>,
+        Option<Arc<rustls::ServerConfig>>,
+    ) = match &tls_config {
+        Some(ListenerTls::Files(settings)) => match tls::server_config(settings) {
+            Ok(config) => (Some(Arc::new(ArcSwap::new(config))), None),
             Err(e) => {
                 eprintln!("error: {}", e);
                 return ExitCode::from(1);
             }
         },
-        None => None,
+        Some(ListenerTls::Acme {
+            settings,
+            min_version,
+            policy,
+            client_ca_path,
+        }) => {
+            let store = match acme::Store::open(&settings.dir, &settings.directory) {
+                Ok(store) => store,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(1);
+                }
+            };
+            let slot = Arc::new(acme::CertSlot::default());
+            let challenges = Arc::new(acme::Challenges::default());
+            let configs = tls::resolver_config(
+                min_version,
+                *policy,
+                client_ca_path.as_deref(),
+                Arc::clone(&slot) as Arc<dyn rustls::server::ResolvesServerCert>,
+            )
+            .and_then(|config| {
+                tls::challenge_config(
+                    min_version,
+                    *policy,
+                    Arc::clone(&challenges) as Arc<dyn rustls::server::ResolvesServerCert>,
+                )
+                .map(|challenge| (config, challenge))
+            });
+            let (config, challenge) = match configs {
+                Ok(configs) => configs,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::from(1);
+                }
+            };
+            // Not ready until a certificate is served; the task clears it.
+            acme::AWAITING_CERTIFICATE.store(true, Ordering::SeqCst);
+            tokio::spawn(acme::run(
+                settings.clone(),
+                store,
+                Arc::new(policy.provider()),
+                slot,
+                challenges,
+                Arc::clone(&metrics),
+            ));
+            (Some(Arc::new(ArcSwap::new(config))), Some(challenge))
+        }
+        None => (None, None),
     };
 
-    // Before the listener is announced: a SIGHUP sent once it is reloads, and
-    // without TLS there is nothing to reload, so it is logged and ignored.
-    if let (Some(settings), Some(shared)) = (tls_config, &tls_server_config) {
+    // Before the listener is announced: a SIGHUP sent once it is reloads
+    // certificate files; without them there is nothing to reload, so it is
+    // logged and ignored.
+    if let (Some(ListenerTls::Files(settings)), Some(shared)) = (tls_config, &tls_server_config) {
         tokio::spawn(tls::reload(
             settings,
             Arc::clone(shared),
@@ -6782,7 +6906,7 @@ async fn run_serve(
                 // to the next handshake.
                 let tls_acceptor = tls_server_config
                     .as_ref()
-                    .map(|config| TlsAcceptor::from(config.load_full()));
+                    .map(|config| (config.load_full(), acme_challenge.clone()));
                 let conn_tls = tls_acceptor.is_some();
                 let conn_metrics = metrics.clone();
                 let conn_counter = active_connections.clone();
@@ -6833,14 +6957,19 @@ async fn run_serve(
                     let mut idle_check = tokio::time::interval(idle::check_period(conn_keepalive));
                     let mut closing = false;
 
-                    if let Some(acceptor) = tls_acceptor {
+                    if let Some((config, challenge)) = tls_acceptor {
                         // TLS connection - uses auto protocol detection (HTTP/1.1 or HTTP/2 via ALPN).
                         // Bound the handshake so a stalled client can't pin the task.
                         let accepted =
-                            match tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream))
-                                .await
+                            match tokio::time::timeout(
+                                TLS_HANDSHAKE_TIMEOUT,
+                                tls::accept(stream, config, challenge),
+                            )
+                            .await
                             {
-                                Ok(Ok(tls_stream)) => {
+                                // An ACME CA's validation, answered and closed.
+                                Ok(Ok(None)) => None,
+                                Ok(Ok(Some(tls_stream))) => {
                                     let (_, session) = tls_stream.get_ref();
                                     conn_metrics.tls_handshake(
                                         tls::version_label(session.protocol_version()),
@@ -7322,6 +7451,12 @@ async fn run(matches: clap::ArgMatches) -> ExitCode {
             tls_policy,
             tls_client_ca,
             tls_reload_interval,
+            acme_domain,
+            acme_directory,
+            acme_directory_ca,
+            acme_contact,
+            acme_accept_terms: _,
+            acme_dir,
             keepalive_timeout,
             shutdown_timeout,
             max_connections,
@@ -7374,14 +7509,51 @@ async fn run(matches: clap::ArgMatches) -> ExitCode {
 
             // Validate TLS arguments
             let tls_config = match (tls_cert, tls_key) {
-                (Some(cert), Some(key)) => Some(TlsSettings {
+                (Some(cert), Some(key)) => Some(ListenerTls::Files(TlsSettings {
                     cert_path: cert.into(),
                     key_path: key.into(),
                     min_version: tls_min_version,
                     policy: tls_policy,
                     client_ca_path: tls_client_ca.map(Into::into),
-                }),
-                (None, None) => None,
+                })),
+                (None, None) => match acme_domain {
+                    Some(domains) => {
+                        let domains = match acme::parse_domains(&domains) {
+                            Ok(domains) => domains,
+                            Err(e) => {
+                                eprintln!("error: {e}");
+                                return ExitCode::from(1);
+                            }
+                        };
+                        if tls_policy != tls::TlsPolicy::PreferPostQuantum {
+                            eprintln!(
+                                "error: --acme-domain cannot be used with --tls-policy {}: \
+                                 an ACME CA's validation may offer none of its key exchanges",
+                                tls_policy.name()
+                            );
+                            return ExitCode::from(1);
+                        }
+                        Some(ListenerTls::Acme {
+                            settings: AcmeSettings {
+                                domains,
+                                directory: acme_directory,
+                                directory_ca: acme_directory_ca.map(Into::into),
+                                contact: acme_contact.map(|contact| {
+                                    if contact.starts_with("mailto:") {
+                                        contact
+                                    } else {
+                                        format!("mailto:{contact}")
+                                    }
+                                }),
+                                dir: acme_dir.into(),
+                            },
+                            min_version: tls_min_version,
+                            policy: tls_policy,
+                            client_ca_path: tls_client_ca.map(Into::into),
+                        })
+                    }
+                    None => None,
+                },
                 (Some(_), None) => {
                     eprintln!("error: --tls-cert requires --tls-key");
                     return ExitCode::from(1);
@@ -7753,7 +7925,8 @@ struct BodySizes {
 
 /// The limits one plugin runs with: those it declares, the defaults for the
 /// rest. A plugin that holds bodies gets at least room for its largest request
-/// and response body together plus 4 MiB of working memory.
+/// and response body together plus 4 MiB of working memory. A declared fuel or
+/// timeout is a cap; a default one grows with a call's payload.
 fn limits_for_plugin(declared: &DeclaredLimits, bodies: BodySizes) -> PluginLimits {
     const MIB: usize = 1024 * 1024;
     let defaults = PluginLimits::default();
@@ -7770,6 +7943,8 @@ fn limits_for_plugin(declared: &DeclaredLimits, bodies: BodySizes) -> PluginLimi
         max_memory_bytes,
         max_fuel: declared.fuel.unwrap_or(defaults.max_fuel),
         max_execution_ms: declared.timeout_ms.unwrap_or(defaults.max_execution_ms),
+        fuel_declared: declared.fuel.is_some(),
+        timeout_declared: declared.timeout_ms.is_some(),
         ..defaults
     }
 }
@@ -7873,6 +8048,16 @@ mod plugin_limits_tests {
         assert_eq!(limits.max_memory_bytes, 4 * MIB);
         assert_eq!(limits.max_fuel, 5_000);
         assert_eq!(limits.max_execution_ms, 20);
+        assert_eq!(
+            limits.call_budget(10_000_000),
+            (5_000, 20),
+            "a declared fuel and timeout are caps"
+        );
+        let defaults = limits_for_plugin(&DeclaredLimits::default(), bodies(0, 0));
+        assert!(
+            defaults.call_budget(10_000_000) > (defaults.max_fuel, defaults.max_execution_ms),
+            "a default fuel and timeout grow with the payload"
+        );
     }
 
     /// A plugin holding bodies gets room for its largest request and response
@@ -9201,6 +9386,39 @@ mod cli_flag_tests {
                 parse(&[flag, value, "--tls-cert", "c.pem", "--tls-key", "k.pem"]).is_ok(),
                 "{flag}"
             );
+        }
+    }
+
+    /// `--acme-domain` replaces the certificate files, needs the CA's terms
+    /// agreed to, and stands in for them for the other TLS flags; the other
+    /// `--acme-*` flags need it.
+    #[test]
+    fn the_acme_flags_take_the_place_of_the_certificate_files() {
+        let parse = |args: &[&str]| {
+            let mut argv = vec!["barbacane", "serve", "--artifact", "a.bca"];
+            argv.extend_from_slice(args);
+            super::Cli::try_parse_from(argv)
+        };
+        let acme = ["--acme-domain", "api.example.com", "--acme-accept-terms"];
+        assert!(parse(&acme).is_ok());
+        for flag in [
+            ["--tls-min-version", "1.2"],
+            ["--tls-client-ca", "ca.pem"],
+            ["--acme-contact", "ops@example.com"],
+            ["--acme-directory", "https://ca.example/dir"],
+        ] {
+            assert!(parse(&[&acme[..], &flag[..]].concat()).is_ok(), "{flag:?}");
+        }
+        assert!(
+            parse(&["--acme-domain", "api.example.com"]).is_err(),
+            "no terms"
+        );
+        assert!(
+            parse(&[&acme[..], &["--tls-cert", "c.pem", "--tls-key", "k.pem"]].concat()).is_err()
+        );
+        assert!(parse(&[&acme[..], &["--tls-reload-interval", "0"]].concat()).is_err());
+        for flag in ["--acme-accept-terms", "--acme-contact=a@example.com"] {
+            assert!(parse(&[flag]).is_err(), "{flag} without --acme-domain");
         }
     }
 

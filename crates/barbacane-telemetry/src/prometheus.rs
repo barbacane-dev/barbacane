@@ -75,6 +75,8 @@ mod tests {
         registry.requests_total.get_or_create(&request).inc();
         registry.tls_handshake("1.3", "X25519MLKEM768");
         registry.tls_handshake_failed("incompatible");
+        registry.set_tls_certificate_expiry(1);
+        registry.record_acme_order("issued");
         registry
             .request_duration_seconds
             .get_or_create(&request)
@@ -107,10 +109,15 @@ mod tests {
             method: s(),
             path: s(),
         };
-        registry.waf_allowed_total.get_or_create(&inspection).inc();
+        let phase = WafPhaseLabels {
+            method: s(),
+            path: s(),
+            phase: s(),
+        };
+        registry.waf_allowed_total.get_or_create(&phase).inc();
         registry
             .waf_duration_seconds
-            .get_or_create(&inspection)
+            .get_or_create(&phase)
             .observe(1.0);
         registry
             .waf_response_body_skipped_total

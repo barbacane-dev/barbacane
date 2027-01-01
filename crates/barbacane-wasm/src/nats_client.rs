@@ -51,19 +51,24 @@ impl NatsPublisher {
         })
     }
 
-    /// Blocking publish for use from sync WASM host functions.
+    /// Blocking publish for use from sync WASM host functions, given up after
+    /// `limit`.
     ///
     /// Must be called from a thread that is NOT inside a tokio runtime context
     /// (e.g. from within `std::thread::scope`).
     pub fn publish_blocking(
         &self,
+        limit: Duration,
         url: &str,
         subject: &str,
         payload: Bytes,
         headers: BTreeMap<String, String>,
     ) -> Result<PublishResult, BrokerError> {
-        self.runtime()
-            .block_on(self.publish(url, subject, payload, headers))
+        self.runtime().block_on(async {
+            tokio::time::timeout(limit, self.publish(url, subject, payload, headers))
+                .await
+                .map_err(|_| BrokerError::Timeout)?
+        })
     }
 
     /// Publish a message to a NATS subject (async).
@@ -483,6 +488,7 @@ mod tests {
     fn blocks_internal_server_when_egress_disallowed() {
         let publisher = NatsPublisher::new(false).expect("nats publisher");
         let result = publisher.publish_blocking(
+            Duration::MAX,
             "nats://169.254.169.254:4222",
             "test.subject",
             Bytes::from_static(b"hello"),
@@ -495,6 +501,7 @@ mod tests {
     fn publish_blocking_connection_refused() {
         let publisher = NatsPublisher::new(true).expect("nats publisher");
         let result = publisher.publish_blocking(
+            Duration::MAX,
             "nats://127.0.0.1:19999",
             "test.subject",
             Bytes::from_static(b"hello"),
@@ -505,12 +512,48 @@ mod tests {
         assert!(matches!(err, BrokerError::ConnectionFailed(_)));
     }
 
+    /// A TCP listener that accepts connections and never answers.
+    fn silent_server() -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("local addr").port();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming().flatten() {
+                held.push(stream);
+            }
+        });
+        port
+    }
+
+    /// A publish to a server that never answers gives up at its limit, not
+    /// at the connect timeout.
+    #[test]
+    fn a_publish_gives_up_at_its_limit() {
+        let port = silent_server();
+        let publisher = NatsPublisher::new(true).expect("nats publisher");
+        let started = std::time::Instant::now();
+        let result = publisher.publish_blocking(
+            Duration::from_millis(200),
+            &format!("nats://127.0.0.1:{port}"),
+            "test.subject",
+            Bytes::from_static(b"hello"),
+            BTreeMap::new(),
+        );
+        assert!(matches!(result, Err(BrokerError::Timeout)), "{result:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "took {:?}",
+            started.elapsed()
+        );
+    }
+
     #[test]
     fn publish_blocking_from_thread_scope() {
         let publisher = NatsPublisher::new(true).expect("nats publisher");
         let result = std::thread::scope(|s| {
             s.spawn(|| {
                 publisher.publish_blocking(
+                    Duration::MAX,
                     "nats://127.0.0.1:19999",
                     "test.subject",
                     Bytes::from_static(b"hello"),
@@ -531,6 +574,7 @@ mod tests {
         headers.insert("x-trace-id".to_string(), "trace-456".to_string());
 
         let result = publisher.publish_blocking(
+            Duration::MAX,
             "nats://127.0.0.1:19999",
             "events.orders",
             Bytes::from_static(b"hello"),

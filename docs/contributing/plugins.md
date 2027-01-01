@@ -805,6 +805,8 @@ timeout_ms = 50     # wall-clock budget for one call, in ms
 | Wall clock per call | `timeout_ms` | 100 ms | 10,000 ms |
 | Stack | (not declared) | 1 MiB | |
 
+Each request runs its own instance, so a limit holds per request: the memory all requests in flight may take together is in the CLI reference, under [Requests in flight](../reference/cli.md#requests-in-flight).
+
 A plugin module has one linear memory and at most one table (of up to 10,000
 elements); a module with more fails compilation with `E1045`. The gateway does
 not enable the WebAssembly features that add memories or heaps (multi-memory,
@@ -814,16 +816,19 @@ refused when it is compiled and loaded.
 The wall clock restarts after each host function that waits on the network, so
 that wait does not count. An outbound HTTP call waits at most 60 seconds (a
 longer `timeout_ms` is cut to 60,000) and a WebSocket connect at most 30.
-A call runs at most 120 seconds in all, waits included: past that, each host
-function that would wait on the network (HTTP, LDAP, Kafka, NATS) fails at once
-with `-1`, so a plugin that keeps calling a slow upstream cannot hold a host
-thread indefinitely.
+A call runs at most 120 seconds in all, waits included: each host function that
+waits on the network (HTTP, LDAP, Kafka, NATS) waits no longer than the call has
+left, and past that fails at once with `-1`, so a plugin that keeps calling a
+slow upstream cannot hold a host thread indefinitely. An HTTP call cut short
+this way answers `504`.
 `host_sha256` restarts the wall clock too, while the call has hashed at most
 twice the plugin's memory limit; past that, hashing time counts. A call whose
 payload is large gets 100 fuel per byte of it, and a deadline raised by the same
-factor, up to the ceilings in the table. A large result a host function hands
-the plugin (a cached entry, a body read through `host_body_read`) adds fuel and
-time the same way, past the plugin's own budget, for at most twice the memory
+factor, up to the ceilings in the table, unless the plugin declares `fuel` or
+`timeout_ms`: a declared value is the call's budget whatever its payload, so
+declare one only with room for the largest body the plugin handles. A large
+result a host function hands the plugin (a cached entry, a body read through
+`host_body_read`) adds fuel and time the same way, past the plugin's own budget, for at most twice the memory
 limit of results in one call; `host_cache_get` restarts the wall clock, since
 encoding a large entry is the host's time. A key outside the table above, a value below 1 or a value
 above its ceiling fails compilation with `E1044`, and the data plane refuses an

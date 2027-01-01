@@ -740,6 +740,14 @@ impl ProjectManifest {
             )));
         }
 
+        let folder = specs_dir.canonicalize().map_err(|e| {
+            CompileError::ManifestError(format!(
+                "failed to read specs folder {}: {}",
+                specs_dir.display(),
+                e
+            ))
+        })?;
+
         let mut spec_files = Vec::new();
         let entries = std::fs::read_dir(&specs_dir).map_err(|e| {
             CompileError::ManifestError(format!(
@@ -754,12 +762,22 @@ impl ProjectManifest {
                 CompileError::ManifestError(format!("failed to read directory entry: {}", e))
             })?;
             let path = entry.path();
-            if path.is_file() {
-                if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-                    if ext == "yaml" || ext == "yml" || ext == "json" {
-                        spec_files.push(path);
-                    }
+            let is_spec = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|ext| ext == "yaml" || ext == "yml" || ext == "json");
+            if is_spec && path.is_file() {
+                // A link is read only when it resolves inside the folder.
+                let inside = path
+                    .canonicalize()
+                    .is_ok_and(|target| target.starts_with(&folder));
+                if !inside {
+                    return Err(CompileError::ManifestError(format!(
+                        "spec file {} resolves outside the specs folder; name a file outside it with --spec",
+                        path.display()
+                    )));
                 }
+                spec_files.push(path);
             }
         }
 
@@ -1523,6 +1541,7 @@ plugins:
                 name: "rate-limit".to_string(),
                 config: serde_json::json!({}),
                 enabled: true,
+                rate_limit_operation: None,
             }],
             extensions: BTreeMap::new(),
             operations: vec![
@@ -1566,6 +1585,7 @@ plugins:
                         name: "jwt-auth@1.0.0".to_string(),
                         config: serde_json::json!({}),
                         enabled: true,
+                        rate_limit_operation: None,
                     }]),
                     deprecated: false,
                     sunset: None,
@@ -1987,6 +2007,33 @@ plugins:
         assert_eq!(files.len(), 2);
         assert!(files[0].ends_with("api.yaml"));
         assert!(files[1].ends_with("events.json"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_specs_folder_is_read_only_when_it_resolves_inside_it() {
+        let temp = TempDir::new().unwrap();
+        let specs_dir = temp.path().join("specs");
+        std::fs::create_dir_all(specs_dir.join("shared")).unwrap();
+        std::fs::write(specs_dir.join("api.yaml"), "openapi: '3.1.0'").unwrap();
+        std::fs::write(specs_dir.join("shared/common.yaml"), "openapi: '3.1.0'").unwrap();
+        std::os::unix::fs::symlink("shared/common.yaml", specs_dir.join("common.yaml")).unwrap();
+        let manifest =
+            ProjectManifest::parse("specs: ./specs/\nplugins: {}", Path::new("barbacane.yaml"))
+                .unwrap();
+        assert_eq!(manifest.discover_spec_files(temp.path()).unwrap().len(), 2);
+
+        std::fs::write(temp.path().join("secret.yaml"), "db_password: hunter2").unwrap();
+        std::os::unix::fs::symlink("../secret.yaml", specs_dir.join("leak.yaml")).unwrap();
+        let err = manifest
+            .discover_spec_files(temp.path())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("leak.yaml") && err.contains("outside the specs folder"),
+            "{err}"
+        );
+        assert!(!err.contains("hunter2"), "{err}");
     }
 
     #[test]

@@ -98,15 +98,17 @@ where
     Ok(value.filter(|s| !s.is_empty()))
 }
 
-/// Minimal percent-decoding for query parameter values (RFC 3986).
+/// Minimal percent-decoding for query parameter values (RFC 3986): a `%`
+/// followed by two hex digits is a byte; anything else is kept as written.
 fn percent_decode(input: &str) -> String {
-    let mut out = Vec::with_capacity(input.len());
+    let hex = |b: u8| char::from(b).to_digit(16);
     let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(byte) = u8::from_str_radix(&input[i + 1..i + 3], 16) {
-                out.push(byte);
+            if let (Some(high), Some(low)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((high * 16 + low) as u8);
                 i += 3;
                 continue;
             }
@@ -239,13 +241,14 @@ thread_local! {
 /// the key type must match the algorithm family, the key's declared `alg` (if
 /// present) must equal the token's `alg` (RFC 8725), and the key's `use` (if
 /// present) must be `sig` (never an encryption key). An AKP key must declare
-/// its `alg` (RFC 9964).
+/// its `alg` (RFC 9964); an OKP key must be an Ed25519 key (RFC 8037).
 fn key_is_compatible(key: &Jwk, expected_kty: &str, alg: &str) -> bool {
     key.kty == expected_kty
         && match key.alg.as_deref() {
             Some(key_alg) => key_alg == alg,
             None => key.kty != "AKP",
         }
+        && (key.kty != "OKP" || key.crv.as_deref() == Some("Ed25519"))
         && key.use_.as_deref().is_none_or(|u| u == "sig")
 }
 
@@ -269,7 +272,6 @@ struct VerifyRequest {
 #[derive(Debug, Deserialize)]
 struct JwtHeader {
     alg: String,
-    #[allow(dead_code)]
     #[serde(default)]
     typ: Option<String>,
     #[serde(default)]
@@ -277,6 +279,17 @@ struct JwtHeader {
     /// Extensions the token requires its verifier to understand.
     #[serde(default)]
     crit: Option<serde_json::Value>,
+}
+
+/// Whether `typ` names a JWT made for another use than an access token: a
+/// `<use>+jwt` type other than `at+jwt` (RFC 8725 section 3.11), compared
+/// without case and with or without the `application/` prefix.
+fn typed_for_another_use(typ: Option<&str>) -> bool {
+    typ.is_some_and(|typ| {
+        let typ = typ.trim().to_ascii_lowercase();
+        let typ = typ.strip_prefix("application/").unwrap_or(&typ);
+        typ.ends_with("+jwt") && typ != "at+jwt"
+    })
 }
 
 /// JWT claims.
@@ -362,6 +375,7 @@ enum OidcError {
     UnsupportedAlgorithm(String),
     MissingExpiration,
     UnsupportedCritical,
+    WrongTokenType,
 }
 
 impl OidcError {
@@ -385,6 +399,7 @@ impl OidcError {
             OidcError::UnsupportedAlgorithm(_) => "invalid_token",
             OidcError::MissingExpiration => "invalid_token",
             OidcError::UnsupportedCritical => "invalid_token",
+            OidcError::WrongTokenType => "invalid_token",
         }
     }
 
@@ -411,6 +426,7 @@ impl OidcError {
             OidcError::UnsupportedAlgorithm(_) => "Unsupported algorithm",
             OidcError::MissingExpiration => "Token has no expiration",
             OidcError::UnsupportedCritical => "Token requires an unsupported extension",
+            OidcError::WrongTokenType => "Token is not an access token",
         }
     }
 
@@ -624,10 +640,14 @@ impl OidcAuth {
     }
 
     /// Refuse a header that lists critical extensions, none of which the
-    /// plugin understands (RFC 7515 section 4.1.11), and check its algorithm.
+    /// plugin understands (RFC 7515 section 4.1.11), or that types the token
+    /// for another use, and check its algorithm.
     fn validate_header(&self, header: &JwtHeader) -> Result<(), OidcError> {
         if header.crit.is_some() {
             return Err(OidcError::UnsupportedCritical);
+        }
+        if typed_for_another_use(header.typ.as_deref()) {
+            return Err(OidcError::WrongTokenType);
         }
         self.validate_algorithm(&header.alg)
     }
@@ -636,7 +656,7 @@ impl OidcAuth {
     fn validate_algorithm(&self, alg: &str) -> Result<(), OidcError> {
         match alg {
             "RS256" | "RS384" | "RS512" | "ES256" | "ES384" | "ML-DSA-44" | "ML-DSA-65"
-            | "ML-DSA-87" => Ok(()),
+            | "ML-DSA-87" | "Ed25519" | "EdDSA" => Ok(()),
             "none" | "HS256" | "HS384" | "HS512" => {
                 Err(OidcError::UnsupportedAlgorithm(alg.to_string()))
             }
@@ -871,6 +891,7 @@ impl OidcAuth {
             "RS256" | "RS384" | "RS512" => "RSA",
             "ES256" | "ES384" => "EC",
             "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87" => "AKP",
+            "Ed25519" | "EdDSA" => "OKP",
             _ => return Err(OidcError::UnsupportedAlgorithm(alg.to_string())),
         };
 
@@ -1310,6 +1331,26 @@ fn current_timestamp() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_escape_cut_short_is_kept_as_written() {
+        assert_eq!(
+            percent_decode("access_token%A\u{e9}"),
+            "access_token%A\u{e9}"
+        );
+        assert_eq!(percent_decode("%\u{e9}\u{e9}"), "%\u{e9}\u{e9}");
+        assert_eq!(percent_decode("%+a"), "%+a");
+        assert_eq!(percent_decode("a%41%2"), "aA%2");
+        assert_eq!(percent_decode("caf%C3%A9"), "caf\u{e9}");
+    }
+
+    #[test]
+    fn a_query_name_whose_escape_is_cut_short_is_forwarded() {
+        let mut req =
+            Request::new("GET", "/x").with_query("access_token%A\u{e9}=x&access_token=t&page=1");
+        remove_query_token(&mut req);
+        assert_eq!(req.query.as_deref(), Some("access_token%A\u{e9}=x&page=1"));
+    }
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 
     /// A fresh instance (each request runs in one) reads the discovery document
@@ -1576,6 +1617,48 @@ mod tests {
             y: None,
             crv: None,
             public: Some("AAAA".to_string()),
+        }
+    }
+
+    fn create_test_jwk_okp(kid: &str, crv: &str) -> Jwk {
+        Jwk {
+            kty: "OKP".to_string(),
+            kid: Some(kid.to_string()),
+            alg: None,
+            use_: Some("sig".to_string()),
+            n: None,
+            e: None,
+            x: Some("11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo".to_string()),
+            y: None,
+            crv: Some(crv.to_string()),
+            public: None,
+        }
+    }
+
+    /// An Ed25519 or EdDSA token selects an OKP key whose `crv` is Ed25519,
+    /// never an Ed448 or X25519 key, nor another key type.
+    #[test]
+    fn find_key_selects_only_an_ed25519_okp_key() {
+        let mut config = create_test_config();
+        config.jwks_cache = Some(JwksCache {
+            keys: vec![
+                create_test_jwk_rsa(),
+                create_test_jwk_okp("ed448", "Ed448"),
+                create_test_jwk_okp("x25519", "X25519"),
+                create_test_jwk_okp("ed25519", "Ed25519"),
+            ],
+            fetched_at: 1000,
+        });
+        for alg in ["Ed25519", "EdDSA"] {
+            assert!(config.validate_algorithm(alg).is_ok(), "{alg}");
+            assert_eq!(
+                config.find_key(None, alg).unwrap().kid.as_deref(),
+                Some("ed25519"),
+                "{alg}"
+            );
+            for kid in ["ed448", "x25519", "test-key-1"] {
+                assert!(config.find_key(Some(kid), alg).is_err(), "{alg} {kid}");
+            }
         }
     }
 
@@ -2369,6 +2452,39 @@ mod tests {
         ));
         let plain: JwtHeader = serde_json::from_str(r#"{"alg": "RS256"}"#).unwrap();
         assert!(config.validate_header(&plain).is_ok());
+    }
+
+    /// A token typed for another use (a logout token, a security event, a DPoP
+    /// proof) is refused; an access token, typed or not, is not.
+    #[test]
+    fn a_token_typed_for_another_use_is_refused() {
+        let config = create_test_config();
+        for typ in [
+            "logout+jwt",
+            "secevent+jwt",
+            "dpop+jwt",
+            "application/token-introspection+jwt",
+            "Logout+JWT",
+        ] {
+            let header: JwtHeader =
+                serde_json::from_str(&format!(r#"{{"alg": "RS256", "typ": "{typ}"}}"#)).unwrap();
+            assert!(
+                matches!(
+                    config.validate_header(&header),
+                    Err(OidcError::WrongTokenType)
+                ),
+                "{typ}"
+            );
+        }
+        for header in [
+            r#"{"alg": "RS256"}"#,
+            r#"{"alg": "RS256", "typ": "JWT"}"#,
+            r#"{"alg": "RS256", "typ": "at+jwt"}"#,
+            r#"{"alg": "RS256", "typ": "application/at+jwt"}"#,
+        ] {
+            let header: JwtHeader = serde_json::from_str(header).unwrap();
+            assert!(config.validate_header(&header).is_ok(), "{header:?}");
+        }
     }
 
     #[test]

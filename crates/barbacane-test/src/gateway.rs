@@ -353,7 +353,10 @@ pub fn generate_test_certificates(temp_dir: &Path) -> Result<TestCertificates, T
     // Generate self-signed certificate for localhost
     let subject_alt_names = vec!["localhost".to_string(), "127.0.0.1".to_string()];
 
-    let CertifiedKey { cert, key_pair } = generate_simple_self_signed(subject_alt_names)
+    let CertifiedKey {
+        cert,
+        signing_key: key_pair,
+    } = generate_simple_self_signed(subject_alt_names)
         .map_err(|e| TestError::StartupFailed(format!("failed to generate certificate: {}", e)))?;
 
     // Write certificate

@@ -29,6 +29,12 @@ pub struct OpaAuthz {
     #[serde(default = "default_true")]
     include_claims: bool,
 
+    /// Request headers left out of the OPA input's `headers`, by name in any
+    /// case: the credentials by default, which OPA's decision logs and
+    /// policy bundles must not receive.
+    #[serde(default = "default_exclude_headers")]
+    exclude_headers: Vec<String>,
+
     /// Custom message returned in the 403 response when OPA denies access.
     #[serde(default = "default_deny_message")]
     deny_message: String,
@@ -40,6 +46,17 @@ fn default_timeout() -> f64 {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_exclude_headers() -> Vec<String> {
+    [
+        "authorization",
+        "proxy-authorization",
+        "cookie",
+        "x-api-key",
+    ]
+    .map(String::from)
+    .to_vec()
 }
 
 fn default_deny_message() -> String {
@@ -145,7 +162,17 @@ impl OpaAuthz {
             method: req.method.clone(),
             path: req.path.clone(),
             query: req.query.clone(),
-            headers: req.headers.clone(),
+            headers: req
+                .headers
+                .iter()
+                .filter(|(name, _)| {
+                    !self
+                        .exclude_headers
+                        .iter()
+                        .any(|excluded| excluded.eq_ignore_ascii_case(name))
+                })
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect(),
             client_ip: req.client_ip.clone(),
             claims,
             body,
@@ -240,6 +267,7 @@ mod tests {
             timeout: 5.0,
             include_body: false,
             include_claims: true,
+            exclude_headers: default_exclude_headers(),
             deny_message: "Authorization denied by policy".to_string(),
         }
     }
@@ -294,6 +322,48 @@ mod tests {
     }
 
     // --- OPA input construction ---
+
+    /// The credentials a request carries stay out of the OPA input by
+    /// default, in whatever case they are written; other headers reach it.
+    #[test]
+    fn build_input_leaves_out_the_credential_headers() {
+        let config: OpaAuthz =
+            serde_json::from_str(r#"{"opa_url": "http://opa:8181/v1/data/authz/allow"}"#).unwrap();
+        let mut req = create_request();
+        for (name, value) in [
+            ("authorization", "Bearer secret"),
+            ("Proxy-Authorization", "Basic c2VjcmV0"),
+            ("cookie", "session=secret"),
+            ("X-API-Key", "secret"),
+        ] {
+            req.headers.insert(name.to_string(), value.to_string());
+        }
+
+        let input = config.build_input(&req);
+
+        let names: Vec<&str> = input.headers.keys().map(String::as_str).collect();
+        assert_eq!(names, ["x-auth-consumer"]);
+    }
+
+    /// `exclude_headers` replaces the default: `[]` sends every header.
+    #[test]
+    fn build_input_excludes_the_headers_configured() {
+        let mut req = create_request();
+        req.headers
+            .insert("authorization".to_string(), "Bearer t".to_string());
+        req.headers
+            .insert("x-tenant-key".to_string(), "k".to_string());
+
+        let mut config = create_config();
+        config.exclude_headers = Vec::new();
+        let all = config.build_input(&req);
+        assert!(all.headers.contains_key("authorization"));
+
+        config.exclude_headers = vec!["X-Tenant-Key".to_string()];
+        let custom = config.build_input(&req);
+        assert!(!custom.headers.contains_key("x-tenant-key"));
+        assert!(custom.headers.contains_key("authorization"));
+    }
 
     #[test]
     fn build_input_basic() {

@@ -57,8 +57,23 @@ fn jwt_auth_spec() -> (tempfile::TempDir, std::path::PathBuf) {
 
 /// [`jwt_auth_spec`] with `skip_signature_validation` set to `skip`.
 fn jwt_auth_spec_skipping_signature(skip: bool) -> (tempfile::TempDir, std::path::PathBuf) {
-    let temp = tempfile::TempDir::new().expect("temp dir");
     let (x, y) = jwt_public_jwk_xy();
+    jwt_auth_spec_with_key(
+        skip,
+        &format!(
+            r#"        kty: "EC"
+        crv: "P-256"
+        alg: "ES256"
+        x: "{x}"
+        y: "{y}""#
+        ),
+    )
+}
+
+/// A jwt-auth spec like [`jwt_auth_spec`] whose `public_key_jwk` is `key`,
+/// its members as YAML lines indented under it.
+fn jwt_auth_spec_with_key(skip: bool, key: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    let temp = tempfile::TempDir::new().expect("temp dir");
     let spec = format!(
         r#"openapi: "3.0.3"
 info:
@@ -72,11 +87,7 @@ x-barbacane-middlewares:
       clock_skew_seconds: 60
       skip_signature_validation: {skip}
       public_key_jwk:
-        kty: "EC"
-        crv: "P-256"
-        alg: "ES256"
-        x: "{x}"
-        y: "{y}"
+{key}
 paths:
   /protected:
     get:
@@ -101,8 +112,7 @@ components:
       scheme: bearer
       bearerFormat: JWT
 "#,
-        x = x,
-        y = y,
+        key = key,
         skip = skip
     );
     std::fs::write(temp.path().join("jwt-auth.yaml"), spec).expect("write spec");
@@ -1431,6 +1441,147 @@ async fn test_oidc_auth_ml_dsa_token() {
         ("a valid ML-DSA-65 token", valid, 200),
         ("a flipped signature bit", flipped, 401),
         ("a header naming ML-DSA-87", other_parameter_set, 401),
+    ] {
+        let resp = gateway
+            .request_builder(reqwest::Method::GET, "/protected")
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            expected,
+            "{name}: {}",
+            resp.text().await.unwrap_or_default()
+        );
+    }
+}
+
+/// An Ed25519 token under the header `alg`, with `kid` when given, for `iss`
+/// and the audience the specs expect.
+fn ed25519_token(
+    key: &aws_lc_rs::signature::Ed25519KeyPair,
+    alg: &str,
+    iss: &str,
+    kid: Option<&str>,
+) -> String {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+
+    let mut header = serde_json::json!({"alg": alg, "typ": "JWT"});
+    if let Some(kid) = kid {
+        header["kid"] = serde_json::json!(kid);
+    }
+    let claims = serde_json::json!({
+        "sub": "user-1",
+        "iss": iss,
+        "aud": "test-audience",
+        "exp": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 3600,
+    });
+    let signing_input = format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(header.to_string().as_bytes()),
+        URL_SAFE_NO_PAD.encode(claims.to_string().as_bytes())
+    );
+    let signature = key.sign(signing_input.as_bytes());
+    format!(
+        "{signing_input}.{}",
+        URL_SAFE_NO_PAD.encode(signature.as_ref())
+    )
+}
+
+/// A fresh Ed25519 key and its public key as base64url.
+fn ed25519_key() -> (aws_lc_rs::signature::Ed25519KeyPair, String) {
+    use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+
+    let pkcs8 =
+        Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new()).expect("generate");
+    let key = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("key");
+    let x = URL_SAFE_NO_PAD.encode(key.public_key().as_ref());
+    (key, x)
+}
+
+/// The same token with one bit of its signature flipped.
+fn flip_signature_bit(token: &str) -> String {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+
+    let (signing_input, signature) = token.rsplit_once('.').unwrap();
+    let mut signature = URL_SAFE_NO_PAD.decode(signature).unwrap();
+    signature[10] ^= 1;
+    format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(signature))
+}
+
+/// Ed25519 tokens (RFC 8037, RFC 9864) verify against the issuer's OKP key,
+/// under `EdDSA` and `Ed25519`; a flipped signature bit, and an OKP key
+/// declared for Ed448, are refused.
+#[tokio::test]
+async fn test_oidc_auth_ed25519_token() {
+    let (key, x) = ed25519_key();
+    let issuer = mock_oidc_issuer_with_keys(serde_json::json!([
+        {"kty": "OKP", "crv": "Ed25519", "kid": "ed1", "x": x},
+        {"kty": "OKP", "crv": "Ed448", "kid": "ed448", "x": x},
+    ]))
+    .await;
+    let (_temp, spec) = oidc_auth_spec(&issuer.uri());
+    let gateway = TestGateway::from_spec(spec.to_str().unwrap())
+        .await
+        .expect("failed to start gateway");
+
+    let eddsa = ed25519_token(&key, "EdDSA", &issuer.uri(), Some("ed1"));
+    for (name, token, expected) in [
+        ("an EdDSA token", eddsa.clone(), 200),
+        (
+            "an Ed25519 token",
+            ed25519_token(&key, "Ed25519", &issuer.uri(), Some("ed1")),
+            200,
+        ),
+        ("a flipped signature bit", flip_signature_bit(&eddsa), 401),
+        (
+            "a key declared for Ed448",
+            ed25519_token(&key, "EdDSA", &issuer.uri(), Some("ed448")),
+            401,
+        ),
+    ] {
+        let resp = gateway
+            .request_builder(reqwest::Method::GET, "/protected")
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            expected,
+            "{name}: {}",
+            resp.text().await.unwrap_or_default()
+        );
+    }
+}
+
+/// jwt-auth verifies Ed25519 tokens against an inline OKP key.
+#[tokio::test]
+async fn test_jwt_auth_ed25519_token() {
+    let (key, x) = ed25519_key();
+    let (_temp, spec) = jwt_auth_spec_with_key(
+        false,
+        &format!("        kty: \"OKP\"\n        crv: \"Ed25519\"\n        x: \"{x}\""),
+    );
+    let gateway = TestGateway::from_spec(spec.to_str().unwrap())
+        .await
+        .expect("failed to start gateway");
+
+    let token = ed25519_token(&key, "EdDSA", "test-issuer", None);
+    for (name, token, expected) in [
+        ("an EdDSA token", token.clone(), 200),
+        (
+            "an Ed25519 token",
+            ed25519_token(&key, "Ed25519", "test-issuer", None),
+            200,
+        ),
+        ("a flipped signature bit", flip_signature_bit(&token), 401),
     ] {
         let resp = gateway
             .request_builder(reqwest::Method::GET, "/protected")

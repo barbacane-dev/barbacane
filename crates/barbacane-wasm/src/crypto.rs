@@ -27,7 +27,7 @@ pub struct VerifySignatureRequest {
 /// A JWK public key (subset of fields needed for verification).
 #[derive(Debug, Deserialize)]
 pub struct JwkPublicKey {
-    /// Key type: "RSA", "EC" or "AKP".
+    /// Key type: "RSA", "EC", "AKP" or "OKP".
     pub kty: String,
 
     /// The algorithm the key is for. Required for an AKP key.
@@ -42,14 +42,14 @@ pub struct JwkPublicKey {
     #[serde(default)]
     pub e: Option<String>,
 
-    // EC fields
-    /// EC x coordinate (base64url-encoded).
+    // EC and OKP fields
+    /// EC x coordinate, or the OKP public key (base64url-encoded).
     #[serde(default)]
     pub x: Option<String>,
     /// EC y coordinate (base64url-encoded).
     #[serde(default)]
     pub y: Option<String>,
-    /// EC curve name (e.g., "P-256", "P-384").
+    /// EC curve name ("P-256", "P-384"), or OKP subtype ("Ed25519").
     #[serde(default)]
     pub crv: Option<String>,
 
@@ -71,6 +71,7 @@ pub fn verify_signature(req: &VerifySignatureRequest) -> Result<bool, String> {
         "RSA" => verify_rsa(req, message, sig),
         "EC" => verify_ec(req, message, sig),
         "AKP" => verify_akp(req, message, sig),
+        "OKP" => verify_okp(req, message, sig),
         other => Err(format!("unsupported key type: {}", other)),
     }
 }
@@ -187,6 +188,44 @@ fn verify_akp(req: &VerifySignatureRequest, message: &[u8], sig: &[u8]) -> Resul
     }
 }
 
+/// Ed25519 (RFC 8037, RFC 9864): the token's `alg` is `Ed25519`, or `EdDSA`,
+/// which RFC 9864 deprecates and which the key's `crv` then pins to Ed25519.
+/// The key's `x` is the 32-byte public key; its `alg`, when present, must be
+/// the token's.
+fn verify_okp(req: &VerifySignatureRequest, message: &[u8], sig: &[u8]) -> Result<bool, String> {
+    if !matches!(req.algorithm.as_str(), "Ed25519" | "EdDSA") {
+        return Err(format!("unsupported OKP algorithm: {}", req.algorithm));
+    }
+    let crv = req.jwk.crv.as_deref().ok_or("missing OKP curve (crv)")?;
+    if crv != "Ed25519" {
+        return Err(format!(
+            "algorithm {} incompatible with curve {}",
+            req.algorithm, crv
+        ));
+    }
+    if let Some(key_alg) = req.jwk.alg.as_deref() {
+        if key_alg != req.algorithm {
+            return Err(format!(
+                "algorithm {} incompatible with key algorithm {}",
+                req.algorithm, key_alg
+            ));
+        }
+    }
+    let x_b64 = req.jwk.x.as_ref().ok_or("missing OKP public key (x)")?;
+    let public_key = decode_b64url(x_b64).map_err(|e| format!("invalid base64url in x: {}", e))?;
+    if public_key.len() != 32 {
+        return Err(format!(
+            "Ed25519 public key must be 32 bytes, got {}",
+            public_key.len()
+        ));
+    }
+
+    match signature::UnparsedPublicKey::new(&signature::ED25519, &public_key).verify(message, sig) {
+        Ok(()) => Ok(true),
+        Err(_) => Ok(false),
+    }
+}
+
 /// Decode a base64url string (padding optional) into bytes, rejecting invalid
 /// or non-canonical input. JWK members (`n`, `e`, `x`, `y`) are base64url per
 /// RFC 7517.
@@ -262,7 +301,7 @@ mod tests {
         let req = VerifySignatureRequest {
             algorithm: "RS256".to_string(),
             jwk: JwkPublicKey {
-                kty: "OKP".to_string(),
+                kty: "oct".to_string(),
                 n: None,
                 e: None,
                 x: None,
@@ -535,6 +574,79 @@ mod tests {
             signature,
         };
         verify_signature(&req) == Ok(true)
+    }
+
+    /// RFC 8037 Appendix A: the public key of A.2 and the JWS of A.4.
+    const RFC8037_X: &str = "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo";
+    const RFC8037_JWS: &str = "eyJhbGciOiJFZERTQSJ9.RXhhbXBsZSBvZiBFZDI1NTE5IHNpZ25pbmc.hgyY0il_MGCjP0JzlnLWG1PPOt7-09PGcvMg3AIbQR6dWbhijcNR4ki4iylGjg5BhVsPt9g7sVvpAr_MuM0KAg";
+
+    /// A JWS of `payload` with `{"alg": alg}`, signed by a fresh Ed25519 key,
+    /// and that key's JWK.
+    fn ed25519_jws(alg: &str, payload: &str) -> (String, serde_json::Value) {
+        use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+        let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        let pkcs8 =
+            Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new()).expect("key");
+        let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("pair");
+        let input = format!(
+            "{}.{}",
+            b64(format!(r#"{{"alg":"{alg}"}}"#).as_bytes()),
+            b64(payload.as_bytes())
+        );
+        let jws = format!("{input}.{}", b64(pair.sign(input.as_bytes()).as_ref()));
+        let jwk = serde_json::json!({"kty": "OKP", "crv": "Ed25519", "x": b64(pair.public_key().as_ref())});
+        (jws, jwk)
+    }
+
+    #[test]
+    fn the_rfc_8037_ed25519_example_verifies() {
+        let jwk = serde_json::json!({"kty": "OKP", "crv": "Ed25519", "x": RFC8037_X});
+        assert!(accepts(RFC8037_JWS, &jwk));
+        let tampered = RFC8037_JWS.replace(
+            "RXhhbXBsZSBvZiBFZDI1NTE5IHNpZ25pbmc",
+            "RXhhbXBsZSBvZiBFZDI1NTE5IHNpZ25pbmd",
+        );
+        assert!(!accepts(&tampered, &jwk));
+    }
+
+    #[test]
+    fn ed25519_and_eddsa_tokens_verify_and_a_tampered_one_does_not() {
+        for alg in ["Ed25519", "EdDSA"] {
+            let (jws, jwk) = ed25519_jws(alg, r#"{"sub":"alice"}"#);
+            assert!(accepts(&jws, &jwk), "{alg}");
+            let mut signature: Vec<u8> =
+                jws.rsplit('.').next().expect("signature").bytes().collect();
+            signature[0] = if signature[0] == b'A' { b'B' } else { b'A' };
+            let tampered = format!(
+                "{}.{}",
+                jws.rsplit_once('.').expect("segments").0,
+                String::from_utf8(signature).expect("ascii")
+            );
+            assert!(!accepts(&tampered, &jwk), "{alg} tampered");
+        }
+    }
+
+    #[test]
+    fn an_okp_key_of_another_curve_length_or_algorithm_is_refused() {
+        let (jws, jwk) = ed25519_jws("EdDSA", "{}");
+        let with = |key: &str, value: serde_json::Value| {
+            let mut jwk = jwk.clone();
+            jwk[key] = value;
+            jwk
+        };
+        assert!(!accepts(&jws, &with("crv", serde_json::json!("Ed448"))));
+        assert!(!accepts(&jws, &with("crv", serde_json::json!("X25519"))));
+        assert!(!accepts(
+            &jws,
+            &with("x", serde_json::json!(&RFC8037_X[..42]))
+        ));
+        assert!(!accepts(&jws, &with("alg", serde_json::json!("Ed25519"))));
+        assert!(accepts(&jws, &with("alg", serde_json::json!("EdDSA"))));
+        let (es_jws, _) = ed25519_jws("ES256", "{}");
+        assert!(
+            !accepts(&es_jws, &jwk),
+            "an OKP key verifies no ECDSA token"
+        );
     }
 
     /// Every `verify` test of the JOSE post-quantum vectors

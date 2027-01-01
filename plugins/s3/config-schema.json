@@ -66,6 +66,32 @@
       "exclusiveMinimum": 0,
       "maximum": 60,
       "description": "Request timeout in seconds, at most 60"
+    },
+    "tls": {
+      "type": "object",
+      "description": "TLS settings for the endpoint connection. Paths are PEM files under BARBACANE_SECRETS_DIR; an empty path, such as an env:// reference to an empty variable, is no setting.",
+      "properties": {
+        "client_cert": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Client certificate for mutual TLS. Requires client_key."
+        },
+        "client_key": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Private key of the client certificate. Requires client_cert."
+        },
+        "ca": {
+          "type": "string",
+          "minLength": 1,
+          "description": "CA certificate the endpoint's certificate is verified against, in place of the system roots."
+        }
+      },
+      "dependentRequired": {
+        "client_cert": ["client_key"],
+        "client_key": ["client_cert"]
+      },
+      "additionalProperties": false
     }
   },
   "additionalProperties": false

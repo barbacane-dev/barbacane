@@ -53,10 +53,22 @@ jobs:
         image: apache/kafka-native:4.4.0
         ports:
           - 9092:9092
+      # Pebble, Let's Encrypt's test ACME CA, for the ACME test in
+      # tests/listener_tls.rs: it validates acme.test on port 5001 of the
+      # runner, where that test's gateway listens.
+      pebble:
+        image: ghcr.io/letsencrypt/pebble:2.10.3
+        env:
+          PEBBLE_VA_NOSLEEP: "1"
+        options: --add-host=acme.test:host-gateway
+        ports:
+          - 14000:14000
+          - 15000:15000
     env:
       DATABASE_URL: postgres://barbacane:barbacane@localhost:5432/barbacane
       BARBACANE_TEST_LDAP_URL: ldap://127.0.0.1:3893
       BARBACANE_TEST_KAFKA_BROKERS: localhost:9092
+      BARBACANE_TEST_ACME_DIRECTORY: https://localhost:14000/dir
     steps:
       - uses: actions/checkout@v6
         with:

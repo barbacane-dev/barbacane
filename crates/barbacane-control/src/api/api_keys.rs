@@ -19,6 +19,12 @@ pub async fn create_api_key(
     Path(project_id): Path<Uuid>,
     Json(input): Json<NewApiKey>,
 ) -> Result<(StatusCode, Json<ApiKeyCreated>), ProblemDetails> {
+    if input.scopes.is_empty() {
+        return Err(ProblemDetails::bad_request(format!(
+            "scopes is empty; a key needs at least one scope: {}",
+            super::auth::scopes::DATA_PLANE_CONNECT
+        )));
+    }
     if let Some(scope) = input
         .scopes
         .iter()

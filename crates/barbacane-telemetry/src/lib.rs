@@ -35,8 +35,8 @@ pub mod prometheus;
 pub mod tracing;
 
 pub use config::{LogFormat, OtlpProtocol, TelemetryConfig};
-pub use logging::events;
-pub use metrics::MetricsRegistry;
+pub use logging::{events, WAF_AUDIT_TARGET};
+pub use metrics::{MetricsRegistry, WafPhase};
 pub use prometheus::PROMETHEUS_CONTENT_TYPE;
 pub use tracing::{attributes, spans};
 

@@ -1,14 +1,12 @@
 name: Deploy Documentation
 
+# The site describes the latest release: it deploys from a release tag, not
+# from main. Run it by hand on a release tag to redeploy that release's docs.
 on:
   push:
-    branches: [main]
-    paths:
-      - 'docs/**'
-      - 'plugins/*/config-schema.json'
-      - 'book.toml'
-      - 'scripts/docs-agent-files.py'
-      - '.github/workflows/docs.yml'
+    tags:
+      - 'v*'
+      - '!v*-*'
   workflow_dispatch:
 
 # Only the deploy job needs the Pages and OIDC tokens; the build job runs

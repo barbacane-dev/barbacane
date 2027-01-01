@@ -12,7 +12,7 @@
 //! The plugin SDK's `Response` type uses `Option<Vec<u8>>`, so binary
 //! objects (images, PDFs, etc.) are passed through without data loss.
 
-use barbacane_plugin_sdk::http::{HttpError, HttpRequest, HttpResponse};
+use barbacane_plugin_sdk::http::{HttpError, HttpRequest, HttpResponse, TlsSettings};
 use barbacane_plugin_sdk::prelude::*;
 use barbacane_sigv4 as sigv4;
 use serde::Deserialize;
@@ -68,7 +68,8 @@ pub struct S3Dispatcher {
 
     // ── SPA fallback ──────────────────────────────────────────────────────
     /// Fallback object key for SPA routing.
-    /// When set, a 404 on a GET request triggers a second S3 fetch with this key.
+    /// When set, a 403 or 404 on a GET or HEAD request triggers a second S3
+    /// fetch with this key.
     #[serde(default)]
     fallback_key: Option<String>,
 
@@ -82,6 +83,10 @@ pub struct S3Dispatcher {
     /// Request timeout in seconds (default: 30).
     #[serde(default = "default_timeout")]
     timeout: f64,
+
+    /// TLS settings: a client certificate for mutual TLS, a CA for the endpoint.
+    #[serde(default)]
+    tls: Option<TlsSettings>,
 }
 
 /// Whether `name` is a valid S3 bucket name: 3 to 63 characters among
@@ -189,6 +194,8 @@ impl S3Dispatcher {
         if let Some(token) = &self.session_token {
             headers_to_sign.insert("x-amz-security-token".to_string(), token.clone());
         }
+        let forwarded = forwarded_headers(method, incoming_headers);
+        headers_to_sign.extend(forwarded.clone());
 
         // ── Sign ───────────────────────────────────────────────────────────
         let creds = sigv4::Credentials {
@@ -227,10 +234,12 @@ impl S3Dispatcher {
         if let Some(ct) = incoming_headers.get("content-type") {
             headers.insert("content-type".to_string(), ct.clone());
         }
+        headers.extend(forwarded);
 
         let mut request =
             HttpRequest::new(method, full_url).timeout_ms((self.timeout * 1000.0) as u64);
         request.headers = headers;
+        request.tls = self.tls.clone();
         request
     }
 
@@ -381,8 +390,11 @@ impl S3Dispatcher {
             Err(resp) => return resp,
         };
 
-        // ── 4. SPA fallback: retry with fallback_key on a 404 GET or HEAD ──
-        if http_response.status == 404 && matches!(req.method.as_str(), "GET" | "HEAD") {
+        // ── 4. SPA fallback: retry with fallback_key on a 403 or 404 GET or
+        // HEAD. S3 answers 403 for a missing key without `s3:ListBucket`. ──
+        if matches!(http_response.status, 403 | 404)
+            && matches!(req.method.as_str(), "GET" | "HEAD")
+        {
             if let Some(fallback) = &self.fallback_key {
                 return match self.call_s3(&bucket, fallback, &req.method, None, None, &req.headers)
                 {
@@ -468,6 +480,34 @@ mod transport {
     }
 }
 
+// ── Forwarded request headers ──────────────────────────────────────────────
+
+/// The request headers a GET or HEAD forwards to S3, signed: a byte range and
+/// the conditional headers, so a client can resume a download or revalidate
+/// a cached object.
+const FORWARDED_READ_HEADERS: [&str; 5] = [
+    "range",
+    "if-match",
+    "if-none-match",
+    "if-modified-since",
+    "if-unmodified-since",
+];
+
+/// The headers of `incoming` that a `method` request forwards to S3.
+fn forwarded_headers(
+    method: &str,
+    incoming: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    if !matches!(method, "GET" | "HEAD") {
+        return BTreeMap::new();
+    }
+    incoming
+        .iter()
+        .filter(|(name, _)| FORWARDED_READ_HEADERS.contains(&name.to_ascii_lowercase().as_str()))
+        .map(|(name, value)| (name.to_ascii_lowercase(), value.trim().to_string()))
+        .collect()
+}
+
 // ── Unix timestamp ─────────────────────────────────────────────────────────
 
 /// Get current Unix timestamp (WASM: host function; native: system clock).
@@ -533,6 +573,7 @@ mod tests {
             fallback_key: None,
             query_params: Vec::new(),
             timeout: 30.0,
+            tls: None,
         }
     }
 
@@ -591,6 +632,48 @@ mod tests {
         assert_eq!(cfg.key_param, "obj");
         assert_eq!(cfg.fallback_key, Some("index.html".to_string()));
         assert_eq!(cfg.timeout, 60.0);
+    }
+
+    #[test]
+    fn tls_settings_travel_with_every_request() {
+        let json = r#"{
+            "access_key_id": "AKIA...",
+            "secret_access_key": "secret",
+            "region": "us-east-1",
+            "endpoint": "https://grid.internal:10443",
+            "bucket": "my-spa",
+            "fallback_key": "index.html",
+            "tls": {"client_cert": "client.pem", "client_key": "client.key", "ca": "ca.pem"}
+        }"#;
+        let mut d: S3Dispatcher = serde_json::from_str(json).expect("deserialize");
+        transport::answer(&[404, 200]);
+        let mut params = BTreeMap::new();
+        params.insert("key".to_string(), "channels/123".to_string());
+        d.dispatch(make_get_request(params));
+        let sent = transport::sent();
+        assert_eq!(sent.len(), 2, "the request and its fallback");
+        for request in sent {
+            let tls = request.tls.expect("tls");
+            assert_eq!(tls.ca.as_deref(), Some("ca.pem"));
+            assert_eq!(tls.client_cert.as_deref(), Some("client.pem"));
+            assert_eq!(tls.client_key.as_deref(), Some("client.key"));
+        }
+    }
+
+    #[test]
+    fn a_request_without_tls_sends_no_tls_field() {
+        let d = make_dispatcher(Some("b"), None);
+        let request = put(&d, None);
+        assert!(request.tls.is_none());
+        let sent = serde_json::to_value(&request).expect("serialize");
+        assert!(sent.get("tls").is_none(), "{sent}");
+    }
+
+    #[test]
+    fn an_unknown_tls_key_is_refused() {
+        let json = r#"{"access_key_id": "a", "secret_access_key": "s", "region": "r",
+            "tls": {"client_crt": "x"}}"#;
+        assert!(serde_json::from_str::<S3Dispatcher>(json).is_err());
     }
 
     #[test]
@@ -664,16 +747,69 @@ mod tests {
         assert_eq!(sent_paths(), ["/channels/123", "/index.html"]);
     }
 
+    /// S3 answers 403 for a missing key when the credentials lack
+    /// `s3:ListBucket`: the fallback serves the SPA then too.
     #[test]
-    fn test_fallback_not_triggered_on_non_404() {
+    fn a_403_get_is_answered_with_the_fallback_key() {
         let mut d = make_dispatcher(Some("my-spa"), None);
         d.fallback_key = Some("index.html".to_string());
-        transport::answer(&[403]);
+        transport::answer(&[403, 200]);
         let mut params = BTreeMap::new();
         params.insert("key".to_string(), "channels/123".to_string());
         let resp = d.dispatch(make_get_request(params));
-        assert_eq!(resp.status, 403);
+        assert_eq!(resp.status, 200);
+        assert_eq!(sent_paths(), ["/channels/123", "/index.html"]);
+    }
+
+    #[test]
+    fn test_fallback_not_triggered_on_other_statuses() {
+        let mut d = make_dispatcher(Some("my-spa"), None);
+        d.fallback_key = Some("index.html".to_string());
+        transport::answer(&[500]);
+        let mut params = BTreeMap::new();
+        params.insert("key".to_string(), "channels/123".to_string());
+        let resp = d.dispatch(make_get_request(params));
+        assert_eq!(resp.status, 500);
         assert_eq!(sent_paths(), ["/channels/123"]);
+    }
+
+    /// A GET forwards `Range` and the conditional headers, and signs them.
+    #[test]
+    fn a_get_forwards_and_signs_its_range_and_conditional_headers() {
+        let d = make_dispatcher(Some("bucket"), None);
+        let mut incoming = BTreeMap::new();
+        incoming.insert("Range".to_string(), "bytes=0-99".to_string());
+        incoming.insert("if-none-match".to_string(), "\"abc\"".to_string());
+        incoming.insert(
+            "if-modified-since".to_string(),
+            "Wed, 21 Oct 2026 07:28:00 GMT".to_string(),
+        );
+        incoming.insert("x-other".to_string(), "dropped".to_string());
+        let req = d.build_s3_request("bucket", "video.mp4", "GET", None, None, &incoming, TEST_TS);
+        assert_eq!(req.headers["range"], "bytes=0-99");
+        assert_eq!(req.headers["if-none-match"], "\"abc\"");
+        assert!(!req.headers.contains_key("x-other"));
+        let signed = req.headers["authorization"]
+            .split("SignedHeaders=")
+            .nth(1)
+            .and_then(|rest| rest.split(',').next())
+            .expect("signed headers");
+        assert_eq!(
+            signed,
+            "host;if-modified-since;if-none-match;range;x-amz-content-sha256;x-amz-date"
+        );
+    }
+
+    /// A write forwards none of the read headers.
+    #[test]
+    fn a_put_forwards_no_range_or_conditional_header() {
+        let d = make_dispatcher(Some("bucket"), None);
+        let mut incoming = BTreeMap::new();
+        incoming.insert("range".to_string(), "bytes=0-99".to_string());
+        incoming.insert("if-match".to_string(), "\"abc\"".to_string());
+        let req = d.build_s3_request("bucket", "k", "PUT", None, Some(b"x"), &incoming, TEST_TS);
+        assert!(!req.headers.contains_key("range"));
+        assert!(!req.headers.contains_key("if-match"));
     }
 
     #[test]

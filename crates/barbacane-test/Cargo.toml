@@ -26,6 +26,7 @@ base64 = { workspace = true }
 p256 = { version = "0.14", features = ["ecdsa"] }
 # ML-DSA signing of test JWTs (RFC 9964) for oidc-auth.
 aws-lc-rs = { workspace = true }
+time = "0.3"
 wiremock = "0.6"
 barbacane-sigv4 = { workspace = true }
 sha2 = { workspace = true }

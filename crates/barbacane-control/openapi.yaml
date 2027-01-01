@@ -11,7 +11,7 @@ info:
     the operation, `413` for a body over the limit, `415` for a body that is
     not `application/json` where JSON is expected, `404` for an unknown path
     and `405` for an unknown method.
-  version: 1.0.1
+  version: 1.1.0
   license:
     name: AGPL-3.0-only
     url: https://www.gnu.org/licenses/agpl-3.0.html
@@ -1206,20 +1206,21 @@ paths:
         **Messages (Data Plane → Control Plane):**
         - `{"type": "register", "project_id": "uuid", "api_key": "bbk_...", "name": "optional-name", "artifact_id": "uuid or null", "metadata": {}}`:
           `artifact_id` is the artifact the data plane runs; `name` and
-          `metadata` are optional.
+          `metadata` are optional, and `metadata` is a JSON object.
         - `{"type": "heartbeat", "artifact_id": "uuid", "artifact_hash": "sha256:...", "uptime_secs": 0, "requests_total": 0}`
         - `{"type": "artifact_downloaded", "artifact_id": "uuid", "success": true, "error": null}`:
           the outcome of an `artifact_available`; `error` says why a refused
           artifact was not loaded.
 
         A message is at most 64 KiB. A registration's `name` is at most 128
-        characters and its `metadata` at most 4 KiB as JSON; a heartbeat's
+        characters and its `metadata` an object of at most 4 KiB as JSON; a heartbeat's
         `artifact_hash` is at most 128 characters. A larger registration is
         refused; a larger message ends the connection.
 
         A registration is answered `registration_failed` with a `reason`:
         `invalid registration` for a first message that is not a registration
-        or whose fields are over the limits above; `registration refused` for
+        or whose fields are over the limits above or whose `metadata` is not
+        an object; `registration refused` for
         a key other than the upgrade's, or a project other than the key's;
         `Internal error` or `Failed to register data plane` when the control
         plane cannot record it, which a later attempt may not meet. The cause
@@ -2199,9 +2200,10 @@ components:
           description: Human-readable key name
         scopes:
           type: array
+          minItems: 1
           items:
             type: string
-          description: Scopes to grant (defaults to data-plane:connect)
+          description: Scopes to grant, at least one (defaults to data-plane:connect)
         expires_at:
           type: string
           format: date-time

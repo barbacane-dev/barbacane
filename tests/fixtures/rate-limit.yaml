@@ -139,6 +139,88 @@ paths:
         "429":
           description: Rate limit exceeded
 
+  /own-a:
+    get:
+      operationId: ownA
+      x-barbacane-middlewares:
+        - name: rate-limit
+          config:
+            quota: 1
+            window: 3600
+            partition_key: "header:x-client-id"
+      x-barbacane-dispatch:
+        name: mock
+        config:
+          status: 200
+          body: '{"message":"ok"}'
+      responses:
+        "200":
+          description: Success
+        "429":
+          description: Rate limit exceeded
+
+  /own-b:
+    get:
+      operationId: ownB
+      x-barbacane-middlewares:
+        - name: rate-limit
+          config:
+            quota: 1
+            window: 3600
+            partition_key: "header:x-client-id"
+      x-barbacane-dispatch:
+        name: mock
+        config:
+          status: 200
+          body: '{"message":"ok"}'
+      responses:
+        "200":
+          description: Success
+        "429":
+          description: Rate limit exceeded
+
+  /shared-a:
+    get:
+      operationId: sharedA
+      x-barbacane-middlewares:
+        - name: rate-limit
+          config:
+            quota: 1
+            window: 3600
+            policy_name: "shared"
+            partition_key: "header:x-client-id"
+      x-barbacane-dispatch:
+        name: mock
+        config:
+          status: 200
+          body: '{"message":"ok"}'
+      responses:
+        "200":
+          description: Success
+        "429":
+          description: Rate limit exceeded
+
+  /shared-b:
+    get:
+      operationId: sharedB
+      x-barbacane-middlewares:
+        - name: rate-limit
+          config:
+            quota: 1
+            window: 3600
+            policy_name: "shared"
+            partition_key: "header:x-client-id"
+      x-barbacane-dispatch:
+        name: mock
+        config:
+          status: 200
+          body: '{"message":"ok"}'
+      responses:
+        "200":
+          description: Success
+        "429":
+          description: Rate limit exceeded
+
 # The operations run an authentication middleware, so the document names the
 # scheme carrying the credential. That is what admits the header (ADR-0033).
 

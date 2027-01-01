@@ -89,8 +89,14 @@ if $services; then
     docker.io/library/postgres:16
   start_service barbacane-gate-ldap 3893 ghcr.io/glauth/glauth:v2.5.4
   start_service barbacane-gate-kafka 9092 docker.io/apache/kafka-native:4.4.0
+  # Pebble validates acme.test on port 5001 of this host, where the ACME test's
+  # gateway listens.
+  start_service barbacane-gate-pebble 14000 -p 127.0.0.1:15000:15000 \
+    --add-host acme.test:host-gateway -e PEBBLE_VA_NOSLEEP=1 \
+    ghcr.io/letsencrypt/pebble:2.10.3
   export BARBACANE_TEST_LDAP_URL="${BARBACANE_TEST_LDAP_URL:-ldap://127.0.0.1:3893}"
   export BARBACANE_TEST_KAFKA_BROKERS="${BARBACANE_TEST_KAFKA_BROKERS:-localhost:9092}"
+  export BARBACANE_TEST_ACME_DIRECTORY="${BARBACANE_TEST_ACME_DIRECTORY:-https://localhost:14000/dir}"
 fi
 
 db_host_port="$(sed -E 's#^[a-z]+://([^@]*@)?([^:/]+):?([0-9]*).*#\2 \3#' <<<"$DATABASE_URL")"

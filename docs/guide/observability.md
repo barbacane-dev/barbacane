@@ -83,8 +83,10 @@ This list is the gateway's metrics: their names, types and label names are what 
 | `barbacane_requests_shed_total` | counter | | Requests answered `503` because `--max-requests-in-flight` requests were in flight |
 | `barbacane_tls_handshakes_total` | counter | version, key_exchange | TLS handshakes completed; `version` is `1.2` or `1.3`, `key_exchange` the group's TLS name (`X25519MLKEM768`, `X25519`, `secp256r1`, `MLKEM1024`) |
 | `barbacane_tls_handshake_failures_total` | counter | reason | TLS handshakes that did not complete: `incompatible` when the client shares no TLS version, key exchange or cipher suite with the [TLS policy](../reference/cli.md#tls-policy), `timeout`, or `error` |
+| `barbacane_tls_certificate_expiry_timestamp_seconds` | gauge | | When the listener's [ACME certificate](../reference/cli.md#acme-certificates) expires, as a Unix timestamp; 0 without one |
+| `barbacane_acme_orders_total` | counter | result | ACME certificate orders: `issued` or `failed` |
 | `barbacane_request_headers_dropped_total` | counter | | Request headers dropped before the plugins, as [configuration](../reference/configuration.md) describes |
-| `barbacane_validation_failures_total` | counter | method, path, reason | Requests refused by validation, by reason: `missing_required_parameter`, `invalid_parameter`, `path_parameter`, `missing_required_body`, `unsupported_content_type`, `invalid_body`, `body_too_large`, `body_timeout`, `too_many_headers`, `header_too_large`, `uri_too_long`, and `waf_blocked` for a request the WAF blocked. The limits checked before routing (`uri_too_long`, `too_many_headers`, `header_too_large`, and `body_too_large` for a declared `Content-Length`) have `path` `<unmatched>` |
+| `barbacane_validation_failures_total` | counter | method, path, reason | Requests refused by validation, by reason: `missing_required_parameter`, `invalid_parameter`, `path_parameter`, `missing_required_body`, `unsupported_content_type`, `invalid_body`, `body_too_large`, `body_timeout`, `too_many_headers`, `header_too_large`, `uri_too_long`. A request the WAF blocked is counted in `barbacane_waf_blocked_total` only. The limits checked before routing (`uri_too_long`, `too_many_headers`, `header_too_large`, and `body_too_large` for a declared `Content-Length`) have `path` `<unmatched>` |
 | `barbacane_middleware_duration_seconds` | histogram | middleware, phase | Middleware execution time; `phase` is `request` or `response` |
 | `barbacane_middleware_short_circuits_total` | counter | middleware, phase | Requests a middleware answered itself instead of passing on (a 401, a 429, a cache hit) |
 | `barbacane_dispatch_duration_seconds` | histogram | dispatcher | Dispatcher execution time; for a streamed response, until the stream ends |
@@ -100,8 +102,8 @@ This list is the gateway's metrics: their names, types and label names are what 
 | `barbacane_plugin_metrics_dropped_total` | counter | plugin, reason | Plugin metric writes refused, as [plugin metrics](#plugin-metrics) describes |
 | `barbacane_waf_matched_total` | counter | method, path, rule_id | WAF rules that matched, whether or not the request was blocked ([WAF](waf.md)) |
 | `barbacane_waf_blocked_total` | counter | method, path, rule_id | Requests the WAF interrupted, by the rule that did it |
-| `barbacane_waf_allowed_total` | counter | method, path | Requests the WAF inspected and allowed |
-| `barbacane_waf_duration_seconds` | histogram | method, path | Time the WAF spent inspecting |
+| `barbacane_waf_allowed_total` | counter | method, path, phase | Inspections the WAF ended without blocking, by `phase`: `request` or `response` |
+| `barbacane_waf_duration_seconds` | histogram | method, path, phase | Time the WAF spent inspecting, by `phase`: `request` or `response` |
 | `barbacane_waf_response_body_skipped_total` | counter | method, path | Responses whose body the WAF did not inspect (streamed, or over `max_response_body`) |
 | `barbacane_waf_audit_total` | counter | method, path | WAF audit records written |
 

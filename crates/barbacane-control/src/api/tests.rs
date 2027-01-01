@@ -624,6 +624,81 @@ async fn revoking_an_api_key_refuses_it_at_once() {
     assert_eq!(status, StatusCode::UNAUTHORIZED, "a revoked key is refused");
 }
 
+/// A data-plane key's reads of its project's deployment and artifacts are
+/// logged under the key, also when nothing is found; another credential's are
+/// not attributed to it.
+#[tokio::test]
+async fn a_data_plane_keys_reads_name_the_key() {
+    use crate::api::auth::Actor;
+    let Some(pool) = crate::api::test_pool().await else {
+        eprintln!("skip: database not available");
+        return;
+    };
+    let app = crate::api::create_router(
+        pool.clone(),
+        None,
+        Arc::new(crate::api::ConnectionManager::new()),
+        crate::api::AdminAuth::from_tokens(ADMIN_TOKEN, None),
+    );
+    let project_id = crate::db::ProjectsRepository::new(pool)
+        .create(crate::db::NewProject {
+            name: unique_project_name(),
+            description: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let (status, key_body) = send(
+        app.clone(),
+        bearer_req(
+            Method::POST,
+            &format!("/projects/{project_id}/api-keys"),
+            ADMIN_TOKEN,
+            Some(json!({"name": "audited-reader"})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let created = json_body(&key_body);
+    let key_id: uuid::Uuid = created["id"].as_str().unwrap().parse().unwrap();
+    let key = created["key"].as_str().unwrap().to_string();
+
+    let reads = [
+        format!("/projects/{project_id}/deployment"),
+        format!("/artifacts/{}/download", uuid::Uuid::new_v4()),
+    ];
+    for path in &reads {
+        let response = app
+            .clone()
+            .oneshot(bearer_req(Method::GET, path, &key, None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(
+            response.extensions().get::<Actor>().copied(),
+            Some(Actor::DataPlaneKey(key_id)),
+            "{path}"
+        );
+        let response = app
+            .clone()
+            .oneshot(bearer_req(Method::GET, path, ADMIN_TOKEN, None))
+            .await
+            .unwrap();
+        assert_eq!(
+            response.extensions().get::<Actor>().copied(),
+            Some(Actor::Admin),
+            "{path}"
+        );
+        let response = app
+            .clone()
+            .oneshot(bearer_req(Method::GET, path, "not-a-key", None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+        assert_eq!(response.extensions().get::<Actor>(), None, "{path}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Read-only list endpoints
 // ---------------------------------------------------------------------------
@@ -1246,6 +1321,52 @@ fn plugin_req(name: &str, version: &str, file: &[u8]) -> Request<Body> {
         .unwrap()
 }
 
+/// A plugin registration whose `capabilities` field is `value`.
+fn plugin_req_with_capabilities(value: &str) -> Request<Body> {
+    let boundary = "barbacane-plugin-boundary";
+    let mut body = Vec::new();
+    for (field, value) in [
+        ("name", "ok-name"),
+        ("version", "1.0.0"),
+        ("type", "middleware"),
+        ("capabilities", value),
+    ] {
+        body.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"\r\n\r\n{value}\r\n")
+                .as_bytes(),
+        );
+    }
+    body.extend_from_slice(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"p.wasm\"\r\nContent-Type: application/wasm\r\n\r\n")
+            .as_bytes(),
+    );
+    body.extend_from_slice(b"\0asm\x01\0\0\0");
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    Request::builder()
+        .method(Method::POST)
+        .uri("/plugins")
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(body))
+        .unwrap()
+}
+
+/// `capabilities` is a JSON array of strings; any other JSON is refused.
+#[tokio::test]
+async fn plugin_capabilities_that_are_not_an_array_of_strings_are_refused() {
+    for value in [r#"{"log": true}"#, r#"[1, 2]"#, r#""log""#, "null"] {
+        let (status, body) = send(make_app_without_db(), plugin_req_with_capabilities(value)).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "{value}: {}",
+            String::from_utf8_lossy(&body)
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_plugin_registration_with_a_bad_name_version_or_file_is_refused() {
     for (name, version, file, why) in [
@@ -1268,6 +1389,7 @@ async fn an_api_key_with_an_unknown_scope_or_a_past_expiry_is_refused() {
     let project = Uuid::new_v4();
     for (payload, why) in [
         (json!({"name": "k", "scopes": ["admin:all"]}), "scope"),
+        (json!({"name": "k", "scopes": []}), "no scope"),
         (
             json!({"name": "k", "expires_at": "2001-01-01T00:00:00Z"}),
             "expiry",

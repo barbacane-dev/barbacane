@@ -5,6 +5,8 @@
 //! ([stability policy](https://docs.barbacane.dev/reference/stability.html)).
 
 #[doc(hidden)]
+pub mod acme;
+#[doc(hidden)]
 pub mod admin;
 #[doc(hidden)]
 pub mod client_ip;
