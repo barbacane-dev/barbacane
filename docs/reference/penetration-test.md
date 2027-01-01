@@ -6,9 +6,9 @@ Barbacane 1.0 was penetration tested in-house before its release. This page desc
 
 - **Target:** the published container images and plugins of each release, configured as the documentation says.
 - **When:** from 10 to 23 December 2026, against 1.0.0-rc.7 to 1.0.0-rc.13, and since then against every release.
-- **Findings:** 74, scored with CVSS 4.0: 1 critical, 6 high, 20 medium and 47 low.
-- **Fixed:** 72 before 1.0.0, published in 28 security advisories. The other 2 are deployment constraints, documented in the guides.
-- **At release:** 1.0.0 and 1.0.1 each passed all 2,284 test cases the campaign then held, and 7 more failed as expected: those of the two deployment constraints.
+- **Findings:** 83, scored with CVSS 4.0: 1 critical, 6 high, 20 medium and 56 low.
+- **Fixed:** 80: 72 before 1.0.0 and 8 in 1.1.0, published in 29 security advisories. The other 3 are deployment constraints, documented in the guides.
+- **At release:** 1.0.0 and 1.0.1 each passed all 2,284 test cases the campaign then held, and 7 more failed as expected: those of the two deployment constraints then known. 1.1.0 passed all 2,740, and 8 failed as expected: those of the three deployment constraints.
 
 ## Method
 
@@ -37,7 +37,7 @@ The campaign's tests and test environment are not published: they hold working a
 
 Each finding was scored with CVSS 4.0, fixed in a release candidate, and published as a [GitHub security advisory](https://github.com/barbacane-dev/barbacane/security/advisories) with the release that fixed it. Low-severity findings fixed in the same release share one advisory. The test that found a finding stays in the campaign, so every later release is checked against it.
 
-The gate for 1.0.0 was no high or critical finding open. 1.0.0 shipped with no finding open but the two deployment constraints.
+The gate for 1.0.0 was no high or critical finding open. 1.0.0 shipped with no finding open but the two deployment constraints, and 1.1.0 with none but the three.
 
 ## Results
 
@@ -49,17 +49,19 @@ The gate for 1.0.0 was no high or critical finding open. 1.0.0 shipped with no f
 | 1.0.0-rc.11 | 2 | 0 | 1 | 0 | 1 | [GHSA-58w5-gx6v-fx8q](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-58w5-gx6v-fx8q), [GHSA-mhhc-8w4v-hx9j](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-mhhc-8w4v-hx9j) |
 | 1.0.0-rc.12 | 7 | 0 | 0 | 0 | 7 | [GHSA-p9cf-rv45-m9f9](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-p9cf-rv45-m9f9) |
 | 1.0.0-rc.13 | 5 | 1 | 2 | 1 | 1 | [GHSA-qhx3-m732-qm49](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-qhx3-m732-qm49), [GHSA-c3v7-4ch6-v78m](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-c3v7-4ch6-v78m), [GHSA-c23x-g2cp-ff5v](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-c23x-g2cp-ff5v), [GHSA-xhhr-gp2x-234j](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-xhhr-gp2x-234j), [GHSA-vp4x-q6vv-m42h](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-vp4x-q6vv-m42h) |
-| Deployment constraint | 2 | 0 | 0 | 0 | 2 | None |
-| **Total** | **74** | **1** | **6** | **20** | **47** | **28** |
+| 1.1.0 | 8 | 0 | 0 | 0 | 8 | [GHSA-96mm-mq4h-434g](https://github.com/barbacane-dev/barbacane/security/advisories/GHSA-96mm-mq4h-434g) |
+| Deployment constraint | 3 | 0 | 0 | 0 | 3 | None |
+| **Total** | **83** | **1** | **6** | **20** | **56** | **29** |
 
-Of the 74 findings, the campaign's tests found 56, reading the code during the campaign 13, and a code review of 1.0.0-rc.12 the other 5 (see [Limits](#limits)). The advisories describe each finding, the affected versions and the fix. The most frequent classes were requests that an upstream reads differently from the gateway (paths, query parameters, JSON, form and multipart bodies), checks that a plugin skipped on input it could not read, resources a client could hold without bound, and web cache poisoning.
+Of the 83 findings, the campaign's tests found 65, reading the code during the campaign 13, and a code review of 1.0.0-rc.12 the other 5 (see [Limits](#limits)). The advisories describe each finding, the affected versions and the fix. The most frequent classes were requests that an upstream reads differently from the gateway (paths, query parameters, JSON, form and multipart bodies), checks that a plugin skipped on input it could not read, resources a client could hold without bound, and web cache poisoning.
 
 ### Deployment constraints
 
-Two findings depend on the upstream or the rule set, not on the gateway, and are documented where they apply:
+Three findings depend on the upstream, the rule set or the deployment's sizing, not on how the gateway handles a request, and are documented where they apply:
 
 - **An upstream that routes case-insensitively.** Path segments match case-sensitively, as OpenAPI and RFC 3986 define paths, so `/orders/Export` is `/orders/{id}` at the gateway. Express (by default) and ASP.NET serve their `/orders/export` handler for it. Make the upstream route case-sensitively, or constrain the parameter: see [Request values](../guide/spec-configuration.md#request-values).
 - **What the Core Rule Set reads.** At paranoia level 1, CRS looks for SQL injection and cross-site scripting in arguments, cookies, `User-Agent` and `Referer`, not in path segments or other headers. Give path and header parameters a `pattern` or a `format`: see the web application firewall's [current limitations](../guide/waf.md#current-limitations).
+- **The memory of requests in flight.** Each request in flight holds an instance of every plugin on its route, and each instance may grow to its plugin's memory limit; nothing bounds them together. Size `--max-requests-in-flight` and the container's memory with the rule in [Requests in flight](cli.md#requests-in-flight). A bound on the whole is planned for 1.2.0.
 
 ### What held
 
